@@ -1,6 +1,6 @@
 """Platinum/palladium family entry; independent noble-metal pools."""
 from film_foundry.core.iron_print import (NOBLE_FAMILY as FAMILY,PlatinumMaterial,PlatinumState,
-    PlatinumFamily,products,preview,observe,validate_body,noble_develop as develop,clear,noble_wash as wash,light_leak,handling,dry)
+    PlatinumFamily,products,preview,preview_body,observe,validate_body,noble_develop as develop,clear,noble_wash as wash,light_leak,handling,dry)
 expose=PlatinumFamily.expose
 OPERATION_FUNCTIONS={'develop':develop,'clear':clear,'wash':wash,'light_leak':light_leak,'handling':handling,'dry':dry}
 FINAL_STAGES=('washed',)

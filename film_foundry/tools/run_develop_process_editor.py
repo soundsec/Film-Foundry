@@ -578,6 +578,9 @@ class DevelopProcessEditor:
         for key,zh,en in [("exposure_occlusion_dust","灰尘遮挡","Dust obstruction"),("exposure_occlusion_hair","毛发遮挡","Hair obstruction"),("exposure_occlusion_insect","飞虫遮挡","Insect obstruction"),("exposure_occlusion_debris","碎屑遮挡","Debris obstruction")]:
             ui.Toggle(controls,text=local_text(zh,en),variable=self.vars[key]).grid(row=row,column=0,columnspan=3,sticky="w",pady=3)
             row+=1
+        if hasattr(self.root, 'qt'):
+            ui.Button(controls, text=local_text('飞虫库…', 'Insect library…'), command=self._open_insect_library).grid(row=row,column=0,columnspan=3,sticky='ew')
+            row += 1
         row = self._text_row(controls, "毛发/飞虫身份种子", self.exposure_occlusion_identity_seed, row)
         row = self._text_row(controls, local_text("本卷／批次瑕疵种子（留空自动）", "Roll/batch defect seed (blank: automatic)"), self.incident_identity_seed, row)
         row = self._section(controls,local_text('污染与乳剂损伤','Contamination and emulsion damage'),row)
@@ -681,7 +684,7 @@ class DevelopProcessEditor:
         return row + 1
 
     def _section(self,parent,label,row):
-        ui.Label(parent,text=label,font=('',10,'bold')).grid(row=row,column=0,columnspan=4,sticky='w',pady=(12,4))
+        ui.Label(parent,text=label,font="label").grid(row=row,column=0,columnspan=4,sticky='w',pady=(12,4))
         return row+1
 
     def _slider(self, parent: ui.Frame, label: str, key: str, min_value: float, max_value: float, row: int) -> int:
@@ -810,6 +813,21 @@ class DevelopProcessEditor:
                         value = getattr(config.film, film_field)
                 if value is not None:
                     self.vars[key].set(float(value))
+
+    def _open_insect_library(self):
+        from film_foundry.ui.insect_library import InsectLibraryDialog
+        from film_foundry.ui.inline_editor import present_inline_editor
+        config = self._config_from_controls()
+        source = getattr(self, 'insect_photo', None)
+        prepare = getattr(self, 'insect_preview_config', None)
+        preview = prepare(config, source) if prepare else config
+        dialog = InsectLibraryDialog(config.chemistry.exposure_occlusion_insect_shape, self.root.qt, config=preview, source_path=source)
+        def apply():
+            config.chemistry.exposure_occlusion_insect_shape = dialog.value
+            config.chemistry.exposure_occlusion_insect_size = dialog.size_choice.currentData()
+            self._base_config = config
+            self._refresh_preview()
+        present_inline_editor(self.root.qt, dialog, apply)
 
     def _config_from_controls(self) -> DarkroomConfig:
         base_path = develop_preset_path(self.preset_name.get())

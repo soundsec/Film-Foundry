@@ -16,7 +16,7 @@ object PhoneMaterialObserve {
         MaterialFamily.INSTANT.id -> body.schemaVersion==2 && body.observationModel=="integral_reflection_v2"
         MaterialFamily.SILVER.id -> body.schemaVersion==2 && body.observationModel=="metal_particle_reflection_v2"
         MaterialFamily.PAPER.id -> body.schemaVersion==1 && body.observationModel=="paper_reflection_v1" || body.schemaVersion==2 && body.observationModel=="paper_reflection_v2"
-        MaterialFamily.WET.id -> body.schemaVersion==1 && body.observationModel=="wet_plate_optics_v1" || body.schemaVersion==2 && body.observationModel=="wet_plate_optics_v2"
+        MaterialFamily.WET.id -> body.schemaVersion in 1..3 && body.observationModel=="wet_plate_optics_v${body.schemaVersion}"
         MaterialFamily.CYANOTYPE.id -> body.schemaVersion==1 && body.observationModel=="cyanotype_reflection_v1" || body.schemaVersion==3 && body.observationModel=="cyanotype_reflection_v3"
         MaterialFamily.PLATINUM.id -> body.schemaVersion==1 && body.observationModel=="noble_reflection_v1" || body.schemaVersion==3 && body.observationModel=="noble_reflection_v3"
         else -> false
@@ -104,11 +104,13 @@ object PhoneMaterialObserve {
                         }
                         MaterialFamily.WET.id -> {
                             val varnish=f("varnish",i)*doubleArrayOf(.002,.006,.018)[c]
-                            val density=f("silver",i)*maxDensity+f("halide",i)*.12+f("residue",i,c)+varnish
+                            val silver=f("silver",i)+(if(body.schemaVersion==3) f("external_deposit",i) else 0.0)
+                            val salt=f("halide",i)+(if(body.schemaVersion==3) f("external_silver",i) else 0.0)
+                            val density=silver*maxDensity+salt*.12+f("residue",i,c)+varnish
                             if(body.usableNegative)n("base_transmission",.94,0.0,1.0)*10.0.pow(-density)
                             else if(body.schemaVersion<2) .012*10.0.pow(-2*density)+(1-exp(-f("silver",i)*2))*n("particle_reflectance",.65,0.0,1.0)*f("surface",i)*doubleArrayOf(1.0,.94,.83)[c]*10.0.pow(-(f("residue",i,c)+varnish))
                             else {
-                                val silver=f("silver",i);val glass=m["support"]=="ambrotype"
+                                val glass=m["support"]=="ambrotype"
                                 val scatter=(1-exp(-silver*2))*n("particle_reflectance",.65,0.0,1.0)*f("surface",i)
                                 val tint=if(glass) doubleArrayOf(1.0,.96,.9) else doubleArrayOf(.95,.98,1.0)
                                 val reflection=(if(glass).035 else .012)+.025*f("varnish",i)

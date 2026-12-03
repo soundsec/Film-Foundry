@@ -68,6 +68,7 @@ internal class RowWorkflowExecutor(private val kernel: ReducedKernel) {
                         volume.linearRgb.copyOfRange(start * width * 3, (start + count) * width * 3))
                 } } ?: throw WorkflowException("invalid_request", "expose requires linear RGB rows")
                 val strip=NativeFilmStrip.from(engine,recipe,input.width,input.height,request.captureRecord)
+                val border=FormedFilmBorder.attachedSnapshot(recipe,input.width,input.height,request.captureRecord)
                 val source=strip?.source(input) ?: input
                 require(source.width > 0 && source.height > 0)
                 progress("exposing")
@@ -89,7 +90,7 @@ internal class RowWorkflowExecutor(private val kernel: ReducedKernel) {
                         control.checkCancel()
                         val count = minOf(step(source.width,source.height), source.height - start)
                         val exposed = timed("material_compute") { bound.exposeRows(start,count) }
-                        val latent = stampCapture(strip?.freeze(exposed,start) ?: exposed, request.captureRecord)
+                        val latent = stampCapture(strip?.freeze(exposed,start) ?: exposed, request.captureRecord, border)
                         timed("archive_spool") { output.append(codec.latentEntries(LatentArchive(latent.arrays, latent.metadata)), count) }
                     }
                   }
@@ -107,7 +108,7 @@ internal class RowWorkflowExecutor(private val kernel: ReducedKernel) {
                     progress("developing")
                     val (prepared,sourceMetadata,materialRecipe)=timed("setup") { input.latentRows(0,minOf(step(input.width,input.height),input.height)).let { first ->
                         verifyDevelopmentSource(first.metadata,request.developmentRecord)
-                        val materialRecipe=NativeFilmStrip.developmentRecipe(MaterialSnapshot.resolve(recipe,first.metadata),first.metadata)
+                        val materialRecipe=NativeFilmStrip.developmentRecipe(MaterialSnapshot.resolve(recipe,first.metadata),first.metadata,request.allowAttachedBorder)
                         Triple(engine.prepareDevelopment(materialRecipe,LatentState(first.arrays,first.metadata),input.height),first.metadata,materialRecipe)
                     } }
                     val rowAborted=java.util.concurrent.atomic.AtomicBoolean(false)

@@ -59,18 +59,16 @@ internal class NativeFilmStrip private constructor(val plate: FormedFilmBorder, 
             val config = recipe["film_border"] as? Map<*,*> ?: return null
             if(config["enabled"]!=true || config["formation_mode"] !in listOf("native","sprocket_panorama")) return null
             val plate=FormedFilmBorder.prepare(kernel,recipe,width,height,capture,formed) ?: return null
-            val index=(recipe["frame_identity"] as? Map<*,*>)?.get("frame_index") ?: 1
-            val snapshot=config.entries.associate { it.key.toString() to it.value } + mapOf(
-                "transport_axis" to if(plate.layout.vertical) "vertical" else "horizontal",
-                "model" to "film_rebate_exposure_v1", "frame_number" to (config["frame_number"] ?: config["strip_frame_index"] ?: index),
-                "rebate_height_ratio" to (config["rebate_height_ratio"] ?: if(config["format_key"]=="120" && config["formation_mode"]!="sprocket_panorama") .075 else .23))
+            val snapshot=FormedFilmBorder.exposureSnapshot(recipe,plate.layout)
             val ev=((recipe["look"] as? Map<*,*>)?.get("exposure_ev") as? Number)?.toDouble() ?: 0.0
             return NativeFilmStrip(plate,snapshot,2.0.pow(ev).toFloat(),if (formed) null else RearExposure.from(recipe,width,height))
         }
 
         /** A pre-existing gate-sized latent cannot acquire native edges during development. */
-        fun developmentRecipe(recipe: Map<String,Any?>,metadata: Map<String,Any?>): Map<String,Any?> {
+        fun developmentRecipe(recipe: Map<String,Any?>,metadata: Map<String,Any?>, allowAttachedBorder: Boolean): Map<String,Any?> {
             val frozen=metadata["film_border_snapshot"] as? Map<*,*>
+            if (!allowAttachedBorder && frozen?.get("formation_mode") !in listOf("native", "sprocket_panorama"))
+                return recipe - "film_border"
             if(frozen!=null) return recipe+("film_border" to frozen)
             val requested=recipe["film_border"] as? Map<*,*> ?: return recipe
             return if(requested["formation_mode"] in listOf("native","sprocket_panorama"))

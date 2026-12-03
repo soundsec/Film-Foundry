@@ -22,7 +22,7 @@ from film_foundry.ui.qt import QtCore, QtGui, QtWidgets, ui
 from film_foundry.ui.curve_editor import CurveEditor, text
 from film_foundry.ui.i18n import tr, current_language, language_options, language_label
 from film_foundry.ui.preferences import load_preferences, save_preferences
-from film_foundry.ui.theme import current_theme, apply_theme, THEME_KEYS
+from film_foundry.ui.theme import current_theme, apply_theme, colors, THEME_KEYS
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.comparison_view import ComparisonView
 from film_foundry.ui.color_mixer import ColorMixerEditor
@@ -83,15 +83,21 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._preview_revision = 0
         self._active_preview_revision = -1
         self._preview_cancel = None
+        self._job_preview = False
+        self._rerender_mode = False
+        self._preview_omissions = ""
         self._dragging_preview = False
         self._active_coarse = False
         self._preview_pending = False
+        self._quiet_auto_preview = False
+        self._preview_activity_visible = False
+        self._preview_error_detail = ""
         self.auto_preview = ui.BoolValue(value=load_preferences().get("auto_preview", True))
         from film_foundry.ui.control_reset import ControlResets
         self.control_resets=ControlResets(self._preview_edited)
         from film_foundry.app.camera_profile import CameraProfileStore
         self._camera_profile = CameraProfileStore()
-        self._coating_choices = {"layered_response": True, "independent_coating_grain": False}
+        self._coating_choices = {"layered_response": False, "independent_coating_grain": False}
         super().__init__()
         self._recipe_base=self._config()
         self._recipe_base.film_border.imprint_font='seven_segment_narrow'
@@ -103,6 +109,10 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._preview_timer = QtCore.QTimer(self.root.qt)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.timeout.connect(self._run_auto_preview)
+        self._preview_activity_timer = QtCore.QTimer(self.root.qt)
+        self._preview_activity_timer.setSingleShot(True)
+        self._preview_activity_timer.setInterval(600)
+        self._preview_activity_timer.timeout.connect(self._show_preview_activity)
         self._auto_preview_ready = True
         for name in ('develop_time','develop_temperature','developer_concentration','agitation','push','chemical_stain','uneven_development','reticulation_strength','silver_plating','dye_damage_strength','silver_retention'):
             getattr(self,name).trace_add('write',lambda *_:self._mark_manual_development())
@@ -133,21 +143,42 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.layout_memory.dispose();self.layout_memory=None
         self._applied_layout=None
         self.root.title("Film Foundry · "+text("工作台", "Workbench"))
-        self.root.geometry("1380x900");self.root.minsize(1024, 680)
+        available = self.root.qt.screen().availableGeometry()
+        self.root.minsize(850, 480)
+        self.root.qt.resize(min(1380, available.width()), min(900, available.height()-40))
         self.expert_groups=[];self.pages=[];self.fields={};self.sections={};self._impact_groups=[]
         self.control_resets.clear_widgets()
         shell=ui.Frame(self.root, padding=6);shell.pack(fill="both", expand=True)
         shell.qt.setObjectName("workbench")
         command_bar = QtWidgets.QFrame(shell.qt)
         command_bar.setObjectName("commandBar")
-        nav = QtWidgets.QHBoxLayout(command_bar)
-        nav.setContentsMargins(4, 1, 4, 2)
+        from film_foundry.ui.flow_toolbar import FlowToolbar
+        from film_foundry.ui.typography import ui_px
+        command_layout = QtWidgets.QHBoxLayout(command_bar)
+        command_layout.setContentsMargins(4, 1, 4, 2)
+        command_layout.setSpacing(2)
+        nav = FlowToolbar()
         nav.setSpacing(2)
+        command_layout.addLayout(nav, 1)
+        command_layout.addSpacing(ui_px(10))
         shell._ensure_pack_layout().addWidget(command_bar)
         library_button=QtWidgets.QPushButton(text('返回图库','Library'));self.library_navigation_button=library_button;library_button.clicked.connect(self.open_library);nav.addWidget(library_button)
         from film_foundry.ui.workspace_host import WorkspaceHost
         self.workspace_host=WorkspaceHost(shell.qt);shell._ensure_pack_layout().addWidget(self.workspace_host,1)
+        library_button.setObjectName('libraryHome')
+        back = QtWidgets.QPushButton(text('‹ 上一页','‹ Back'), command_bar)
+        self.previous_page_button=back
+        back.setToolTip(text('返回上一个工作页，也可按鼠标后退侧键','Return to the previous workspace, or use the mouse Back button'))
+        from film_foundry.ui.shortcut_settings import bind_hint
+        bind_hint(back,'back')
+        back.setEnabled(False)
+        back.clicked.connect(self.workspace_host.go_back)
+        self.workspace_host.backAvailable.connect(back.setEnabled)
+        nav.addWidget(back)
         self.workspace_host.tabBar().hide()
+        size_grip = QtWidgets.QSizeGrip(shell.qt)
+        size_grip.setToolTip(text('拖动调整窗口大小', 'Drag to resize the window'))
+        shell._ensure_pack_layout().addWidget(size_grip, 0, QtCore.Qt.AlignmentFlag.AlignRight)
         self.workspace_host.before_close=self._guard_page_close
         workspace_menu=QtWidgets.QToolButton();self.workspace_menu=workspace_menu;workspace_menu.setText(text('工作','Work'))
         workspace_menu.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -167,6 +198,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             if current.property('navigationLocked'):close.setToolTip(text('请先在图库侧栏解锁此工作。','Unlock this work in the library sidebar first.'))
         opened.aboutToShow.connect(list_opened)
         menu.addAction(text('整卷暗房','Roll darkroom'),self.open_roll_workspace)
+        menu.addAction(text('半格冲扫…','Half-frame darkroom…'),self._half_frame_work)
         menu.addAction(text('胶片分段冲洗','Film reaction stages'),self.open_film_process_workspace)
         menu.addAction(text('三色分离与合成','Three-colour separations'),self._open_separations)
         menu.addAction(text('印刷与制版','Print & plate studio'),self._open_print_workspace)
@@ -196,18 +228,19 @@ class DesktopPanel(legacy.DarkroomPanel):
         menu.addAction(text('打开胶片工作…','Open film work…'),lambda:self._film_workspace_files.open())
         for action in menu.actions()[-3:]:action.setToolTip(text('携带原始照片、潜影或扫描来源及完整配方，保留来源顺序和路径随机身份。重新执行所选流程；不保存冲洗中途状态。整卷使用电子胶卷。','Carries source photos, latents or scan sources and the complete recipe, source order and path seed identities. Re-runs the selected operation; not a mid-bath checkpoint. Rolls use electronic film rolls.'))
         if hasattr(self,'last_work'):self.last_work.attach_menu()
-        config_button=QtWidgets.QToolButton();config_button.setText(text('材料与预设','Materials & presets'))
+        config_label = text('材料与预设','Materials & presets')
+        config_button=QtWidgets.QToolButton();config_button.setText(config_label.replace("&", "&&"))
         config_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.config_menu=config_menu=QtWidgets.QMenu(config_button)
         config_menu.addAction(text('预设管理…','Preset library…'),self.open_preset_library)
-        config_menu.addAction(text('分享当前配置…','Share current configuration…'),self._share_current_presets)
+        share_current=config_menu.addAction(text('分享当前胶片配方…','Share current film recipe…'),self._share_current_presets)
         config_menu.addSeparator()
         for bank,zh,en in (('film','胶片材料','Film materials'),('develop','药水与流程','Chemistry & process'),('scanner','扫描预设','Scan presets')):
             config_menu.addAction(text(zh,en),lambda b=bank:self.open_embedded_editor(b))
         config_menu.addSeparator()
         for key,callback in (('import_recipe',self._import_recipe),('export_recipe',self._export_recipe)):
             config_menu.addAction(tr('button.'+key),callback)
-        config_menu.addAction(text('输入配方分享码…','Enter recipe share code…'),self._enter_share_code)
+        receive_code=config_menu.addAction(text('输入分享码…','Enter share code…'),self._enter_share_code)
         self.film_border_menu_action=config_menu.addAction(text('片边与齿孔…','Film edges & perforations…'),self._edit_film_border)
         self.film_border_menu_action.setToolTip(text('仅在新曝光中设置；已有潜影和底片的片边已冻结。','Configure new exposures only; existing latent and developed film rebates are frozen.'))
         utilities=QtWidgets.QToolButton();utilities.setText(text('工具','Tools'))
@@ -216,13 +249,42 @@ class DesktopPanel(legacy.DarkroomPanel):
         tools_menu.addAction(text('工作快捷键…','Work shortcuts…'),lambda:self.open_global_settings('shortcuts'))
         tools_menu.addAction(text('打开底片灯台…','Open film light table…'),self._open_medium_viewer)
         tools_menu.addAction(text('视频逐帧材料…','Video frame materials…'),self._open_movie_master)
-        config_button.setMenu(config_menu);nav.addWidget(config_button);nav.addWidget(utilities)
-        self.workspace_heading=QtWidgets.QLabel();self.workspace_heading.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred);nav.addWidget(self.workspace_heading,1)
+        config_button.setMenu(config_menu)
+        config_width = config_button.fontMetrics().horizontalAdvance(config_label)
+        config_button.setMinimumWidth(config_width + ui_px(36))
+        share_button=QtWidgets.QToolButton()
+        share_button.setText(text('FFC2 分享码','FFC2 share codes'))
+        share_button.setToolTip(text('输入分享码或分享胶片预设','Enter a share code or share film presets'))
+        share_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        share_menu=QtWidgets.QMenu(share_button)
+        share_menu.addAction(receive_code)
+        share_menu.addAction(share_current)
+        share_menu.addAction(text('从预设库分享…','Share from preset library…'),self.open_preset_library)
+        for menu in (share_menu,config_menu):
+            menu.aboutToShow.connect(lambda:share_current.setEnabled(self._has_share_target()))
+        share_button.setMenu(share_menu)
+        nav.addWidget(config_button);nav.addWidget(share_button);nav.addWidget(utilities)
+        divider = QtWidgets.QFrame()
+        divider.setFrameShape(QtWidgets.QFrame.Shape.VLine)
+        divider.setFixedHeight(library_button.sizeHint().height())
+        nav.addWidget(divider)
+        self.workspace_heading=QtWidgets.QLabel();self.workspace_heading.setObjectName("sectionNote");nav.addWidget(self.workspace_heading)
+        self.workspace_heading.setMinimumHeight(library_button.sizeHint().height())
         def current_workspace_changed(_):
-            self.workspace_heading.setText(self.workspace_host.tabText(self.workspace_host.currentIndex()))
+            heading = self.workspace_host.tabText(self.workspace_host.currentIndex())
+            self._set_workspace_heading(heading)
             self.library_navigation_button.setEnabled(self.workspace_host.currentWidget() is not getattr(self,'library_view',None))
+            self.film_history_tools.setVisible(self.workspace_host.currentWidget() is getattr(self,"film_workspace",None))
             self._update_save_work_action()
+            if getattr(self,'_offer_guides',False):
+                from film_foundry.ui.context_guide import offer_first_guide
+                page=self.workspace_host.currentWidget()
+                if page is not None:self.root.after(0,lambda:offer_first_guide(self,page))
         self.workspace_host.currentChanged.connect(current_workspace_changed)
+        self.film_history_tools = QtWidgets.QWidget()
+        history_tools = QtWidgets.QHBoxLayout(self.film_history_tools)
+        history_tools.setContentsMargins(0,0,0,0)
+        nav.addWidget(self.film_history_tools)
         self.save_work_button=QtWidgets.QPushButton(text('保存工作','Save work'))
         self.save_work_button.setToolTip(text('保存当前工作，可从图库的最近工作重新打开。','Save the current work to reopen from the library.'))
         from film_foundry.ui.shortcut_settings import bind_hint
@@ -230,12 +292,15 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.save_work_button.clicked.connect(lambda:self.work_sessions.save([self.workspace_host.currentWidget()]))
         nav.addWidget(self.save_work_button);self.save_work_button.hide()
         self.workspace_host.timer.timeout.connect(self._update_save_work_action)
+        settings = QtWidgets.QPushButton(text('全局设置','Settings'))
+        settings.clicked.connect(self.open_global_settings)
         self.guide_button=QtWidgets.QPushButton(text('? 本页指南','? Page guide'))
         self.guide_button.setToolTip(text('查看当前工作页的步骤、冻结范围与保存方式','Steps, frozen settings and saving for the current page'))
-        self.guide_button.clicked.connect(self._open_context_guide);nav.addWidget(self.guide_button)
-        from film_foundry.ui.shortcut_settings import bind_hint
+        self.guide_button.clicked.connect(self._open_context_guide)
         bind_hint(self.guide_button,'guide')
-        settings=QtWidgets.QPushButton(text('全局设置','Settings'));settings.clicked.connect(self.open_global_settings);nav.addWidget(settings)
+        for button in (settings, self.guide_button):
+            button.setProperty('toolbarAction', True)
+            command_layout.addWidget(button, 0, QtCore.Qt.AlignmentFlag.AlignTop)
         # Keep all film controls inside their page, so the document bar remains
         # available in every workflow without hiding or reparenting its toolbar.
         shell=ui.Frame(shell)
@@ -243,7 +308,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.workspace_host.add_page(shell.qt,text('胶片工作','Film work'),key='film',closable=False)
         top=ui.Frame(shell);top.pack(fill="x", pady=(0,8));self.legacy_task_row=top.qt
         self.workflow_label=ui.Label(top, text=text("本次执行", "Task"));self.workflow_label.pack(side="left", padx=6)
-        self.task_heading=ui.Label(top,text="",font=("Segoe UI",15,"bold"));self.task_heading.pack(side="left",fill='x',expand=True)
+        self.task_heading=ui.Label(top,text="",font="heading");self.task_heading.pack(side="left",fill='x',expand=True)
         self.task_heading.qt.hide()
         self.mode_display=ui.TextValue(value=tr("mode."+self.pipeline_mode.get()))
         self.workflow_labels={
@@ -280,14 +345,14 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.pipeline_bar.stage_requested.connect(self._open_pipeline_stage)
         self.pipeline_bar.task_requested.connect(self._select_pipeline_endpoint)
         source_bar=ui.Frame(shell);source_bar.pack(fill="x",pady=(0,8))
-        self.source_summary=ui.Label(source_bar, text="",wraplength=950);self.source_summary.pack(side="left",fill="x",expand=True)
+        self.source_summary=ui.Label(source_bar, text="",wraplength=950);self.source_summary.pack(side="left")
+        self.source_summary.qt.setMaximumWidth(440)
         self.source_record_button=ui.Button(source_bar,text=text('形成记录…','Formation record…'),command=self._show_formation_record);self.source_record_button.pack(side='left',padx=3)
         self.redevelop_button=ui.Button(source_bar,text=text('从潜影另做冲洗…','Develop again from latent…'),command=self._redevelop_from_latent);self.redevelop_button.pack(side='left',padx=3)
         self.related_results_button=ui.Button(source_bar,text=text('关联结果','Related results'),command=self._show_related_results);self.related_results_button.pack(side='left',padx=3)
         self.staged_develop_button=ui.Button(source_bar,text=text('分段冲洗…','Develop in stages…'),command=self._start_current_process);self.staged_develop_button.pack(side='left',padx=3)
         self.staged_develop_button.set_tooltip(text('用当前潜影和冲洗配方建立独立存档，再逐步执行药浴；本工作保持原样。','Create a separate checkpoint from this latent and recipe, then advance through the process. Retain this work.'))
-        library=ui.Button(source_bar,text=text("更换来源…","Change source…"),command=self.open_library);library.pack(side="right",padx=6)
-        library.set_tooltip(text('回图库选择其他照片、潜影或已冲洗介质。当前工作保留，替换时沿用保存提示。','Choose another photo, latent or developed medium in the library. The current work is retained until replacement, with the normal save prompt.'))
+        source_bar._ensure_pack_layout("left").addStretch(1)
         self.layout_button=QtWidgets.QToolButton(source_bar.qt)
         self.layout_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.layout_menu=layout_menu=QtWidgets.QMenu(self.layout_button)
@@ -335,7 +400,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.task_navigation.currentIndexChanged.connect(lambda index:self.navigation.setCurrentRow(self.task_navigation.itemData(index)) if index>=0 else None)
         self.inspector_splitter=QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.control_layout.addWidget(self.inspector_splitter,1)
-        self.stack=QtWidgets.QStackedWidget();self.stack.setMinimumSize(300,220);self.inspector_splitter.addWidget(self.stack);split.addWidget(self.control_panel)
+        self.stack=QtWidgets.QStackedWidget();self.stack.setMinimumSize(265,120);self.inspector_splitter.addWidget(self.stack);split.addWidget(self.control_panel)
         self.page_index={};self.page_notes={};self.mode_pickers={}
         for key,zh,en in (
             ("film","材料与曝光","Material & exposure"),
@@ -349,7 +414,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.navigation.addItem(text(zh,en))
             self.studio_navigation.addItem(text(zh,en))
             page=ui.Frame(body, padding=8);page.qt.show()
-            title=ui.Label(page,text=text(zh,en),font=("Segoe UI",15,"bold"));title.qt.setObjectName("pageTitle");title.pack(fill="x",pady=(0,3))
+            title=ui.Label(page,text=text(zh,en),font="heading");title.qt.setObjectName("pageTitle");title.pack(fill="x",pady=(0,3))
             self.page_notes[key]=title
             scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(page.qt)
             self.stack.addWidget(scroll);self.pages.append(page)
@@ -374,15 +439,19 @@ class DesktopPanel(legacy.DarkroomPanel):
         from film_foundry.ui.film_probe import FilmProbe
         self.film_probe = FilmProbe(self)
         self.preview_tabs.addTab(self.result_view,text("结果", "Result"));self.preview_tabs.addTab(self.input_view,text("来源 / 介质", "Source / medium"))
+        self.overview_button=QtWidgets.QPushButton(text("总体预览","Overview"))
+        self.overview_button.setToolTip(text("查看本工作全部照片的小样，追加或移出照片。","View all work thumbnails, add or remove photos."))
+        self.preview_tabs.setCornerWidget(self.overview_button)
         self.preview_histogram_splitter=QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.preview_histogram_splitter.addWidget(self.preview_tabs);preview_layout.addWidget(self.preview_histogram_splitter,1)
+        self.preview_histogram=Histogram(compact=True)
         self.histogram_below_host=QtWidgets.QWidget();below=QtWidgets.QVBoxLayout(self.histogram_below_host);below.setContentsMargins(0,0,0,0)
-        self.histogram_below_host.setMinimumHeight(112);self.preview_histogram_splitter.addWidget(self.histogram_below_host)
+        self.histogram_below_host.setMinimumHeight(self.preview_histogram.minimumHeight());self.preview_histogram_splitter.addWidget(self.histogram_below_host)
         self.preview_histogram_splitter.setStretchFactor(0,1);self.preview_histogram_splitter.setStretchFactor(1,0)
         self.inspector_view=ImageView();self.preview_tabs.addTab(self.inspector_view,text("阶段检查", "Stages"));self.preview_tabs.setTabVisible(2,False)
         self.histogram_sidebar_host=QtWidgets.QWidget();side=QtWidgets.QVBoxLayout(self.histogram_sidebar_host);side.setContentsMargins(0,0,0,0)
-        self.histogram_sidebar_host.setMinimumHeight(112);self.inspector_splitter.insertWidget(0,self.histogram_sidebar_host)
-        self.preview_histogram=Histogram(compact=True);side.addWidget(self.preview_histogram)
+        self.histogram_sidebar_host.setMinimumHeight(self.preview_histogram.minimumHeight());self.inspector_splitter.insertWidget(0,self.histogram_sidebar_host)
+        side.addWidget(self.preview_histogram)
         self.inspector_splitter.setStretchFactor(0,0);self.inspector_splitter.setStretchFactor(1,1)
         self.inspector_splitter.setSizes([154,530])
         for view in (self.input_view,self.result_view,self.inspector_view):
@@ -400,8 +469,9 @@ class DesktopPanel(legacy.DarkroomPanel):
             bins=self.preview_tabs.currentWidget().histogram_bins
             self.preview_histogram.bins=bins;self.preview_histogram.update()
         self.preview_tabs.currentChanged.connect(update_histogram_tab)
-        from film_foundry.ui.flow_toolbar import FlowToolbar
-        tools=FlowToolbar();preview_layout.addLayout(tools)
+        from film_foundry.ui.flow_toolbar import CanvasToolbar, FlowToolbar
+        tools=CanvasToolbar();preview_layout.addLayout(tools)
+        zoom_steps=[]
         self.preview_zoom_label=QtWidgets.QLabel("—");self.preview_zoom_label.setMinimumWidth(48)
         for label,zh,en,callback in (
             ("−","缩小","Zoom out",lambda view:view.zoom(1/1.2)),
@@ -412,6 +482,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             button=QtWidgets.QPushButton(label);button.setToolTip(text(zh,en));button.setAccessibleName(text(zh,en))
             button.clicked.connect(lambda _=False,action=callback:action(self.preview_tabs.currentWidget()))
             tools.addWidget(button)
+            if label in ("−","+"):zoom_steps.append(button)
         histogram_toggle=QtWidgets.QPushButton(text("直方图", "Histogram"));histogram_toggle.setCheckable(True);histogram_toggle.setChecked(True)
         self.histogram_toggle=histogram_toggle
         histogram_toggle.toggled.connect(self._sync_histogram_layout);tools.addWidget(histogram_toggle)
@@ -421,7 +492,8 @@ class DesktopPanel(legacy.DarkroomPanel):
         for view in (self.input_view,self.result_view,self.inspector_view):view.zoom_changed.connect(self._preview_zoom_changed)
         self.preview_tabs.currentChanged.connect(lambda _:self._preview_zoom_changed())
         from film_foundry.ui.film_edit_tools import FilmEditTools
-        self.edit_tools=FilmEditTools(self,tools)
+        self.edit_tools=FilmEditTools(self,tools,history_tools)
+        tools.install_menu(zoom_steps,self.histogram_toggle,self.edit_tools)
         preview_help=text("滚轮缩放 · 拖动平移 · 双击适合窗口。预览尺寸小于正式输出。", "Scroll to zoom · drag to pan · double-click to fit. Preview dimensions are smaller than the final output.")
         self.preview_caption.setToolTip(preview_help)
         for view in (self.input_view,self.result_view,self.inspector_view):view.setToolTip(preview_help)
@@ -429,14 +501,34 @@ class DesktopPanel(legacy.DarkroomPanel):
         bind_hint(self.result_view,'hold_source')
         self.preview_state_label=QtWidgets.QLabel(text("尚未生成预览","No preview yet"));self.preview_state_label.setObjectName("sectionNote")
         self.preview_state_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
-        self._set_preview_state(self._preview_state_kind)
+
         self.preview_actions=ui.Frame(shell)
         preview_layout.addWidget(self.preview_actions.qt);self.preview_actions.qt.show()
-        auto=ui.Toggle(self.preview_actions,text=text("自动刷新", "Auto-refresh"),variable=self.auto_preview,command=self._change_auto_preview)
-        auto.pack(side="left")
-        self.preview_actions._ensure_pack_layout('left').addWidget(self.preview_state_label,1)
-        split.addWidget(preview);split.setChildrenCollapsible(False)
-        self.preview_surface=preview
+        auto=ui.Toggle(self.preview_actions,text=text("自动", "Auto"),variable=self.auto_preview,command=self._change_auto_preview)
+        preview_tools=FlowToolbar(self.preview_actions.qt)
+        auto.qt.setAccessibleName(text("自动刷新预览","Auto-refresh preview"))
+        auto.set_tooltip(auto.qt.accessibleName())
+        auto.qt.show()
+        preview_tools.addWidget(auto.qt)
+        self.preview_model = QtWidgets.QComboBox()
+        self.preview_model.addItems([text("快速预览", "Quick preview"), text("按正式设置", "Job settings")])
+        self.preview_model.setCurrentIndex(int(self._job_preview))
+        self.preview_model.setAccessibleName(text("预览计算方式", "Preview processing"))
+        self.preview_model.setToolTip(text("按正式设置保留本次算法和质量，画面仍按预览边长缩小。",
+                                           "Use the job’s algorithm and quality at preview dimensions."))
+        self.preview_model.currentIndexChanged.connect(self._select_preview_model)
+        self.preview_state_label.linkActivated.connect(lambda _:self.preview_model.setCurrentIndex(1))
+        self.preview_state_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.LinksAccessibleByMouse |
+                                                         QtCore.Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        preview_tools.addWidget(self.preview_model)
+        from film_foundry.ui.photo_overview import PhotoOverview
+        self.preview_pages=QtWidgets.QStackedWidget()
+        self.preview_pages.addWidget(preview)
+        self.overview=PhotoOverview(self)
+        self.preview_pages.addWidget(self.overview)
+        self.overview_button.clicked.connect(lambda:self.preview_pages.setCurrentWidget(self.overview))
+        split.addWidget(self.preview_pages);split.setChildrenCollapsible(False)
+        self.preview_surface=self.preview_pages
         split.setStretchFactor(0,0);split.setStretchFactor(1,0);split.setStretchFactor(2,1)
         split.setSizes([180,470,710])
         self.set_workspace_layout(self._workspace_layout,persist=False)
@@ -453,6 +545,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         }.items():self._bind_section_count(key,names)
         for page in self.pages:
             page._ensure_pack_layout().addStretch(1)
+        bottom=ui.Frame(shell);bottom.pack(fill="x")
         activity=ui.Frame(shell);activity.pack(fill="x",pady=(6,0))
         self.activity_label=ui.Label(activity,text=text("就绪","Ready"),wraplength=900);self.activity_label.qt.setObjectName("sectionNote");self.activity_label.pack(side="left")
         self.activity_progress=QtWidgets.QProgressBar();self.activity_progress.setFixedWidth(128);self.activity_progress.setFixedHeight(14);self.activity_progress.setTextVisible(False)
@@ -466,10 +559,21 @@ class DesktopPanel(legacy.DarkroomPanel):
             detail.configure(text='' if duplicate else value)
         self.status._bind_view(show_detail, detail)
         self.open_output_button=ui.Button(activity,text=text("最近结果…","Recent output…"),command=self._open_latest_output);self.open_output_button.pack(side="right")
-        bottom=activity
-        self.test_strip_button=ui.Button(self.preview_actions,text=text('试条…','Test strip…'),command=self._open_test_strip);self.test_strip_button.pack(side='left',padx=2)
-        self.preview_history.button(self.preview_actions._ensure_pack_layout('left'))
-        self.preview_button=ui.Button(self.preview_actions,text=text("更新预览","Update"),command=self._start_preview);self.preview_button.pack(side="left",padx=6)
+        activity._ensure_pack_layout().insertWidget(1,self.preview_state_label,2)
+        self.activity_label.qt.setWordWrap(False)
+        activity._ensure_pack_layout().setStretchFactor(self.activity_label.qt,0)
+        self.activity_label.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Maximum,QtWidgets.QSizePolicy.Policy.Fixed)
+        self._set_preview_state(self._preview_state_kind)
+        self.preview_state_label.setFixedHeight(self.preview_state_label.fontMetrics().height()+4)
+        detail.qt.setWordWrap(False)
+        detail.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Fixed)
+        self.preview_button=ui.Button(self.preview_actions,text=text("更新预览","Update"),command=self._start_preview)
+        self.preview_button.qt.show()
+        preview_tools.addWidget(self.preview_button.qt)
+        self.test_strip_button=ui.Button(self.preview_actions,text=text('试条…','Test strip…'),command=self._open_test_strip)
+        self.test_strip_button.qt.show()
+        preview_tools.addWidget(self.test_strip_button.qt)
+        self.preview_history.button(preview_tools)
         self.preview_button.set_tooltip(tr("button.preview"))
         bind_hint(self.preview_button.qt,'preview')
         self.clear_preview_cache_button=None
@@ -484,8 +588,9 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.formation_badge = FormationExecutionBadge(formal_job=True)
         self.formation_badge.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         formation_menu = QtWidgets.QMenu(self.formation_badge)
-        formation_menu.addAction(text('完整形成', 'Full formation'), lambda: self.fast_mode.set(False))
-        formation_menu.addAction(text('启用当前降阶方案', 'Enable current reduced profile'), lambda: self.fast_mode.set(True))
+        self.full_algorithm=formation_menu.addAction(text('完整形成', 'Full formation'), lambda: self.fast_mode.set(False))
+        self.reduced_algorithm=formation_menu.addAction(text('启用当前降阶方案', 'Enable current reduced profile'), lambda: self.fast_mode.set(True))
+        self.full_algorithm.setCheckable(True);self.reduced_algorithm.setCheckable(True)
         formation_menu.addSeparator()
         formation_menu.setToolTipsVisible(True)
         for key in self._coating_choices:
@@ -496,15 +601,15 @@ class DesktopPanel(legacy.DarkroomPanel):
         formation_menu.addSeparator()
         formation_menu.addAction(text('计算与输出设置…', 'Compute and output settings…'), self._open_runtime_settings)
         self.formation_badge.setMenu(formation_menu)
+        bottom._ensure_pack_layout().addStretch(1)
         bottom._ensure_pack_layout().addWidget(self.formation_badge)
         bottom._ensure_pack_layout().addWidget(self.edit_tools.quick)
         self.resume_button=resume
         for button in (self.preview_button,resume):button.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
-        bottom._ensure_pack_layout().addStretch(1)
         self.process_button=ui.Button(bottom,text=tr("button.process"),command=self._start_process)
         self.process_button.qt.setObjectName("primaryAction")
         self.process_button.pack(side="right")
-        self.process_button.qt.setMinimumWidth(160);self.process_button.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
+        self.process_button.qt.setMinimumSize(192,38);self.process_button.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
         from film_foundry.ui.about import show_about
         from film_foundry.ui.parameter_pins import open_pins
         def pins():
@@ -534,10 +639,10 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.common_controls=CommonControls(self,True,self.control_layout)
         from film_foundry.ui.layout_memory import LayoutMemory
         self.layout_memory=LayoutMemory(self.root.qt,'desktop',(1380,900))
-        self.layout_memory.bind('workspace',self.workspace_splitter,self._layout_variant,self._default_pane_sizes)
+        self.layout_memory.bind('workspace',self.workspace_splitter,self._layout_variant,self._default_pane_sizes,responsive=True)
         self.layout_memory.bind('inspector',self.inspector_splitter,
             lambda:'vertical' if self.preview_histogram.settings.values['layout']=='sidebar' else 'below',
-            lambda:[154,max(220,self.inspector_splitter.height()-163)] if self.preview_histogram.settings.values['layout']=='sidebar' else [0,1])
+            self._default_inspector_sizes, responsive=True)
         self.layout_memory.bind('histogram_preview',self.preview_histogram_splitter,
             lambda:self.preview_histogram.settings.values['layout'],
             lambda:[max(220,self.preview_histogram_splitter.height()-min(154,max(112,self.preview_histogram_splitter.height()-270))-9),
@@ -556,12 +661,27 @@ class DesktopPanel(legacy.DarkroomPanel):
         if self.layout_memory is not None:
             self.layout_memory.apply('inspector',force=True);self.layout_memory.apply('histogram_preview',force=True)
 
+    def _default_inspector_sizes(self):
+        if self.preview_histogram.settings.values['layout'] != 'sidebar':
+            return [0, 1]
+        from film_foundry.ui.typography import ui_px
+
+        available = self.inspector_splitter.height() - self.inspector_splitter.handleWidth()
+        histogram = max(
+            self.preview_histogram.minimumHeight(),
+            min(self.preview_histogram.sizeHint().height(), available - ui_px(112)),
+        )
+        return [histogram, max(1, available - histogram)]
+
     def _layout_variant(self):
         return self._workspace_layout+('.scan' if self._workspace_layout=='studio' and self.pipeline_mode.get()=='scan' else '')
 
     def _default_pane_sizes(self):
         if self._workspace_layout=='compact':return [0,470,700]
-        return [0,760,450] if self.pipeline_mode.get()=='scan' else [350,550,350]
+        if self.pipeline_mode.get()=='scan':return [0,760,450]
+        width = self.workspace_splitter.width()
+        side = min(380,max(300,round(width*.30)))
+        return [side,max(240,width-2*side-18),side]
 
     def _navigate_workspace(self,index):
         if index<0:return
@@ -624,7 +744,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.navigator_panel.setMinimumWidth(280 if mode=='studio' else 172)
         self.navigator_panel.setMaximumWidth(16777215)
         self.control_panel.setMaximumWidth(16777215)
-        self.preview_surface.setMinimumWidth(260)
+        self.preview_surface.setMinimumWidth(240)
         split.setSizes(self._default_pane_sizes())
         self._changing_workspace_layout=False
         self._navigate_workspace(selected)
@@ -682,6 +802,13 @@ class DesktopPanel(legacy.DarkroomPanel):
             from film_foundry.ui.preview_history import history_budget
             history_budget.configure()
 
+    def _set_workspace_heading(self, title):
+        from film_foundry.ui.typography import ui_px
+        label = self.workspace_heading
+        label.setText(label.fontMetrics().elidedText(title, QtCore.Qt.TextElideMode.ElideRight, ui_px(200)))
+        label.setToolTip(title)
+        label.setAccessibleName(title)
+
     def open_global_settings(self,section=None):
         if self._settings_dialog is not None:
             if section=='shortcuts':self._settings_dialog.tabs.setCurrentWidget(self._settings_dialog.shortcut_settings)
@@ -734,6 +861,8 @@ class DesktopPanel(legacy.DarkroomPanel):
     def _apply_new_work_defaults(self):
         from film_foundry.app.desktop_settings import load_settings
         values=load_settings()
+        self._coating_choices.update(layered_response=False, independent_coating_grain=False)
+        self._sync_coating_execution()
         self.fast_mode.set(values['fast_mode']);self.quality_mode.set(values['quality'])
         self.run_as_preview.set(values['resize']);self.preview_long_edge.set(str(values['long_edge']))
         self.expert_mode.set(values['expert']);self._expert_operating_mode=values['expert_mode']
@@ -783,6 +912,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         return page
 
     def _attach_print_guard(self,page):
+        page.setProperty('guideTopic','print')
         from film_foundry.ui.close_guard import CloseGuard
         page.protect_replacement=lambda action:self.work_sessions.protect(action,pages=[page])
         page._work_close_guard=CloseGuard(page,lambda:self._guard_page_close(page))
@@ -836,13 +966,15 @@ class DesktopPanel(legacy.DarkroomPanel):
             if selection['family']!=family:raise ValueError('Material family mismatch')
         if family=="film":
             if self._processing:raise ValueError(text("胶片任务仍在运行，请完成后切换来源","Wait for the current film task before replacing its source"))
-            return self.work_sessions.protect(lambda:self._replace_film_sources([str(path)],material_key=selection['key'] if selection else None),pages=[self.film_workspace])
+            return self.work_sessions.protect(lambda:self._replace_film_sources([str(path)],material_key=selection['key'] if selection else None,
+                invert_photo=bool(selection and selection.get('invert_photo'))),pages=[self.film_workspace])
         from film_foundry.ui.material_lab_window import create_material_window
         # A new selection creates a new work document; older material work stays reachable.
         key=family if family not in self._material_windows else 'source:'+family+':'+str(len(self._material_windows))
         window=create_material_window(family)
         try:
-            if selection:window.apply_material_definition(selection['material'])
+            if selection:
+                window.apply_material_definition(selection['material'], invert_photo=selection.get('invert_photo', False))
         except Exception:
             window.close();window.deleteLater();raise
         self._mount_material_workspace(window,key)
@@ -851,12 +983,14 @@ class DesktopPanel(legacy.DarkroomPanel):
         window._submit(lambda:window.session.open_image(path,size),text("读取图像…","Reading image…"),body_index=0)
         window.dng_note.offer([path])
 
-    def _replace_film_sources(self,paths,*,material_key=None):
+    def _replace_film_sources(self,paths,*,material_key=None,invert_photo=False):
+        self.preview_pages.setCurrentIndex(0)
         self._scan_version_path=None
         self._frame_exposure_offsets={}
         self._active_roll=None;self._selected_photos=list(paths);self._sync_selected_photos()
         self.mode_choice.qt.setEnabled(True);self.pages[self.page_index['film']].qt.setEnabled(True)
         self._apply_new_work_defaults()
+        self._recipe_base.exposure.invert_photo = invert_photo
         self.input_path.set(paths[0]);self.pipeline_mode.set('full')
         self.link_scanner.set(True);self.auto_develop.set(True)
         if material_key is not None:
@@ -891,7 +1025,8 @@ class DesktopPanel(legacy.DarkroomPanel):
             from film_foundry.ui.sheet_lab_window import SheetBatchWindow
             dialog=SheetBatchWindow(family,paths,load_source=False) if family in SHEET_FAMILIES else MaterialBatchDialog(family,paths,self.root.qt,load_source=False)
             try:
-                if selection:dialog.apply_material_definition(selection['material'])
+                if selection:
+                    dialog.apply_material_definition(selection['material'], invert_photo=selection.get('invert_photo', False))
             except Exception:
                 dialog.close();dialog.deleteLater();raise
             from film_foundry.ui.desktop_library import FAMILIES
@@ -902,7 +1037,8 @@ class DesktopPanel(legacy.DarkroomPanel):
             dialog._submit(lambda:dialog.session.open_image(paths[0],size),text('读取首张图像','Reading first image'))
             return
         if self._processing:raise ValueError(text('请等待当前任务完成','Wait for the current task'))
-        self.work_sessions.protect(lambda:self._replace_film_sources(paths,material_key=selection['key'] if selection else None),pages=[self.film_workspace])
+        self.work_sessions.protect(lambda:self._replace_film_sources(paths,material_key=selection['key'] if selection else None,
+                invert_photo=bool(selection and selection.get('invert_photo'))),pages=[self.film_workspace])
 
     def _record_generated_result(self,record):
         self.root.after(0,lambda:self._record_result(record))
@@ -946,7 +1082,7 @@ class DesktopPanel(legacy.DarkroomPanel):
                 title+=Path(page.final_path or checkpoint).name
                 self.workspace_host._pages[page]=(title,key,closable)
                 index=self.workspace_host.indexOf(page);self.workspace_host.setTabText(index,title);self.workspace_host.setTabToolTip(index,title)
-                if self.workspace_host.currentWidget() is page:self.workspace_heading.setText(title)
+                if self.workspace_host.currentWidget() is page:self._set_workspace_heading(title)
                 if self.library_view:self.library_view.sidebar.refresh()
             page.checkpoint_ready.connect(remember)
             title=text('分段冲洗','Reaction stages')+((' · '+Path(path).name) if path else '')
@@ -1093,6 +1229,27 @@ class DesktopPanel(legacy.DarkroomPanel):
             self._submit_workspace_job(work,done);dialog.accept()
         panel.applied.connect(apply);self.show_workbench();present_inline_editor(self.film_workspace,dialog)
 
+    def _half_frame_work(self, paths=None, *, formed=False):
+        if self._processing:return
+        from film_foundry.ui.half_frames import HalfFrameDialog
+        from film_foundry.app.half_frames import half_frame_work
+        from film_foundry.ui.inline_editor import present_inline_editor
+        owner=self.workspace_host.currentWidget()
+        if paths is None or isinstance(paths, bool):
+            paths = self._workspace_photos(pair=True) or []
+        dialog=HalfFrameDialog(paths[:2],formed=formed,parent=owner)
+        def accepted():
+            mode=dialog.mode.currentData()
+            inputs=tuple(dialog.paths)
+            folder=QtWidgets.QFileDialog.getExistingDirectory(self.root.qt,text('保存半格冲扫结果','Save half-frame results'),self.output_path.get())
+            if not folder:return
+            config=self._config()
+            def register(record):
+                self.root.after(0, lambda: self._record_result(record))
+            self._submit_workspace_job(lambda: half_frame_work(inputs, mode, config, folder,
+                control=self._workflow_control(self._cancel_flag), on_result=register))
+        present_inline_editor(owner,dialog,accepted)
+
     def open_roll_workspace(self):
         from film_foundry.ui.roll_workspace import RollWorkspace
         from film_foundry.app.desktop_catalog import DesktopCatalog
@@ -1100,12 +1257,22 @@ class DesktopPanel(legacy.DarkroomPanel):
             storage=DesktopCatalog().path.parent/'electronic_rolls'
             self.roll_view=RollWorkspace(storage,self._submit_workspace_job,self._configure_roll,self.open_library,cancel=self._request_cancel,present=self._present_workspace_dialog)
             self.workspace_host.add_page(self.roll_view,text('整卷暗房','Roll darkroom'),key='roll',closable=False)
-        self.roll_view.refresh();self.workspace_host.setCurrentWidget(self.roll_view)
+        elif not self._processing:
+            self.roll_view.refresh()
+        self.workspace_host.setCurrentWidget(self.roll_view)
         self.roll_view.set_busy(self._processing)
 
     def _configure_roll(self,session,stage=None,*,destination=None,recovery_config=None):
         if self._processing:return
         if session is None:return
+        if stage=='scan_pair':
+            first=(self.roll_view.strips.selected-1)//2*2+1
+            pair=[session.data['frames'].get(str(i)) for i in (first,first+1)]
+            if any(r is None or r.get('unexposed') for r in pair):
+                self.roll_view.status.setText(text('这一对中有未曝光格，可使用独立扫描。','This pair contains an unexposed frame. Use individual scanning.'))
+                return
+            self._half_frame_work([r['medium'] for r in pair],formed=True)
+            return
         if stage in ('develop','scan') and destination is None:
             from film_foundry.ui.output_destination import OutputDestinationDialog
             from film_foundry.ui.inline_editor import present_inline_editor
@@ -1146,7 +1313,8 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._frame_exposure_offsets={}
         self._selected_photos=[];self._sync_selected_photos()
         for view in (self.input_view,self.result_view,self.inspector_view):
-            view.source=None;view.histogram_bins=None;view._sync_source()
+            view.clear_image()
+            view.histogram_bins=None
         self.preview_histogram.bins=None;self.preview_histogram.update()
         self.pipeline_mode.set('develop_latent' if session.data['phase'] in ('sealed','developing') else 'scan')
         self._update_mode_visibility();self.mode_choice.qt.setEnabled(False)
@@ -1167,29 +1335,33 @@ class DesktopPanel(legacy.DarkroomPanel):
                 control=self._workflow_control(self._cancel_flag)
                 if stage=='develop':session.develop(config,output,control=control,on_result=callback)
                 else:session.scan(config,control=control,on_result=callback,output=output)
-            self._submit_workspace_job(work,lambda _:self.roll_view.refresh() if self.roll_view else None)
+            self._submit_workspace_job(work,refresh_roll=True)
         else:
             self.show_workbench();self.navigation.setCurrentRow(self.page_index['scan'])
             self.status.set(text('整卷暗房：材料与曝光已冻结；冲洗开始后药水也冻结。','Roll darkroom: material and exposure are frozen; chemistry freezes when development starts.'))
 
-    def _submit_workspace_job(self,work,done=None):
+    def _submit_workspace_job(self,work,done=None,*,refresh_roll=False):
         if self._processing:
             self.status.set(text('已有任务运行中','A task is already running'));return
         self._cancel_flag=legacy.CancelFlag();self._processing=True;self._task_serial+=1
         self._result_index_errors=[]
         self._preview_timer.stop();self._invalidate_preview();self._preview_pending=False
         self._set_process_button_mode('cancel');self._sync_activity_ui()
-        if self.roll_view:self.roll_view.set_busy(True)
         def finish(value,error):
-            self._finish_process()
+            try:
+                if refresh_roll and self.roll_view:self.roll_view.refresh()
+            finally:
+                self._finish_process()
             if self._active_roll:
                 self.pipeline_mode.set('develop_latent' if self._active_roll.data['phase'] in ('sealed','developing') else 'scan')
                 self._update_mode_visibility();self._sync_activity_ui()
-            if self.roll_view:self.roll_view.set_busy(False);self.roll_view.refresh()
-            if error:
-                self.status.set(str(error))
-                if self.roll_view:self.roll_view.status.setText(str(error))
-                QtWidgets.QMessageBox.warning(self.root.qt,text('任务未完成','Task incomplete'),str(error))
+            if error is not None:
+                cancelled = self._is_cancelled(error)
+                message = text('任务已取消', 'Task cancelled') if cancelled else str(error)
+                self.status.set(message)
+                if self.roll_view:self.roll_view.status.setText(message)
+                if not cancelled:
+                    QtWidgets.QMessageBox.warning(self.root.qt,text('任务未完成','Task incomplete'),message)
             else:
                 if done:done(value)
                 self.status.set(text('结果已保存，图库索引写入失败：','Results saved; catalog update failed: ')+self._result_index_errors[0] if self._result_index_errors else text('任务完成','Task complete'))
@@ -1197,8 +1369,9 @@ class DesktopPanel(legacy.DarkroomPanel):
             value=None;error=None
             try:value=work()
             except Exception as exc:
-                from film_foundry.app.crash_journal import record_exception
-                record_exception('Desktop workspace task',exc)
+                if not self._is_cancelled(exc):
+                    from film_foundry.app.crash_journal import record_exception
+                    record_exception('Desktop workspace task',exc)
                 error=exc
             self.root.after(0,lambda:finish(value,error))
         Thread(target=run,daemon=True).start()
@@ -1246,6 +1419,17 @@ class DesktopPanel(legacy.DarkroomPanel):
                     from dataclasses import asdict
                     self.work_sessions.film_saved['desktop_work']['editors'][bank]=asdict(editor._config_from_controls())
             except Exception as exc:self.status.set(str(exc));return
+        if bank == 'film' and self.workspace_host.currentWidget() is not getattr(self, 'editor_host', None):
+            if self.workspace_host.currentWidget() is self.film_workspace:
+                editor.coating_photo = self._material_preview_source
+            else:
+                photos = self._workspace_photos()
+                sample = Path(photos[0]) if photos and Path(photos[0]).is_file() else None
+                editor.coating_photo = lambda: sample
+        if bank == 'develop' and self.workspace_host.currentWidget() is not getattr(self, 'editor_host', None):
+            photos = self._workspace_photos()
+            editor.insect_photo = photos[0] if photos else None
+            editor.insect_preview_config = self._gate_preview_config if self.workspace_host.currentWidget() is self.film_workspace else None
         if hasattr(editor,'controls_scroller'):
             from film_foundry.ui.editor_navigator import install_editor_navigator
             install_editor_navigator(editor)
@@ -1266,8 +1450,15 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.editor_tabs=QtWidgets.QTabWidget();layout.addWidget(self.editor_tabs,1)
             self.workspace_host.add_page(self.editor_host,text('材料与预设','Materials & presets'),key='editors',closable=False)
 
+    def _has_share_target(self):
+        page=self.workspace_host.currentWidget()
+        if page is self.film_workspace:return True
+        if page is self.editor_host:return getattr(self,'_library_share_target',False)
+        return page is self.library_view and self.work_sessions.has_content(self.film_workspace)
+
     def open_preset_library(self):
         from film_foundry.ui.preset_exchange import PresetLibrary
+        self._library_share_target=self._has_share_target()
         self._ensure_editor_host()
         page=next((self.editor_tabs.widget(i) for i in range(self.editor_tabs.count()) if isinstance(self.editor_tabs.widget(i),PresetLibrary)),None)
         if page is None:
@@ -1275,6 +1466,7 @@ class DesktopPanel(legacy.DarkroomPanel):
                 can_apply=self._can_apply_preset,edit=self._edit_library_preset,changed=self._preset_library_changed)
             self.editor_tabs.insertTab(0,page,text('预设管理','Preset library'))
         else:page.refresh()
+        page.set_film_target(self._library_share_target)
         self.editor_tabs.setCurrentWidget(page);self.workspace_host.setCurrentWidget(self.editor_host)
         return page
 
@@ -1378,6 +1570,9 @@ class DesktopPanel(legacy.DarkroomPanel):
             response_hint = text("曝光已完成，沿用来源的感光记录。", "Exposure is complete. The source owns its records.")
         elif not supported:
             response_hint = separation_hint()
+        if hasattr(self, 'coating_editor_link'):
+            self.coating_editor_link.qt.setEnabled(capture and supported)
+            self.coating_editor_link.qt.setToolTip(text("编辑层序、响应与透射", "Edit coating order, response and transmission") if capture and supported else response_hint)
         grain_hint = text("冲洗时为各乳剂独立生成颗粒，计算开销随层数增加。",
                           "Generate grain separately for each emulsion during development. Cost grows with layer count.")
         if mode in ('scan', 'expose'):
@@ -1415,6 +1610,14 @@ class DesktopPanel(legacy.DarkroomPanel):
             setattr(config.processing, key, value)
         self._sync_coating_execution()
         self.formation_badge.set_config(config)
+        self.full_algorithm.setChecked(not config.fast_mode)
+        self.reduced_algorithm.setChecked(config.fast_mode)
+        if self.pipeline_mode.get() in ('expose','develop','full') and config.film.supports_ordered_coatings:
+            label=text('逐层响应','Layered response') if config.processing.layered_response else text('等效响应','Effective response')
+            self.formation_badge.setText(self.formation_badge.text()+' · '+label)
+        for key, action in zip(('draft','standard','high'),self.edit_tools.quality_actions):
+            action.setCheckable(True);action.setChecked(key==config.processing.quality_mode)
+            if action.isChecked():self.edit_tools.quick.setText(text('正式质量','Job quality')+' · '+action.text())
         for bank in ('film', 'develop'):
             editor = self._editor_windows.get(bank)
             if editor is not None and editor.root.winfo_exists():
@@ -1444,6 +1647,7 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def run(self):
         self.open_library()
+        self._offer_guides=True
         self.root.mainloop()
 
     def _end_preview_drag(self):
@@ -1466,12 +1670,15 @@ class DesktopPanel(legacy.DarkroomPanel):
         names -= {"run_as_preview", "preview_long_edge", "fast_mode", "debug_output",
                   "comparison_grid", "save_sidecar", "save_scanner_raw",
                   "export_transparent_plate", "export_plate_set", "export_layer_pack"}
+        names.update(("fast_mode", "quality_mode"))
         for name in names:
             variable=getattr(self,name)
             last=[variable.get()]
             def changed(value, last=last, name=name):
                 if value != last[0]:
                     last[0]=value
+                    if name in ("fast_mode", "quality_mode") and not self._job_preview:
+                        return
                     frozen_source=self.pipeline_mode.get() in ("scan","develop_latent")
                     if name == "input_path" and frozen_source or name == "negative_path" and not frozen_source:
                         return
@@ -1491,6 +1698,7 @@ class DesktopPanel(legacy.DarkroomPanel):
     def _preview_edited(self):
         if not self._auto_preview_ready or not self.root.winfo_exists():
             return
+        if hasattr(self,'overview') and self.overview.isVisible():self.overview.invalidate()
         if hasattr(self,'edit_tools'):self.edit_tools.schedule()
         if hasattr(self,'preview_history'):self.preview_history.synchronize()
         # Even in manual mode an edited recipe invalidates an in-flight frame.
@@ -1498,7 +1706,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             self._preview_revision += 1
         else:
             self._invalidate_preview()
-        self._sync_pipeline_bar()
+        if not self._dragging_preview:self._sync_pipeline_bar()
         if self.auto_preview.get():
             self._preview_pending = True
             if self._dragging_preview:
@@ -1516,6 +1724,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._set_preview_state(self._preview_state_kind)
 
     def _run_auto_preview(self):
+        if self.overview.isVisible():return
         if self._preview_pending and self.auto_preview.get() and not self._processing and not self._preview_running:
             self._start_preview(automatic=True)
 
@@ -1528,22 +1737,34 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _focused_incident_config(self,config,path):
         from film_foundry.core.incident_identity import bind_incident_frame
+        from film_foundry.core.source_image import bind_imprint_source
         from film_foundry.app.frame_batch import frame_identity_for_item
         index=self._focused_frame_settings(path)[0]
         identity=frame_identity_for_item({"frame_identity":self._frame_identity},index-1,len(self._selected_photos) or 1)
-        return bind_incident_frame(config,identity=identity,path=path,source_offset=legacy.offset_for(path,self._path_seed_offsets))
+        return bind_incident_frame(bind_imprint_source(config,path),identity=identity,path=path,source_offset=legacy.offset_for(path,self._path_seed_offsets))
 
-    def _fast_preview_config(self):
+    def _select_preview_model(self, index):
+        self._job_preview = bool(index)
+        self._preview_edited()
+        self._preview_timer.stop()
+        if self._preview_running:
+            self._rerender_mode = True
+        else:
+            self._start_preview()
+
+    def _fast_preview_config(self, *, follow_job=False, source_path=None):
+        source_path=source_path or self.input_path.get()
         config=self._freeze_incident_config(self._config())
-        if self.pipeline_mode.get() in ('full','develop','expose') and self.input_path.get():
+        if self.pipeline_mode.get() in ('full','develop','expose') and source_path:
             from film_foundry.app.workspace_jobs import apply_frame_settings
-            apply_frame_settings(config,*self._focused_frame_settings(self.input_path.get()))
-        if self.input_path.get() and self.pipeline_mode.get() in ("full","expose","develop"):
-            config=self._focused_incident_config(config,self.input_path.get())
+            apply_frame_settings(config,*self._focused_frame_settings(source_path))
+        if source_path and self.pipeline_mode.get() in ("full","expose","develop"):
+            config=self._focused_incident_config(config,source_path)
         config.debug_output=False;config.comparison_grid=False;config.save_sidecar=False
-        config.fast_mode=True
-        config.processing.execution_mode="reduced_fast"
-        config.processing.quality_mode="draft"
+        if not (self._job_preview or follow_job):
+            config.fast_mode=True
+            config.processing.execution_mode="reduced_fast"
+            config.processing.quality_mode="draft"
         config.output.render_long_edge=self.PREVIEW_EDGE
         config.output.preview_long_edge=self.PREVIEW_EDGE
         # Only this private preview recipe stabilizes random grain. The
@@ -1566,21 +1787,21 @@ class DesktopPanel(legacy.DarkroomPanel):
         if not self._required_paths(preview=True,quiet=automatic):return
         self._preview_timer.stop();self._preview_pending=False
         try:
-            mode=self.pipeline_mode.get();config=self._fast_preview_config()
+            mode=self.pipeline_mode.get()
             if mode in ("full","develop","expose"):
                 path=self._first_input_image()
             elif mode == "develop_latent":
-                paths=legacy.iter_latent_files(Path(self.negative_path.get()))
-                path=paths[0] if paths else None
+                path=self._first_latent_file()
             else:
                 path=self._first_negative_file()
             if path is None:
                 self._set_preview_state("unavailable")
                 if not automatic:self.status.set(tr("status.no_input" if mode in ("full","develop","expose") else "status.no_negative"))
                 return
+            config=self._fast_preview_config(source_path=path)
         except Exception as exc:
-            self._set_preview_state("failed")
-            self.status.set(text("预览失败：", "Preview failed: ")+str(exc));return
+            self.status.set(text("预览失败：", "Preview failed: ")+str(exc))
+            self._preview_failed();return
         self._preview_generation+=1
         self._active_preview_revision=self._preview_revision
         self._active_coarse = bool(automatic and self._dragging_preview)
@@ -1588,21 +1809,38 @@ class DesktopPanel(legacy.DarkroomPanel):
         config.output.render_long_edge = config.output.preview_long_edge = edge
         self._preview_cancel = legacy.CancelFlag()
         from film_foundry.app.preview_probe import PreviewProbe
+        alternate_edge=None
+        if self.auto_preview.get() and config.processing.memory_budget_mb is None:
+            alternate_edge=self.PREVIEW_EDGE if self._active_coarse else min(320,self.PREVIEW_EDGE)
         request=legacy.PreviewRequest(self._preview_generation,mode,config,path,edge,True,
-            path_seed_offset=legacy.offset_for(path,self._path_seed_offsets), cancel=self._preview_cancel,probe=PreviewProbe() if self.film_probe.action.isChecked() else None)
+            path_seed_offset=legacy.offset_for(path,self._path_seed_offsets), cancel=self._preview_cancel,probe=PreviewProbe() if self.film_probe.action.isChecked() else None,
+            alternate_edge=alternate_edge)
+        from film_foundry.ui.formation_execution import preview_omissions
+        self._preview_omissions = preview_omissions(config, mode)
         self._pending_probe = request.probe
         from film_foundry.ui.work_preview_history import prepare_film
         try:self._history_preview_request=prepare_film(self,request)
         except (OSError,ValueError,TypeError) as exc:
             self._history_preview_request=None
-            self._set_preview_state('failed')
-            self.status.set(text('预览失败：','Preview failed: ')+str(exc));return
+            self._active_coarse=False
+            self._preview_cancel=None
+            self.status.set(text('预览失败：','Preview failed: ')+str(exc))
+            self._preview_failed();return
         self._preview_running=True
-        self.preview_button.state(["disabled"]);self.clear_cache_action.setEnabled(False)
-        self.status.set(tr("status.previewing"))
+        source_key=(mode,self._history_preview_request['revision'])
+        self._quiet_auto_preview = (automatic and self.result_view.source is not None
+                                    and source_key == getattr(self,'_displayed_preview_source',None))
+        self._preview_activity_visible = not self._quiet_auto_preview
+        if self._quiet_auto_preview and not self._active_coarse:
+            self._preview_activity_timer.start()
         self._set_preview_state("running")
-        self._sync_activity_ui()
+        self._sync_activity_ui(preview_only=True)
         Thread(target=self._render_preview,args=(request,),daemon=True).start()
+
+    def _show_preview_activity(self):
+        if self._preview_running and not self._processing:
+            self._preview_activity_visible = True
+            self._sync_activity_ui(preview_only=True)
 
     def _clear_preview_cache(self):
         if not self._preview_running:
@@ -1621,7 +1859,6 @@ class DesktopPanel(legacy.DarkroomPanel):
                     and not self._processing):
                 callback()
                 if self._active_coarse:
-                    self.preview_state_label.setText(text('拖动预览 · 松开后细化','Drag preview · release to refine'))
                     return
                 if self._preview_state_kind=='ready':
                     self.film_probe.publish(self._pending_probe)
@@ -1632,20 +1869,26 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _finish_preview(self, token):
         if not self.root.winfo_exists() or token!=self._preview_generation:return
+        self._preview_activity_timer.stop()
+        self._preview_activity_visible = False
+        self._quiet_auto_preview = False
         self._active_coarse = False
         self._pending_probe = None
         self._preview_cancel = None
-        super()._finish_preview(token)
+        self._preview_running=False
         if not self.film_probe.action.isChecked():self._preview_session.clear_probe()
         self._history_preview_request=None
-        self._sync_activity_ui()
+        self._sync_activity_ui(preview_only=True)
         if self._active_preview_revision!=self._preview_revision:
             self._set_preview_state("stale")
             if not self._processing and not self.auto_preview.get():
                 self.status.set(text("参数已修改，请更新预览。","Settings changed; update the preview."))
         elif self._preview_state_kind=="running":
-            self._set_preview_state("failed")
-        if self.film_probe.refresh_pending:
+            self._preview_failed()
+        if self._rerender_mode:
+            self._rerender_mode = False
+            self._start_preview()
+        elif self.film_probe.refresh_pending:
             self.film_probe.refresh_pending = False
             self._start_preview()
         elif not self._preview_timer.isActive():
@@ -1655,29 +1898,20 @@ class DesktopPanel(legacy.DarkroomPanel):
         if self._processing:
             super()._start_process();return
         if not self._active_roll and not self._required_paths(preview=True):return
-        from film_foundry.ui.output_destination import OutputDestinationDialog
+        from film_foundry.ui.output_destination import FilmOutputOptions, OutputDestinationDialog
         from film_foundry.ui.inline_editor import present_inline_editor
         identity=(self.pipeline_mode.get(),self.input_path.get(),self.negative_path.get(),tuple(self._selected_photos),self._active_roll)
         try:export_config=self._config()
         except Exception as exc:self.status.set(str(exc));return
-        quality={'draft':text('低','Low'),'standard':text('中','Medium'),'high':text('高','High')}.get(export_config.processing.quality_mode,export_config.processing.quality_mode)
-        from film_foundry.core.execution import processing_long_edge
-        limit=export_config.output.preview_long_edge if self.run_as_preview.get() else processing_long_edge(export_config)
-        from film_foundry.ui.precision_labels import film_storage_label
-        details=[(text('处理质量','Processing quality'),quality),
-                 (text('形成尺寸','Formation size'),text(f'长边上限 {limit} px',f'Long edge up to {limit} px') if limit else text('原尺寸','Original size')),
-                 (text('材料保存精度','Material storage precision'),film_storage_label(export_config.processing.quality_mode,export_config.output.material_storage_precision)),
-                 (text('成片旋转','Image rotation'),f'{export_config.output.rotation_quarters*90}°'),
-                 (text('输出格式','Output format'),f'{export_config.output.format.upper()} · {export_config.output.bit_depth}-bit'),
-                 (text('编码质量','Encoding quality'),str(export_config.output.quality) if export_config.output.format.lower() in ('jpg','jpeg','webp') else text('无损','Lossless'))]
-        if self.pipeline_mode.get()=='scan':
-            details=[(text('本次任务','Task'),text('扫描成片；来源介质保持不变','Scan to image; source medium is unchanged')),
-                     (text('保存方式','Save as'),text('新的扫描结果','New scan result')),*details[3:]]
-        dialog=OutputDestinationDialog(self.source_summary.qt.text(),self.film_workspace,details=details)
+        options=FilmOutputOptions(self,export_config)
+        dialog=OutputDestinationDialog(self.source_summary.qt.text(),self.film_workspace,options=options)
+        dialog.setWindowTitle(text('确认处理与输出','Confirm processing and output'))
+        dialog.setMinimumWidth(430)
         def start():
             current=(self.pipeline_mode.get(),self.input_path.get(),self.negative_path.get(),tuple(self._selected_photos),self._active_roll)
             if current!=identity:
                 self.status.set(text('来源已改变，请重新执行','Source changed; start the task again'));return
+            options.commit()
             self.output_path.set(str(dialog.directory))
             self.scan_output_near_source.set(False)
             self._execute_process()
@@ -1688,14 +1922,13 @@ class DesktopPanel(legacy.DarkroomPanel):
         if self._active_roll:
             phase=self._active_roll.data['phase']
             self._configure_roll(self._active_roll,'develop' if phase in ('sealed','developing') else 'scan',destination=Path(self.output_path.get()));return
-        sources = ([self.negative_path.get()] if self.pipeline_mode.get() in ('scan','develop_latent')
-                   else self._selected_photos or [self.input_path.get()])
-        self.dng_note.offer(sources)
-        if self._selected_photos and self._is_photo_workflow() and Path(self.input_path.get()).is_file():
+        source = self._work_source_path()
+        paths = list(self._work_photo_selection()) or [source]
+        self.dng_note.offer(paths)
+        if self._selected_photos and self._is_photo_workflow() and Path(source).is_file():
             from film_foundry.app.workspace_jobs import process_photos
             try:config=self._freeze_incident_config(self._config())
             except Exception as exc:self.status.set(str(exc));return
-            paths=self._selected_photos if self.input_path.get() in self._selected_photos else [self.input_path.get()]
             output=Path(self.output_path.get())
             scaled=bool(self.run_as_preview.get())
             path_seed_offsets=copy.deepcopy(self._path_seed_offsets)
@@ -1799,19 +2032,42 @@ class DesktopPanel(legacy.DarkroomPanel):
         if preview:self._set_preview_state("unavailable")
         return False
 
+    def _preview_failed(self):
+        self._preview_error_detail = self.status.get()
+        self._set_preview_state("failed")
+
     def _set_preview_state(self, kind):
         self._preview_state_kind=kind
         waiting=self.auto_preview.get() and self._preview_pending
+        if kind=="ready" and self._preview_error_detail:
+            if self.status.get()==self._preview_error_detail:self.status.set("")
+            self._preview_error_detail=""
+        # Keep the gesture's feedback stable as coarse frames arrive and are superseded.
+        if self._dragging_preview and self.auto_preview.get() and kind in ('stale','running','ready'):
+            kind='dragging'
+        elif (kind=='stale' and waiting) or (kind=='running' and self._quiet_auto_preview):
+            kind='updating'
         messages={
             "empty":text("尚未生成预览","No preview yet"),
-            "stale":text("参数已修改 · 等待自动预览" if waiting else "参数已修改 · 请更新预览", "Settings changed · waiting for preview" if waiting else "Settings changed · update the preview"),
+            "stale":text("参数已修改 · 请更新预览", "Settings changed · update the preview"),
+            "dragging":text("拖动预览 · 松开后细化","Drag preview · release to refine"),
+            "updating":text("参数已修改 · 正在更新预览","Settings changed · updating preview"),
             "running":text("正在生成预览…","Updating preview…"),
             "ready":text("预览与当前参数一致","Preview matches the current settings"),
             "unavailable":text("请选择可预览的来源","Choose a source with previewable content"),
             "failed":text("预览未更新 · 请查看错误信息","Preview did not update · check the error message"),
         }
-        self.preview_state_label.setText(messages[kind])
-        self.preview_state_label.setToolTip(messages[kind])
+        if kind=="ready" and self._preview_omissions:
+            messages[kind] = text("略过：", "Omitted: ") + self._preview_omissions
+        self.preview_state_label.setVisible(True)
+        message = messages[kind]
+        if kind=="ready" and self._preview_omissions and not self._job_preview and not self.fast_mode.get():
+            from html import escape
+            # Keep the action first so it remains reachable in a narrow preview.
+            link = text("按正式设置预览","Use job settings")
+            message = f'<a href="job" style="color:{colors().text}">{escape(link)}</a> · {escape(message)}'
+        if self.preview_state_label.text()!=message:self.preview_state_label.setText(message)
+        if self.preview_state_label.toolTip()!=messages[kind]:self.preview_state_label.setToolTip(messages[kind])
 
     def _update_save_work_action(self):
         if not hasattr(self,'save_work_button'):return
@@ -1820,23 +2076,33 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.save_work_button.setVisible(visible)
         self.save_work_button.setEnabled(bool(sessions and not sessions.pending and not self._workspace_io_busy))
 
-    def _sync_activity_ui(self):
+    def _sync_activity_ui(self, *, preview_only=False):
         if not hasattr(self,"activity_label") or not self.root.winfo_exists():return
         busy=self._processing
         self.film_workspace.setProperty('workspaceBusy',busy or self._preview_running)
-        if self.roll_view:self.roll_view.setProperty('workspaceBusy',busy and self._active_roll is not None)
         strict=self._active_roll is not None
-        self.mode_choice.qt.setEnabled(not busy and not strict)
-        self._sync_pipeline_bar()
-        self.resume_button.qt.setEnabled(not busy and not strict)
-        self.resume_button.qt.setVisible(getattr(self,'_resume_record',None) is not None and not strict)
-        self.resume_action.setEnabled(not busy and not strict)
+        if not preview_only:
+            photo=self._is_photo_workflow()
+            self.overview_button.setVisible(photo)
+            self.overview.setEnabled(not busy)
+            if not photo:self.preview_pages.setCurrentIndex(0)
+            if self.roll_view:
+                self.roll_view.setProperty('workspaceBusy',busy and strict)
+                self.roll_view.set_busy(busy)
+            self.mode_choice.qt.setEnabled(not busy and not strict)
+            self._sync_pipeline_bar()
+            self.resume_button.qt.setEnabled(not busy and not strict)
+            self.resume_button.qt.setVisible(getattr(self,'_resume_record',None) is not None and not strict)
+            self.resume_action.setEnabled(not busy and not strict)
+            self.pages[self.page_index['film']].qt.setEnabled(not strict)
+            self.pages[self.page_index['develop']].qt.setEnabled(not strict)
+            self.open_output_button.qt.setEnabled(self._latest_output is not None)
+            self.open_output_button.set_tooltip(str(self._latest_output) if self._latest_output is not None else text("完成任务后可打开实际结果目录","Open the actual result folder after a task"))
         self.clear_cache_action.setEnabled(not busy and not self._preview_running and not strict)
-        self.pages[self.page_index['film']].qt.setEnabled(not strict)
-        self.pages[self.page_index['develop']].qt.setEnabled(not strict)
         self.preview_button.qt.setEnabled(not busy and not self._preview_running and not strict)
         self.test_strip_button.qt.setEnabled(not busy and not self._preview_running and not strict)
-        self.activity_progress.setVisible(busy or self._preview_running)
+        preview_activity=self._preview_running and self._preview_activity_visible
+        self.activity_progress.setVisible(busy or preview_activity)
         if busy:
             cancelling=self._cancel_flag is not None and self._cancel_flag.requested()
             label=text("正在取消，等待任务安全结束…","Cancelling; waiting for the task to finish safely…") if cancelling else (
@@ -1853,16 +2119,14 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.activity_progress.setRange(0,0 if fraction is None else 1000)
             if fraction is not None:self.activity_progress.setValue(round(fraction*1000))
             self.activity_progress.setToolTip(text("当前阶段进度，不是整批总进度","Current stage progress, not the whole batch"))
-        elif self._preview_running:
+        elif preview_activity:
             self.activity_progress.setRange(0, 0)
             label = text('生成预览','Rendering preview')
             self.activity_label.configure(text=label)
             self.activity_label.set_tooltip('')
             self.activity_progress.setToolTip(label)
-        else:
+        elif self.activity_label.qt.text()!=text("就绪","Ready"):
             self.activity_label.configure(text=text("就绪","Ready"));self.activity_label.set_tooltip("")
-        self.open_output_button.qt.setEnabled(self._latest_output is not None)
-        self.open_output_button.set_tooltip(str(self._latest_output) if self._latest_output is not None else text("完成任务后可打开实际结果目录","Open the actual result folder after a task"))
 
     def _workflow_control(self, cancel_flag):
         if cancel_flag is None:return None
@@ -1966,7 +2230,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         return group
 
     def choice(self, group, label, variable, values, row=0, callback=None):
-        caption=ui.Label(group,text=label,wraplength=120);caption.qt.setMinimumWidth(88);caption.qt.setMaximumWidth(120);caption.grid(row=row,column=0,sticky="ew")
+        caption=ui.Label(group,text=label,wraplength=120);caption.qt.setMinimumWidth(62);caption.qt.setMaximumWidth(120);caption.grid(row=row,column=0,sticky="ew")
         choice=ui.Choice(group,textvariable=variable,values=values,state="readonly");choice.grid(row=row,column=1,columnspan=3,sticky="ew")
         choice.qt.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         choice.qt.setMinimumContentsLength(4)
@@ -2003,7 +2267,7 @@ class DesktopPanel(legacy.DarkroomPanel):
                 path=getattr(legacy,bank+'_preset_path')(key)
                 user_dir=getattr(legacy,'USER_'+bank.upper()+'_PRESET_DIR')
                 records.append({**record,'key':key,'origin':'custom' if path.resolve().is_relative_to(user_dir.resolve()) else 'builtin'})
-        source=self.input_path.get() if self._is_photo_workflow() else None
+        source=self._work_source_path() if self._is_photo_workflow() else None
         if source and not Path(source).is_file():source=None
         try:preview_base=self._config()
         except (ValueError,TypeError) as exc:
@@ -2016,15 +2280,20 @@ class DesktopPanel(legacy.DarkroomPanel):
                 combo.activated.emit(picker.selected_index)
         self._present_workspace_dialog(picker,on_accept=apply)
 
+    def _material_preview_source(self):
+        paths = self.overview.paths() if self._is_photo_workflow() else []
+        return Path(paths[0]) if paths and Path(paths[0]).is_file() else None
+
     def _choose_work_material(self):
         if self._processing or not self.film_source_group.qt.isEnabled():return
         from film_foundry.ui.material_chooser import MaterialChooser
-        path=self.input_path.get()
-        paths=[path] if self._is_photo_workflow() and Path(path).is_file() else []
-        dialog=MaterialChooser(self.root.qt,paths=paths,family='film',current_key=self.film_preset.get(),fixed_family=True)
+        paths=self.overview.paths() if self._is_photo_workflow() else []
+        dialog=MaterialChooser(self.root.qt,paths=paths,family='film',current_key=self.film_preset.get(),fixed_family=True,
+                               invert_photo=self._config().exposure.invert_photo)
         self._material_chooser=dialog
         def apply():
             if self._processing or not self.film_source_group.qt.isEnabled():return
+            self._recipe_base.exposure.invert_photo = dialog.selection.get('invert_photo', False)
             self.film_preset.set(dialog.selection['key'])
             self._on_film_preset_display_selected()
         self._present_workspace_dialog(dialog,on_accept=apply)
@@ -2061,13 +2330,13 @@ class DesktopPanel(legacy.DarkroomPanel):
         for row,(name,label,low,high,*precision) in enumerate(specs,start):
             from film_foundry.ui.numeric_units import label_and_suffix
             caption_text,suffix=label_and_suffix(short_labels.get(label,tr("label."+label)))
-            caption=ui.Label(group,text=caption_text,wraplength=120);caption.qt.setMinimumWidth(88);caption.qt.setMaximumWidth(120);caption.grid(row=row,column=0,sticky="ew",pady=4)
+            caption=ui.Label(group,text=caption_text,wraplength=120);caption.qt.setMinimumWidth(62);caption.qt.setMaximumWidth(120);caption.grid(row=row,column=0,sticky="ew",pady=4)
             variable=getattr(self,name)
             slider=ui.Slider(group,from_=low,to=high,variable=variable);slider.grid(row=row,column=1,columnspan=2,sticky="ew")
             slider.qt.setMinimumWidth(32);slider.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Fixed)
             entry=ui.NumberInput(group,from_=-1e9,to=1e9,increment=10**-(precision[0] if precision else 2),textvariable=variable)
             entry.qt.setSuffix(suffix);entry.qt.setAccessibleName(caption_text)
-            entry.qt.setFixedWidth(104 if suffix else 88);entry.grid(row=row,column=3,sticky="e")
+            entry.qt.setFixedWidth(max(72,entry.qt.fontMetrics().horizontalAdvance("-000.00"+suffix)+28));entry.grid(row=row,column=3,sticky="e")
             help_label="exposure_occlusion" if label.startswith("exposure_occlusion_") else "print_color_shift" if label.startswith("filter_") else "highlight_color_bias" if label.startswith("highlight_") else label
             for widget in (caption,slider,entry):legacy.attach_tooltip(widget,"help."+help_label)
             self.fields[name]=(slider,entry)
@@ -2118,7 +2387,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         g=self.material_selection_model
         self.material_color_filter=getattr(self,"material_color_filter","all")
         self.material_origin_filter=getattr(self,"material_origin_filter","all")
-        color_choices=(("all",text("色彩不限","Any color")),("color",text("彩色","Color")),("monochrome",text("黑白","Black & white")))
+        color_choices=(("all",text("色彩不限","Any color")),("color",text("彩色","Color")),("monochrome",text("黑白","Black & white")),("special",tr("material.special")))
         origin_choices=(("all",text("来源不限","Any source")),("official",text("内置","Built-in")),("custom",text("自己保存的","Saved by me")))
         self._color_filter_labels={label:key for key,label in color_choices}
         self._origin_filter_labels={label:key for key,label in origin_choices}
@@ -2146,25 +2415,50 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.change_material_button=ui.Button(card,text=text('更换…','Change…'),command=self._choose_work_material)
         self.change_material_button.grid(row=0,column=1,rowspan=2,sticky='e',padx=(8,0))
         self.choice(g,tr("label.frame_size"),self.frame_size,("half_frame","35mm","6x6","6x7","4x5"),1)
-        self.material_editor_link=self._editor_link(g,"材料编辑器…","Material editor…","run_film_material_editor",2)
-        switches = ui.Frame(g)
-        switches.grid(row=3, column=0, columnspan=5, sticky='ew')
-        for key in self._coating_choices:
-            box = QtWidgets.QCheckBox(self._coating_label(key))
-            switches._ensure_pack_layout('left').addWidget(box)
-            self._bind_coating_widget(key, box)
-        self.film_border_group=self.group(page,'片边与齿孔','Film edges & perforations')
-        self.film_border_button=ui.Button(self.film_border_group,text=text('配置片边与齿孔…','Configure film edges…'),command=self._edit_film_border)
-        self.film_border_button.pack(fill='x')
+        links=ui.Frame(g)
+        links.grid(row=2,column=0,columnspan=5,sticky="ew",pady=(3,0))
+        self.material_editor_link=ui.Button(links,text=text("材料编辑器…","Material editor…"),command=lambda:self.open_embedded_editor("film"))
+        self.coating_editor_link=ui.Button(links,text=text("层结构…","Coatings…"),command=self._edit_workspace_coatings)
+        for link in (self.material_editor_link,self.coating_editor_link):
+            link.qt.show()
+            links._ensure_pack_layout("left").addWidget(link.qt,1)
+        box=QtWidgets.QCheckBox(self._coating_label("layered_response"))
+        g._ensure_grid_layout().addWidget(box,3,0,1,5)
+        self._bind_coating_widget("layered_response",box)
+        self.film_border_group=ui.Frame(page)
+        self.film_border_group.pack(fill='x',pady=(0,6))
+        self.film_border_toggle=QtWidgets.QCheckBox(text("形成片边与齿孔","Form film rebates"))
+        self.film_border_group._ensure_pack_layout('left').addWidget(self.film_border_toggle,1)
+        self.film_border_toggle.toggled.connect(self._toggle_film_border)
+        self.film_border_button=ui.Button(self.film_border_group,text=text('配置…','Configure…'),command=self._edit_film_border)
+        self.film_border_button.pack(side='left')
         self.film_border_group.set_tooltip(text('位于画面外的真实介质片边。边字通过材料与药浴形成，齿孔没有片基。画面内的文字在“画面打印”中设置。','Physical film rebates outside the image. Lettering forms through the stock and baths; perforations contain no film base. Use Picture imprint for text inside the photograph.'))
         self.capture_exposure_group=self.group(page,"单张／批次曝光","Single / batch exposure")
         self.sliders(self.capture_exposure_group,[("exposure_ev","exposure_ev",-5,5)])
-        self.exposure_conditions_button = ui.Button(self.capture_exposure_group, text=text('镜前滤镜与曝光条件…','Lens filter and exposure…'), command=self._edit_exposure_conditions)
-        self.exposure_conditions_button.grid(row=1,column=0,columnspan=4,sticky='ew')
+        from film_foundry.ui.film_exposure_editor import FILTER_LABELS
+        quick=ui.Frame(self.capture_exposure_group)
+        quick.grid(row=1,column=0,columnspan=5,sticky="ew")
+        line=quick._ensure_pack_layout("left")
+        self.quick_filter=QtWidgets.QComboBox()
+        self.quick_filter.setAccessibleName(text("镜前滤镜","Lens filter"))
+        for key,names in FILTER_LABELS.items():self.quick_filter.addItem(text(*names),key)
+        self.quick_facing=QtWidgets.QComboBox()
+        self.quick_facing.setAccessibleName(text("装片方向","Film orientation"))
+        self.quick_facing.addItem(text("正装","Emulsion first"),"emulsion")
+        self.quick_facing.addItem(text("反装","Base first"),"base")
+        for control in (self.quick_filter,self.quick_facing):
+            control.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            control.setMinimumContentsLength(3)
+            line.addWidget(control,1)
+            control.activated.connect(self._quick_exposure)
+        self.exposure_conditions_button=ui.Button(quick,text=text("更多…","More…"),command=self._edit_exposure_conditions)
+        self.exposure_conditions_button.pack(side="left")
         self.film_condition_group=self.group(page,"储存与老化","Storage & ageing",key="film.ageing",collapsed=False)
         self.sliders(self.film_condition_group,[("material_degradation","material_degradation",0,1)])
         self.film_gate_group=self.group(page,"片门脏物","Gate dirt",key="film.gate",collapsed=True)
         self.toggles(self.film_gate_group,[(key,key) for key in ("exposure_occlusion_dust","exposure_occlusion_hair","exposure_occlusion_insect","exposure_occlusion_debris")])
+        self.insect_library_button = ui.Button(self.film_gate_group, text=text('飞虫库…', 'Insect library…'), command=self._open_insect_library)
+        self.insect_library_button.grid(row=4, column=0, columnspan=4, sticky="ew")
         self.film_gate_group.set_tooltip(text("作用于曝光，与机身漏光独立保持。", "Applied during exposure; retained independently of the body leak."))
         ui.Button(self.film_gate_group,text=text("重设片门脏物身份（保留漏光）", "Reset gate dirt identity (keep the leak)"),command=lambda:self._replace_camera_identity(gate=True)).grid(row=5,column=0,columnspan=4,sticky="ew")
         self.film_effect_group=self.group(page,"机身漏光","Camera-body light leak",key="film.leak",collapsed=True)
@@ -2184,36 +2478,126 @@ class DesktopPanel(legacy.DarkroomPanel):
         g.set_tooltip(text("打印位于照片画面内，在曝光时形成，随冲洗响应。文字与时间均为空或光源关闭时不打印。片基边沿的厂标、条码另在“材料与预设”编辑布局。", "Printed inside the picture during exposure, then developed with the image. No imprint when the lamp is off or both fields are empty. Edit film-edge factory lettering and bars separately under Materials & presets."))
         page.set_tooltip(text("光谱升维在独立配置里直接开启，不需要附带的 JSON。", "Spectral lift is switched on under Resource editors and does not need a bundled JSON file."))
 
+    def _gate_preview_config(self, config, source):
+        config = self._freeze_incident_config(config)
+        return self._focused_incident_config(config, source) if source else config
+
+    def _open_insect_library(self):
+        from film_foundry.ui.insect_library import InsectLibraryDialog
+        existing = self.find_configuration_dialog('insect-library')
+        if existing is not None:
+            existing.raise_()
+            existing.activateWindow()
+            return
+        photos = self._workspace_photos()
+        source = photos[0] if photos else None
+        config = self._gate_preview_config(self._config(), source)
+        dialog = InsectLibraryDialog(config.chemistry.exposure_occlusion_insect_shape, self.root.qt, config=config, source_path=source)
+        def apply():
+            self._show_insect_shape(dialog.value, dialog.size_choice.currentData())
+            self._preview_edited()
+        self._present_workspace_dialog(dialog, key='insect-library', on_accept=apply)
+
+    def _show_insect_shape(self, shape, size='normal'):
+        from film_foundry.ui.insect_library import INSECT_SIZE_NAMES
+        self._insect_shape = copy.deepcopy(shape)
+        self._insect_size = size
+        if hasattr(self, 'insect_library_button'):
+            name = shape['name'] if shape else text('内置虫形', 'Built-in insect')
+            self.insect_library_button.set_tooltip(name + ' · ' + text(*INSECT_SIZE_NAMES[size]))
+
     def _restore_imprint_placement(self,value):
         if self._recipe_base is None:self._recipe_base=self._config()
         border=self._recipe_base.film_border
         border.imprint_font,border.imprint_position_xy,border.imprint_scale=value[:3]
-        if len(value)>3:border.imprint_light_color_rgb,border.imprint_exposure_ev=value[3:]
+        if len(value)>=5:border.imprint_light_color_rgb,border.imprint_exposure_ev=value[3:5]
+        border.imprint_gate_locked=value[5] if len(value)>5 else True
 
     def _imprint_placement(self):
         border=(self._recipe_base or legacy.DarkroomConfig()).film_border
-        return border.imprint_font,border.imprint_position_xy,border.imprint_scale,border.imprint_light_color_rgb,border.imprint_exposure_ev
+        return border.imprint_font,border.imprint_position_xy,border.imprint_scale,border.imprint_light_color_rgb,border.imprint_exposure_ev,border.imprint_gate_locked
 
     def _edit_imprint(self):
         from film_foundry.ui.imprint_dialog import ImprintDialog
-        dialog=ImprintDialog(self._config().film_border,self.root.qt)
+        from film_foundry.core.film_border import picture_imprint_border
+        source = self._work_source_path() if self._is_photo_workflow() else None
+        dialog=ImprintDialog(picture_imprint_border(self._config()),self.root.qt,source_path=source)
         def apply():
             value=dialog.value()
             self.imprint_style.set(value.imprint_style);self.imprint_style_display.set(imprint_style_label(value.imprint_style))
-            self._restore_imprint_placement((value.imprint_font,value.imprint_position_xy,value.imprint_scale,value.imprint_light_color_rgb,value.imprint_exposure_ev));self._preview_edited()
+            self._restore_imprint_placement((value.imprint_font,value.imprint_position_xy,value.imprint_scale,value.imprint_light_color_rgb,value.imprint_exposure_ev,value.imprint_gate_locked));self._preview_edited()
         self._present_workspace_dialog(dialog,key='imprint',on_accept=apply)
+
+    def _workspace_photos(self, *, pair=False):
+        """Resolve tool inputs from the visible document. None means it has no photo context."""
+        from film_foundry.ui.desktop_library import ResultStackView
+        from film_foundry.ui.material_lab_window import MaterialLabWindow
+        page = self.workspace_host.currentWidget()
+        if page is self.film_workspace:
+            if not self._is_photo_workflow():
+                return []
+            if pair:
+                return self.overview.paths()[:2]
+            current = self._work_source_path()
+            if current and Path(current).is_dir():
+                return self.overview.paths()[:1]
+            return [current] if current and Path(current).is_file() else []
+        if isinstance(page, MaterialLabWindow):
+            if pair and getattr(page, '_planning_batch', False):
+                return page.paths[:2]
+            path = page.session.photo_source_path()
+            return [path] if path else []
+        if page is self.library_view:
+            if pair:
+                grid = page.grid
+                entries = [item.data(QtCore.Qt.ItemDataRole.UserRole)
+                           for item in sorted(grid.selectedItems(), key=grid.row)]
+            else:
+                entries = [page.selected()]
+        elif isinstance(page, ResultStackView):
+            entries = [page.selected_asset()]
+        else:
+            return None
+        return [entry['path'] for entry in entries if entry and 'runs' not in entry
+                and entry.get('kind', 'source') in ('source', 'scan', 'preview')]
 
     def _open_separations(self):
         from film_foundry.ui.separations import SeparationDialog
+        paths = self._workspace_photos()
+        photo = Path(paths[0]) if paths and Path(paths[0]).is_file() else None
         existing = self.workspace_host.find_page('separations')
         if existing is not None:
+            if paths is not None and existing.future is None:
+                existing.use_photo(photo)
             self.workspace_host.setCurrentWidget(existing)
             return
-        photo = self.input_path.get() if self._is_photo_workflow() else ''
         dialog = SeparationDialog(self._config(), photo, self.root.qt)
         self.workspace_host.add_page(dialog, dialog.windowTitle(), key='separations')
 
-    def _edit_exposure_conditions(self):
+    def _quick_exposure(self, *_):
+        if self.pipeline_mode.get() not in ("full","develop","expose"):
+            return
+        from film_foundry.contracts.lens_filters import lens_filter
+        from film_foundry.core.lens_filters import filter_loss_ev
+        config=self._config()
+        setting=config.exposure.lens_filter or {}
+        key=self.quick_filter.currentData()
+        side=self.quick_facing.currentData()
+        if key=="custom" and setting.get("key")!="custom":
+            self._show_exposure_setting(config.exposure)
+            self._edit_exposure_conditions(custom=True)
+            return
+        value=lens_filter(key,False,setting.get("transmission")) if key else None
+        if value and setting.get("compensate"):
+            value["compensate"]=filter_loss_ev(config.formation_film(),value,side)!=float("inf")
+        config.exposure.lens_filter=value
+        config.exposure.film_side=side
+        if self._recipe_base is None:self._recipe_base=config
+        else:self._recipe_base.exposure=config.exposure
+        self._show_exposure_setting(config.exposure)
+        self._preview_edited()
+
+    def _edit_exposure_conditions(self, *, custom=False):
         from film_foundry.ui.film_exposure_editor import FilmExposureDialog
         try:
             existing=self.find_configuration_dialog('film-exposure')
@@ -2222,6 +2606,7 @@ class DesktopPanel(legacy.DarkroomPanel):
                 existing.activateWindow()
                 return
             dialog=FilmExposureDialog(self._config(),self.root.qt)
+            if custom:dialog.filters.setCurrentIndex(dialog.filters.findData("custom"))
             def apply():
                 config=self._config()
                 config.exposure.duration_seconds=dialog.duration
@@ -2243,7 +2628,11 @@ class DesktopPanel(legacy.DarkroomPanel):
             label += ' · ' + text(*FILTER_LABELS[exposure.lens_filter['key']])
             if exposure.lens_filter['compensate']:
                 label += text('（已补偿）', ' (compensated)')
-        self.exposure_conditions_button.configure(text=label + '…')
+        self.quick_filter.setCurrentIndex(self.quick_filter.findData((exposure.lens_filter or {}).get('key')))
+        self.quick_facing.setCurrentIndex(self.quick_facing.findData(exposure.film_side))
+        self.quick_filter.setToolTip(label)
+        self.quick_facing.setToolTip(self.quick_facing.accessibleName())
+        self.exposure_conditions_button.set_tooltip(label)
 
     def _edit_edge_stencil(self):
         from film_foundry.ui.edge_mark_editor import EdgeMarkEditor
@@ -2259,6 +2648,13 @@ class DesktopPanel(legacy.DarkroomPanel):
             self._preview_edited()
         self._present_workspace_dialog(editor,on_accept=apply)
 
+    def _toggle_film_border(self, enabled):
+        if self.pipeline_mode.get() not in ('full','expose','develop'):
+            return
+        if self._recipe_base is None:self._recipe_base=self._config()
+        self._recipe_base.film_border.enabled=enabled
+        self._preview_edited()
+
     def _edit_film_border(self):
         from film_foundry.ui.film_border_dialog import FilmBorderDialog
         from film_foundry.core.io_utils import probe_image_dimensions
@@ -2268,7 +2664,8 @@ class DesktopPanel(legacy.DarkroomPanel):
                 size=probe_image_dimensions(self.input_path.get())
             except (OSError, ValueError):
                 pass
-        editor=FilmBorderDialog(self._config().film_border,self.root.qt,source_size=size)
+        editor=FilmBorderDialog(self._config().film_border,self.root.qt,source_size=size,
+                                source_preview=self.result_view.original if size else None)
         def apply():
             config=self._config();config.film_border=editor.value();self._recipe_base=config
             self._update_mode_visibility();self._preview_edited()
@@ -2300,6 +2697,9 @@ class DesktopPanel(legacy.DarkroomPanel):
         accidents.set_tooltip(text('效果由实际材料与操作形成，可能同时改变密度、反差或色彩。总开关保留数值，手工药浴/操作仍执行。线性对象为材料量，非屏幕RGB；关联影响入口显示当前条件。','Actual materials and operations may also change density, contrast or colour. The master switch keeps values; manual baths remain. Linearity concerns material quantities, not display RGB. Linked effects shows current conditions.'))
         formation=self.group(page,"颗粒与高光扩散","Grain & halation",key="develop.formation",collapsed=True)
         self.sliders(formation,[("grain","grain",0,5),("halation","halation",0,5)])
+        grain=QtWidgets.QCheckBox(self._coating_label("independent_coating_grain"))
+        formation._ensure_grid_layout().addWidget(grain,2,0,1,5)
+        self._bind_coating_widget("independent_coating_grain",grain)
         self.develop_additional_groups=[accidents,formation]
         identity=self.group(page,"单张／批次瑕疵身份","Single / batch defect identity",key="develop.identity",collapsed=True);self.develop_identity_group=identity
         identity.set_tooltip(text("此处更换冲洗批次瑕疵；相机漏光与片门身份独立保持。颗粒沿用所选随机策略。已保存潜影和冲洗结果不会改变。", "Change process-batch defects here; camera leak and gate identities stay separate. Grain keeps its selected random strategy. Saved latents and results stay unchanged."))
@@ -2388,12 +2788,13 @@ class DesktopPanel(legacy.DarkroomPanel):
             from film_foundry.app.seasonal_collection import try_unlock
             if try_unlock(value):
                 self._refresh_all_preset_combos()
-                self.status.set(text("四季合集已解锁：8 款材料与专属扫描。","Seasons unlocked: 8 materials and their matching scans."))
+                self.status.set(text("四季合集已解锁：4 款负片与 4 款反转片。","Seasons unlocked: 4 negative and 4 reversal stocks."))
             else:
                 from film_foundry.app.preset_exchange import read_items
                 from film_foundry.ui.preset_exchange import ReceivePresetsDialog
                 self._present_workspace_dialog(ReceivePresetsDialog(read_items(value.strip()),self.root.qt,
-                    on_apply=self._apply_shared_presets,can_apply=self._can_apply_preset,on_saved=self._preset_library_changed))
+                    on_apply=self._apply_shared_presets if self._has_share_target() else None,
+                    can_apply=self._can_apply_preset,on_saved=self._preset_library_changed))
         except (ValueError,TypeError,OSError) as exc:
             QtWidgets.QMessageBox.warning(self.root.qt,text("分享码","Share code"),str(exc))
 
@@ -2570,7 +2971,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         color=getattr(self,"material_color_filter","all")
         origin=getattr(self,"material_origin_filter","all")
         if color != "all":
-            records=[record for record in records if record.get("color") == color]
+            records=[record for record in records if record["group"] == color]
         if origin != "all":
             records=[record for record in records if self._film_origin(record["key"]) == origin]
         return records
@@ -2865,7 +3266,8 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.film_border_group.qt.setEnabled(capture)
             self.film_border_menu_action.setEnabled(capture)
             border=self._recipe_base.film_border if self._recipe_base is not None else None
-            self.film_border_button.configure(text=text('片边已开启 · 配置…','Film edges enabled · Configure…') if border and border.enabled else text('启用片边与齿孔…','Enable film edges…'))
+            with QtCore.QSignalBlocker(self.film_border_toggle):
+                self.film_border_toggle.setChecked(bool(border and border.enabled))
         for group in [self.film_source_group,self.film_condition_group,self.capture_exposure_group,self.film_gate_group,self.film_effect_group,self.film_imprint_group,self.resource_source_group,self.exposure_spectrum_group,*getattr(self,"material_profile_groups",[])]:group.qt.setEnabled(capture)
         for group in [self.develop_source_group,self.develop_effect_group,self.develop_detail_group,self.develop_identity_group,*self.develop_additional_groups]:group.qt.setEnabled(develop)
         for name in ("halation","halation_sensitivity","halation_edge","emulsion_mtf","artifact_suppression","enable_mtf","enable_halation"):
@@ -2875,6 +3277,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._refresh_source_summary()
         self._refresh_scanner_catalog();self._update_scan_parameter_visibility();self._update_expert_visibility()
         self._sync_task_navigation()
+        self.preview_model.setVisible(mode != "scan" and self._active_roll is None)
         self._sync_coating_execution()
         if not self._processing:self._set_process_button_mode("process")
         descriptions={
@@ -2892,11 +3295,23 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._sync_group_impacts()
         if not self._processing:self.status.set("")
 
+    def _work_source_path(self):
+        if self.pipeline_mode.get() in ('scan', 'develop_latent'):
+            return self.negative_path.get()
+        return self.input_path.get()
+
+    def _work_photo_selection(self):
+        source = self._work_source_path()
+        if self._is_photo_workflow() and source and source in self._selected_photos:
+            return self._selected_photos
+        return []
+
     def _is_photo_workflow(self):
         if self._active_roll is not None:return False
         if self.pipeline_mode.get() in ('full','develop','expose'):return True
         from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
-        return self.pipeline_mode.get()=='scan' and Path(self.negative_path.get()).suffix.lower() in SUPPORTED_EXTENSIONS
+        path = Path(self.negative_path.get())
+        return self.pipeline_mode.get()=='scan' and path.suffix.lower() in SUPPORTED_EXTENSIONS and not legacy.is_scanner_raw_tiff(path)
 
     def _sync_task_navigation(self):
         """Only show stages editable in this task; saved facts have a read-only entry."""
@@ -2921,7 +3336,7 @@ class DesktopPanel(legacy.DarkroomPanel):
                 if widget is not None and row>0:widget.setVisible(not scan)
             exports.title=text('扫描记录','Scan record') if scan else text('附属文件与诊断输出','Additional files & diagnostics')
             exports.header.setAccessibleName(exports.title);exports.set_summary('')
-        self.studio_tabs.setTabVisible(self.studio_tabs.indexOf(self.selection_list),bool(self._selected_photos))
+        self.studio_tabs.setTabVisible(self.studio_tabs.indexOf(self.selection_list),bool(self._work_photo_selection()))
         self.studio_tabs.setVisible(self._workspace_layout=='studio' and not scan)
         self.navigation.hide();self.studio_navigation.hide();self.studio_tabs.tabBar().hide()
         self.navigator_panel.setMinimumWidth(172 if scan or self._workspace_layout=='compact' else 280)
@@ -2970,17 +3385,26 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _sync_group_impacts(self):
         from film_foundry.ui.recalculation_hint import recalculation_hint
+        hints = {stage:recalculation_hint(stage,self.pipeline_mode.get(),self._is_photo_workflow())
+                 for stage in ('film','develop','scan','output')}
+        for stage,(label,detail) in hints.items():
+            heading = self.page_notes[stage].qt
+            title = self.navigation.item(self.page_index[stage]).text()
+            heading.setText(title+" · "+label)
+            heading.setToolTip(detail)
         for group,stage,title in self._impact_groups:
-            label,detail=recalculation_hint(stage,self.pipeline_mode.get(),self._is_photo_workflow())
+            label,detail=hints[stage]
+            if label not in (text('已冻结','Frozen'),text('跳过','Skipped')):
+                label = ""
             if hasattr(group,'impact_badge'):
-                group.impact_badge.setText(label);group.impact_badge.setToolTip(detail);group.impact_badge.show()
+                group.impact_badge.setText(hints[stage][0]);group.impact_badge.setToolTip(detail);group.impact_badge.setVisible(bool(label))
                 group.header.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Fixed)
             else:
                 # Output titles change with the task, so retain their actual current title.
                 old=getattr(group,'_impact_label','')
                 actual=group.qt.title()
                 if old and actual.endswith(' · '+old):actual=actual[:-len(' · '+old)]
-                group.qt.setTitle(actual+' · '+label);group._impact_label=label
+                group.qt.setTitle(actual+' · '+label if label else actual);group._impact_label=label
                 tip=group.qt.toolTip();old_hint=getattr(group,'_impact_hint','')
                 if old_hint and tip==old_hint:tip=''
                 elif old_hint and tip.endswith('\n\n'+old_hint):tip=tip[:-len('\n\n'+old_hint)]
@@ -3068,8 +3492,9 @@ class DesktopPanel(legacy.DarkroomPanel):
         source=self.negative_path.get() if frozen else self.input_path.get()
         name=Path(source).name if source else text("未选择", "Not selected")
         self.source_summary.configure(text=text("来源 · ", "Source · ")+name)
-        if self._is_photo_workflow() and len(self._selected_photos)>1:
-            self.source_summary.configure(text=text(f'已选 {len(self._selected_photos)} 张 · ',f'{len(self._selected_photos)} selected · ')+name)
+        count = len(self._work_photo_selection())
+        if count > 1:
+            self.source_summary.configure(text=text(f'已选 {count} 张 · ',f'{count} selected · ')+name)
         self.source_summary.qt.setToolTip(str(source))
         if mode=='scan' and self._scan_version_path:
             self.source_summary.configure(text=text('底片 · ','Film · ')+name+text(' / 扫描版本 · ',' / Scan version · ')+Path(self._scan_version_path).name)
@@ -3093,7 +3518,7 @@ class DesktopPanel(legacy.DarkroomPanel):
     def _show_source_information(self):
         dialog=QtWidgets.QDialog(self.film_workspace);dialog.setWindowTitle(text('来源信息','Source information'))
         layout=QtWidgets.QVBoxLayout(dialog)
-        paths=self._selected_photos if self._is_photo_workflow() and self._selected_photos else [self.negative_path.get() if self.pipeline_mode.get() in ('scan','develop_latent') else self.input_path.get()]
+        paths=self._work_photo_selection() or [self._work_source_path()]
         view=QtWidgets.QPlainTextEdit('\n'.join(paths));view.setReadOnly(True);layout.addWidget(view)
         button=QtWidgets.QPushButton(text('返回','Back'));button.clicked.connect(dialog.reject);layout.addWidget(button)
         from film_foundry.ui.inline_editor import present_inline_editor
@@ -3101,6 +3526,9 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _config(self):
         config=super()._config()
+        if hasattr(self, '_insect_shape'):
+            config.chemistry.exposure_occlusion_insect_shape = copy.deepcopy(self._insect_shape)
+            config.chemistry.exposure_occlusion_insect_size = self._insect_size
         for key, value in self._coating_choices.items():
             setattr(config.processing, key, value)
         for key,editor in getattr(self,"curve_editors",{}).items():setattr(config.scanner,key,editor.read())
@@ -3139,6 +3567,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             for key in self._coating_choices:
                 self._coating_choices[key] = getattr(config.processing, key)
             super()._apply_loaded_config(config)
+            self._show_insect_shape(config.chemistry.exposure_occlusion_insect_shape, config.chemistry.exposure_occlusion_insect_size)
             self._show_exposure_setting(config.exposure)
             self._load_effect_controls(config.chemistry)
             if config.process_control_mode=='principle':self._principle_chemistry=copy.deepcopy(config.chemistry)
@@ -3185,6 +3614,21 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.scanner_preset_display.set('')
             self.scanner_preset_source.set(text('扫描版本记录','Scan version record'))
             self.scanner_preset_combo.qt.setToolTip(self._scan_version_path)
+
+    def _edit_workspace_coatings(self):
+        from film_foundry.ui.coating_editor import CoatingEditor
+        from film_foundry.ui.inline_editor import present_inline_editor
+        photo = self._material_preview_source()
+        config = self._fast_preview_config(follow_job=True, source_path=photo)
+        if self.pipeline_mode.get() not in ('full','expose','develop') or not config.film.supports_ordered_coatings:
+            return
+        offset = legacy.offset_for(photo, self._path_seed_offsets) if photo else None
+        editor = CoatingEditor(config.film, self.root.qt, preview_config=config, photo=photo, photo_seed_offset=offset)
+        def apply():
+            self._recipe_base.film.coating_stack = editor.result_stack
+            self._refresh_formation_status()
+            self._preview_edited()
+        present_inline_editor(self.root.qt, editor, apply)
 
     def _apply_editor_bank(self,bank,edited):
         mode=self.pipeline_mode.get()
@@ -3280,23 +3724,43 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.status.set(f"{tr('status.ui_preferences_failed')}: {exc}")
 
     def _show_preview(self,source_name,left,right,left_title,right_title):
-        self.inspector_view.clear_image();self.preview_tabs.setTabVisible(2,False)
-        self.input_view.show_array(left)
-        self.result_view.set_pair(self.input_view.source,right,
-                                  rotation=self._config().output.rotation_quarters)
-        if self.pipeline_mode.get() in ('develop','develop_latent'):right_title=text('冲洗预览','Development preview')
-        self.preview_tabs.setTabText(0,right_title);self.preview_tabs.setTabText(1,left_title)
-        self.preview_tabs.setTabToolTip(0,text('按当前配方试算；执行并保存后才产生底片或成片。','A trial of the current recipe; executing and saving creates the medium or image.'))
-        self.preview_caption.setText(source_name);self.preview_tabs.setCurrentIndex(0)
-        self.status.set(text("预览已更新：", "Preview updated: ")+source_name)
-        self._set_preview_state("ready")
+        self._display_film_preview(source_name,left,right,left_title,right_title)
 
     def _show_stage_preview(self,source_name,left,result,inspector,left_title,result_title,inspector_title):
-        self._show_preview(source_name,left,result,left_title,result_title)
-        self.inspector_view.show_array(inspector)
-        self.preview_tabs.setTabText(2,text("阶段检查", "Stages"))
-        self.inspector_view.setToolTip(inspector_title)
-        self.preview_tabs.setTabVisible(2,True)
+        self._display_film_preview(source_name,left,result,left_title,result_title,inspector,inspector_title)
+
+    def _display_film_preview(self, source_name, left, right, left_title, right_title,
+                              inspector=None, inspector_title=''):
+        request = getattr(self, '_history_preview_request', None)
+        mode = self.pipeline_mode.get()
+        source_key = (mode, request['revision'] if request else source_name)
+        same_source = source_key == getattr(self, '_displayed_preview_source', None)
+        rotation = self._config().output.rotation_quarters
+        self.input_view.show_array(left, preserve_view=same_source)
+        self.result_view.set_pair(self.input_view.source, right, rotation=rotation,
+                                  preserve_view=same_source and rotation == self.result_view.rotation_quarters)
+        if inspector is not None:
+            self.inspector_view.show_array(inspector, preserve_view=same_source)
+            self.preview_tabs.setTabText(2, text("阶段检查", "Stages"))
+            self.inspector_view.setToolTip(inspector_title)
+            self.preview_tabs.setTabVisible(2, True)
+        elif self.preview_tabs.isTabVisible(2):
+            if self.preview_tabs.currentIndex() == 2:
+                self.preview_tabs.setCurrentIndex(0)
+            self.preview_tabs.setTabVisible(2, False)
+            self.inspector_view.clear_image()
+        if mode in ('develop', 'develop_latent'):
+            right_title = text('冲洗预览', 'Development preview')
+        self.preview_tabs.setTabText(0, right_title)
+        self.preview_tabs.setTabText(1, left_title)
+        self.preview_tabs.setTabToolTip(0,text('按当前配方试算；执行并保存后才产生底片或成片。','A trial of the current recipe; executing and saving creates the medium or image.'))
+        self.preview_caption.setText(source_name)
+        if not same_source:
+            self.preview_tabs.setCurrentIndex(0)
+        self._displayed_preview_source = source_key
+        if self.status.get()==tr("status.previewing"):
+            self.status.set("")
+        self._set_preview_state("ready")
 
 
 def main():
@@ -3306,6 +3770,8 @@ def main():
     try:
         try:journal.install()
         except OSError as exc:print('Desktop diagnostics unavailable:',exc,file=sys.stderr)
+        from film_foundry.ui.first_language import initialize_language
+        if not initialize_language():return
         DesktopPanel().run()
     except BaseException as exc:
         record_exception('Desktop startup or event loop',exc)

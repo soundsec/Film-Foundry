@@ -1,5 +1,5 @@
 """Relative sensitometry using a neutral linear step wedge and the active baths."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import numpy as np
 from film_foundry.core.engine import develop_negative
 
@@ -19,6 +19,8 @@ def measure_curve(config):
     width = 12
     wedge = np.tile(np.repeat(steps, width)[None, :, None], (32, 1, 3))
     seed = config.random_seed if config.random_seed is not None else 0
+    # A calibrated step wedge supplies physical doses directly.
+    config = replace(config, exposure=replace(config.exposure, invert_photo=False))
     medium = develop_negative(wedge, config, np.random.default_rng(seed), input_encoding='linear_rgb')
     density = medium.optical_density_rgb
     if density is None or density.shape[1:] != wedge.shape[1:] or density.shape[0]<wedge.shape[0]:

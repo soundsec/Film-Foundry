@@ -3,14 +3,9 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
-from film_foundry.core.file_cache import file_revision
+from film_foundry.core.file_cache import source_revision
 from film_foundry.ui.preview_history import PreviewHistory
 from film_foundry.ui.curve_editor import text
-
-
-def source_revision(path):
-    path=Path(path);sidecar=path.with_suffix(path.suffix+'.json')
-    return file_revision(path),file_revision(sidecar) if sidecar.is_file() else None
 
 
 def film_context(owner):
@@ -27,6 +22,11 @@ def install_film(owner):
     def restore(entry):
         if source_revision(entry.payload['path'])!=entry.guard:raise ValueError(text('来源文件已变更，请重新预览。','Source file changed; update the preview.'))
         owner.edit_tools.record()
+        if 'job_preview' in entry.payload:
+            from film_foundry.ui.qt import QtCore
+            with QtCore.QSignalBlocker(owner.preview_model):
+                owner._job_preview = entry.payload['job_preview']
+                owner.preview_model.setCurrentIndex(int(owner._job_preview))
         owner.edit_tools.apply(deepcopy(entry.payload['settings']))
         owner.edit_tools.record()
         owner.status.set(text('已恢复历史参数，可撤回；请更新预览确认。','Historical settings restored; Undo is available. Update preview to verify.'))
@@ -34,15 +34,17 @@ def install_film(owner):
     if history is None:
         history=owner.preview_history=PreviewHistory(owner.root.qt,lambda:film_context(owner),allowed,restore)
     from film_foundry.ui.parameter_pins import workbench_labels
-    history.labels=lambda:workbench_labels(owner,True)
+    history.labels=lambda:{**workbench_labels(owner,True), "job_preview":text("按正式设置预览", "Job settings preview")}
 
 
 def prepare_film(owner,request):
     revision=source_revision(request.source_path)
     history=owner.preview_history;history.synchronize()
     if history.entries and history.entries[-1].guard!=revision:history.clear()
-    return dict(context=film_context(owner),revision=revision,
-                payload={'path':str(request.source_path),'settings':owner.edit_tools.capture()})
+    payload = {'path':str(request.source_path),'settings':owner.edit_tools.capture()}
+    if request.mode != 'scan':
+        payload['job_preview'] = owner._job_preview
+    return dict(context=film_context(owner), revision=revision, payload=payload)
 
 
 def publish_film(owner,pending):
@@ -56,6 +58,8 @@ def publish_film(owner,pending):
     label=(text('曝光 ','Exposure ')+f"{c['look']['exposure_ev']+offset:+.2f} EV · "
            +text('冲洗 ','Develop ')+f"{c['chemistry']['time_min']:g} min / {c['chemistry']['temperature_c']:g}°C · "
            +text('观察 ','View ')+f"{c['look']['print_exposure_ev']:+.2f} EV")
+    if 'job_preview' in payload:
+        label += ' · ' + (text('按正式设置预览','Job settings preview') if payload['job_preview'] else text('快速预览','Quick preview'))
     owner.preview_history.add(image,payload,pending['context'],pending['revision'],label)
 
 

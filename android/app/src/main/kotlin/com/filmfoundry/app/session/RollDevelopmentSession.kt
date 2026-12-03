@@ -129,7 +129,7 @@ class RollDevelopmentSession(private val library: FilmLibrary,private val medium
                                 frameIdentity=FrameIdentity(rollId,frame.frameId,frame.index),developmentRecord=record,
                                 rowBudgetBytes=rowBudget(),rowIo=rowIo,rowHandoff=handoff,
                                 opticalHandoff=handoff.takeIf { retainRows },
-                                rowWorkers=rowWorkers())
+                                rowWorkers=rowWorkers(), allowAttachedBorder=supportsFilmBorder(task))
                             val output=facade.run(request)
                             if(!output.mediumCommitted) medium.writeOptical(path,output.requireOpticalArchive())
                         }
@@ -154,6 +154,9 @@ class RollDevelopmentSession(private val library: FilmLibrary,private val medium
             }
         }
     private fun elapsed(start: Long)=((System.nanoTime()-start)/1_000_000).coerceAtLeast(0)
+    private fun supportsFilmBorder(task: DevelopmentTask) = task.revision in formationProfiles ||
+        task.revision in listOf(FORMATION_REVISION, DENSITY_REVISION, REBATE_REVISION)
+
     /** Resume legacy tasks with their previous omitted effects, even if old JSON contained these fields. */
     private fun formationRecipe(task: DevelopmentTask): Map<String,Any?> {
         // Execution selectors belong to the task revision, never to imported recipe extras.
@@ -163,7 +166,7 @@ class RollDevelopmentSession(private val library: FilmLibrary,private val medium
         val develop=saved["develop"] as? Map<*,*>
         val compatible=if(task.recipe[SILVER_DEPOSIT_MODEL]==null && develop!=null && "silver_plating" in develop)
             saved+("develop" to develop.filterKeys { it!="silver_plating" }) else saved
-        val original=(compatible-PhoneMaterialPhenomena.DEVELOPMENT_OPTION-PhoneOpticalDensityModels.OPTION-PhoneFormationProfile.OPTION).let { if(profile!=null || task.revision in listOf(FORMATION_REVISION,DENSITY_REVISION,REBATE_REVISION)) it else it-"film_border" }
+        val original=(compatible-PhoneProcessModels.OPTION-PhoneMaterialPhenomena.DEVELOPMENT_OPTION-PhoneOpticalDensityModels.OPTION-PhoneFormationProfile.OPTION).let { if(supportsFilmBorder(task)) it else it-"film_border" }
         if(profile!=null) return original+mapOf(PhoneProcessModels.OPTION to PhoneProcessModels.CURRENT,
             PhoneMaterialPhenomena.DEVELOPMENT_OPTION to PhoneMaterialPhenomena.CURRENT,PhoneOpticalDensityModels.OPTION to PhoneOpticalDensityModels.CURRENT,
             PhoneFormationProfile.OPTION to profile)
@@ -178,7 +181,10 @@ class RollDevelopmentSession(private val library: FilmLibrary,private val medium
         fun section(key: String)=(task.recipe[key] as? Map<*,*>)?.entries?.associate { it.key.toString() to it.value }.orEmpty()
         val legacy=original+("develop" to (section("develop")-setOf("program_key","process_steps","temperature_c","concentration","agitation","agitation_time_s")))
         if(task.revision in listOf(MATERIAL_REVISION,PREVIOUS_REVISION)) return legacy
+        // The original task predates grain. Suppress its development contribution
+        // even when a later exposure has frozen a nonzero stock grain profile.
         return legacy+("film" to (section("film")+("grain_strength" to 0.0)))+
+            ("phone_bath_grain" to mapOf("strength" to 0.0))+
             ("develop" to (((legacy["develop"] as Map<String,Any?>))+mapOf("uneven_development" to 0.0,"chemical_stain" to 0.0,"reticulation_strength" to 0.0)))
     }
     private fun freeze(task: DevelopmentTask)=task.copy(recipe=frozenRecipe(task.recipe),frames=Collections.unmodifiableList(task.frames.toList()))

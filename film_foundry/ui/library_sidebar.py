@@ -4,8 +4,24 @@ from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.curve_editor import text
 
 
+class _SidebarAction(QtWidgets.QPushButton):
+    def __init__(self, label, parent):
+        super().__init__(label, parent)
+        self.setToolTip(label)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+
+    def paintEvent(self, event):
+        option = QtWidgets.QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(QtWidgets.QStyle.SubElement.SE_PushButtonContents, option, self)
+        option.text = self.fontMetrics().elidedText(option.text, QtCore.Qt.TextElideMode.ElideRight, contents.width())
+        painter = QtWidgets.QStylePainter(self)
+        painter.drawControl(QtWidgets.QStyle.ControlElement.CE_PushButton, option)
+
+
 class LibrarySidebar(QtWidgets.QWidget):
     indexed = QtCore.Signal(object, str)
+    inspected = QtCore.Signal(object, str)
 
     def __init__(self, library, open_work=None, settings=None, live_work=None):
         super().__init__(library)
@@ -17,9 +33,12 @@ class LibrarySidebar(QtWidgets.QWidget):
         self.tree.customContextMenuRequested.connect(self.context_menu)
         for zh,en,callback in (('添加来源文件夹…','Add source folder…',self.add_folder),
                                ('刷新来源','Refresh sources',self.index_folders),
+                               ('清理失效来源…','Clean missing sources…',self.clean_sources),
                                ('打开已有工作…','Open saved work…',self.choose_work)):
-            button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);layout.addWidget(button)
+            button=_SidebarAction(text(zh,en),self);button.clicked.connect(callback);layout.addWidget(button)
         self.indexed.connect(self.finish_index);self.refresh()
+        self.inspecting=False
+        self.inspected.connect(self.confirm_cleanup)
 
     def refresh(self):
         self.tree.clear()
@@ -36,7 +55,10 @@ class LibrarySidebar(QtWidgets.QWidget):
         folders=QtWidgets.QTreeWidgetItem(self.tree,[text('来源文件夹','Source folders')])
         from pathlib import Path
         known=set(values['source_folders'])
-        known.update(str(Path(e['path']).parent) for e in self.library.catalog.entries)
+        from film_foundry.app.catalog_assets import path_key
+        hidden=self.library.catalog.hidden_paths
+        known.update(str(Path(e['path']).parent) for e in self.library.catalog.entries
+                     if not hidden or path_key(e['path']) not in hidden)
         for path in sorted(known):
             if sidebar_key('folder',path) in values['hidden_folders']:continue
             item=QtWidgets.QTreeWidgetItem(folders,[Path(path).name or path]);item.setToolTip(0,path);item.setData(0,QtCore.Qt.ItemDataRole.UserRole,('folder',path))
@@ -143,13 +165,47 @@ class LibrarySidebar(QtWidgets.QWidget):
         save_settings(values)
         self.refresh();self.index_folders()
 
+    def clean_sources(self):
+        if self.inspecting:return
+        self.inspecting=True
+        self.library.status.setText(text('正在检查来源文件…','Checking source files…'))
+        future=self.library.pool.submit(self.library.catalog.missing_sources)
+        def done(task):
+            try:missing,error=task.result(),''
+            except Exception as exc:missing,error=[],str(exc)
+            try:self.inspected.emit(missing,error)
+            except RuntimeError:pass
+        future.add_done_callback(done)
+
+    def confirm_cleanup(self,missing,error):
+        self.inspecting=False
+        if error:self.library.status.setText(error);return
+        if not missing:
+            self.library.status.setText(text('可访问的来源文件夹中没有失效记录','No missing files in accessible source folders'))
+            return
+        message=text('从图库移除以下失效来源记录？','Remove these missing source references?')
+        dialog=QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question,
+            text('清理失效来源','Clean missing sources'),f'{message} ({len(missing)})',
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.Cancel,self)
+        dialog.setDetailedText('\n'.join(e['path'] for e in missing))
+        dialog.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+        if dialog.exec()==QtWidgets.QMessageBox.StandardButton.Yes:
+            try:
+                count=self.library.catalog.forget_missing_sources({e['id'] for e in missing})
+                self.library.refresh();self.refresh()
+                self.library.status.setText(text('已清理失效来源','Missing references removed')+f' · {count}')
+            except OSError as exc:
+                self.library.status.setText(str(exc))
+
     def index_folders(self):
         if self.indexing:self._index_pending=True;return
-        folders=load_settings()['source_folders']
+        settings=load_settings()
+        folders=settings['source_folders']
         if not folders:return
         self.indexing=True;self.library.status.setText(text('正在检索来源文件夹…','Indexing source folders…'))
         catalog=self.library.catalog;signals=self.indexed
-        future=self.library.pool.submit(catalog.index_candidates,folders)
+        excluded=[key.removeprefix('folder:') for key in settings['hidden_folders']]
+        future=self.library.pool.submit(catalog.index_candidates,folders,excluded)
         def done(task):
             try:paths=task.result();error=''
             except Exception as exc:paths=[];error=str(exc)
@@ -166,9 +222,12 @@ class LibrarySidebar(QtWidgets.QWidget):
             # Recheck removals made while the background directory walk ran.
             from film_foundry.app.catalog_assets import path_key
             from pathlib import Path
-            folders=[Path(p).resolve() for p in load_settings()['source_folders']]
+            settings=load_settings()
+            folders=[Path(p).resolve() for p in settings['source_folders']]
+            excluded=[Path(key.removeprefix('folder:')) for key in settings['hidden_folders']]
             paths=[p for p in paths if path_key(p) not in self.library.catalog.hidden_paths
-                   and any(Path(p).resolve().is_relative_to(folder) for folder in folders)]
+                   and any(Path(p).is_relative_to(folder) for folder in folders)
+                   and not any(Path(p).is_relative_to(folder) for folder in excluded)]
             self.library.catalog.add(paths)
             self.library.refresh();self.refresh()
         except (OSError,ValueError) as exc:self.library.status.setText(str(exc))

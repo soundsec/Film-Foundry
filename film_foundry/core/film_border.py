@@ -110,6 +110,30 @@ def clockwise_window(rect):
     return (1-y1, x0, 1-y0, x1)
 
 
+def imprint_orientation(config,width,height):
+    """Map the camera gate's stamp into the already oriented source image."""
+    if not config.imprint_gate_locked:return 1
+    orientation=config.imprint_source_orientation
+    vertical=vertical_transport(config,width,height)
+    # EXIF 5..8 already exchanged axes during decode. Rotate the native gate
+    # only when its transport direction differs from the stored raster's.
+    if vertical != (orientation>=5):
+        # A portrait half-gate is already a quarter turn from a full 135 gate.
+        if config.format_key in ('half_frame','6x4.5'):
+            return (0,8,7,6,5,2,1,4,3)[orientation]
+        return (0,6,5,8,7,4,3,2,1)[orientation]
+    return orientation
+
+
+def picture_imprint_border(config):
+    """Use the selected film gauge when there is no explicit rebate geometry."""
+    border = config.film_border
+    if (not border.enabled and border.format_key == '135' and border.imprint_pair_gate is None
+            and config.chemistry.frame_size == 'half_frame'):
+        return replace(border, format_key='half_frame')
+    return border
+
+
 def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
     if config.formation_mode not in {"attached", "native", "sprocket_panorama"}:
         raise ValueError("Unknown film border formation mode")
@@ -167,6 +191,13 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
     spread = float(config.factory_mark_spread)
     if not 0 <= config.rebate_glow <= 1:
         raise ValueError("film_border.rebate_glow must be between 0 and 1")
+    if not 0 <= config.sprocket_wear <= 1:
+        raise ValueError("film_border.sprocket_wear must be between 0 and 1")
+    if config.rebate_glow_model not in ('edge_scatter_v1','edge_scatter_v2'):
+        raise ValueError("Unknown film rebate scatter model")
+    seed=config.rebate_pattern_seed
+    if seed is not None and (type(seed) is not int or not 0<=seed<2**32):
+        raise ValueError("film_border.rebate_pattern_seed must be an unsigned 32-bit integer")
     if config.factory_layout not in {'legacy','text_code','combined','text_only','code_text','cinema','compact','roll_markings'}:
         raise ValueError('Unknown factory lettering layout')
     if config.factory_barcode not in {'legacy','code128c','none','blocks','staggered_blocks','paired_blocks'}:
@@ -210,7 +241,11 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
             raise ValueError('Invalid film_border.'+name)
     if config.imprint_font not in {'legacy','seven_segment','seven_segment_open','seven_segment_narrow','dot_matrix'}:
         raise ValueError('Unknown imprint font')
+    if type(config.imprint_gate_locked) is not bool or type(config.imprint_source_orientation) is not int or not 1<=config.imprint_source_orientation<=8:
+        raise ValueError('Invalid camera gate imprint orientation')
     position=config.imprint_position_xy
+    if config.imprint_pair_gate not in (None, 'pair', 'left', 'right'):
+        raise ValueError('Unknown half-frame imprint window')
     if position is not None:
         position=tuple(float(v) for v in position)
         if len(position)!=2 or any(not math.isfinite(v) or not 0<=v<=1 for v in position):
@@ -250,7 +285,13 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
         factory_mark_type=config.factory_mark_type,
         factory_mark_spread=spread,
         rebate_glow=float(config.rebate_glow),
+        sprocket_wear=float(config.sprocket_wear),
+        rebate_glow_model=config.rebate_glow_model,
+        rebate_pattern_seed=seed,
         imprint_style=imprint_style,
+        imprint_gate_locked=config.imprint_gate_locked,
+        imprint_source_orientation=config.imprint_source_orientation,
+        imprint_pair_gate=config.imprint_pair_gate,
         imprint_side=imprint_side,
         imprint_text=str(config.imprint_text or ""),
         imprint_time=str(config.imprint_time or ""),
@@ -466,14 +507,57 @@ def apply_edge_imprint_to_linear(
     return flashed, mask
 
 
-def _render_imprint_mask(
+def half_frame_margin(width):
+    """Half the unexposed gap between 18 mm apertures on a 19 mm pitch."""
+    return max(1, (width + 18) // 36)
+
+
+def _render_imprint_mask(shape, config):
+    window = config.imprint_pair_gate
+    if window is None:
+        return _render_gate_imprint(shape, config, imprint_orientation(config, shape[1], shape[0]))
+    height, width = shape
+    vertical = vertical_transport(config, width, height)
+    if vertical:
+        height, width = width, height
+    if window == 'pair':
+        pitch = width // 2
+        # The native loader allocates two identical pitches.
+        margin = max(1, (pitch + 19) // 38)
+    else:
+        margin = half_frame_margin(width)
+        pitch = width + 2 * margin
+    if vertical and not config.imprint_gate_locked:
+        # Compose in displayed coordinates, then cut the two physical windows.
+        mask = _render_gate_imprint((pitch * 2, height), config, 1)
+        if mask is not None:
+            mask = np.rot90(mask)
+    else:
+        mask = _render_gate_imprint((height, pitch * 2), config, 1)
+    if mask is None:
+        return None
+    if window == 'pair':
+        mask[:, :margin] = 0
+        mask[:, pitch-margin:pitch+margin] = 0
+        mask[:, -margin:] = 0
+        if mask.shape[1] != width:
+            mask = np.pad(mask, ((0, 0), (0, width-mask.shape[1])))
+    else:
+        start = margin + (pitch if window == 'right' else 0)
+        mask = mask[:, start:start + width]
+    return np.rot90(mask, -1) if vertical else mask
+
+
+def _render_gate_imprint(
     shape: tuple[int, int],
     config: FilmBorderConfig,
+    orientation: int,
 ) -> np.ndarray | None:
     height, width = shape
     label = edge_imprint_label(config)
     if not label:
         return None
+    if orientation>=5:height,width=width,height
     font_size = max(8, int(round(min(height, width) * 0.045 * config.imprint_scale)))
     style = str(config.imprint_style)
     scale=4
@@ -524,7 +608,8 @@ def _render_imprint_mask(
     else:
         mask = glyph
     np.clip(mask, 0.0, 1.0, out=mask)
-    return mask.astype(np.float32, copy=False)
+    from .io_utils import _apply_exif_orientation_array
+    return _apply_exif_orientation_array(mask.astype(np.float32,copy=False),orientation)
 
 
 def _laser_dot_mask(glyph: np.ndarray, font_size: int) -> np.ndarray:

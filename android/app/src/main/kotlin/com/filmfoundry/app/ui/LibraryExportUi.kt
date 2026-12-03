@@ -55,10 +55,11 @@ class LibraryExportUi(private val activity: ComponentActivity,private val shell:
             afterPermission=action;permission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else action()
     }
-    fun confirmExecution(title: String,info: String,albumAvailable: Boolean?=true,initialAlbum: Boolean=false,outputRecipe: Map<String,Any?>?=null,run: (Boolean)->Unit) {
+    fun confirmExecution(title: String,info: String,albumAvailable: Boolean?=true,initialAlbum: Boolean=false,outputRecipe: Map<String,Any?>?=null,options: ((LinearLayout)->Unit)?=null,run: (Boolean)->Unit) {
         if(!idle()) return
         val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(8),shell.dp(20),0) }
         shell.note(panel,info,info)
+        options?.invoke(panel)
         val album=CheckBox(activity).apply { text=copy("完成后直接导出到系统相册","Export to system gallery when finished");isChecked=initialAlbum && albumAvailable==true;isEnabled=albumAvailable==true }
         if(albumAvailable!=null) panel.addView(album)
         if(albumAvailable==false) shell.note(panel,"开启自动扫描后可导出照片到相册。此操作只保存冲洗底片。","Enable automatic scanning to export photos to the gallery. This operation saves developed film only.")

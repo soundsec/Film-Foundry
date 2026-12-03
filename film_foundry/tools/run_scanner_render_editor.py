@@ -421,7 +421,7 @@ class ScannerRenderEditor:
         self.preset_name.set(self.preset_display_to_key.get(self.preset_display.get(), self.preset_display.get()))
 
     def _section(self, parent: ui.Frame, text: str, row: int) -> int:
-        ui.Label(parent, text=text, font=("", 10, "bold")).grid(row=row, column=0, columnspan=5, sticky="w", pady=(12, 4))
+        ui.Label(parent, text=text, font="label").grid(row=row, column=0, columnspan=5, sticky="w", pady=(12, 4))
         return row + 1
 
     def _combo(self, parent: ui.Frame, label: str, var: ui.TextValue, values: tuple[str, ...], row: int) -> int:

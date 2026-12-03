@@ -4,11 +4,11 @@ import copy
 from pathlib import Path
 from threading import Thread
 from uuid import uuid4
-import numpy as np
 
 from film_foundry.app.control import CancelFlag, WorkflowControl, WorkflowCancelled
-from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.image_view import ImageView
 
 
 class MovieMasterDialog(QtWidgets.QDialog):
@@ -19,6 +19,7 @@ class MovieMasterDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.config=copy.deepcopy(config)
         self.running=False
+        self._suggested_output=None
         self.setWindowTitle(text('材料母带','Material movie master'))
         self.resize(720,540)
         layout=QtWidgets.QVBoxLayout(self)
@@ -44,19 +45,38 @@ class MovieMasterDialog(QtWidgets.QDialog):
         frame_row.addWidget(QtWidgets.QLabel(text('帧序号（从1开始）','Frame index (starts at 1)')))
         self.frame=QtWidgets.QSpinBox();self.frame.setRange(1,100000000);frame_row.addWidget(self.frame)
         layout.addLayout(frame_row)
-        self.preview=QtWidgets.QLabel(text('光学母带可在此观察所选帧','Select an optical master to observe a frame'))
-        self.preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.preview=ImageView()
         self.preview.setMinimumHeight(180)
-        self.preview.setStyleSheet('background:#242424;color:#ffffff;')
+        self.preview.clear_image(text('光学母带可在此观察所选帧','Select an optical master to observe a frame'))
         layout.addWidget(self.preview,1)
         self.status=QtWidgets.QLabel(text('等待材料来源','Ready for a material source'))
         self.status.setWordWrap(True);layout.addWidget(self.status)
         self.start=QtWidgets.QPushButton(text('执行','Run'));self.start.clicked.connect(self.run)
         layout.addWidget(self.start)
-        self.mode.currentIndexChanged.connect(self.controls)
+        self.mode.currentIndexChanged.connect(self.mode_changed)
+        self.source.textChanged.connect(self.selection_changed)
+        self.frame.valueChanged.connect(self.selection_changed)
         self.finished_job.connect(self.receive)
         self.frame_progress.connect(lambda n:self.status.setText(text(f'正在处理第 {n} 帧',f'Processing frame {n}')))
         self.controls()
+
+    def selection_changed(self):
+        self.status.clear()
+        if self.preview.source is not None:
+            self.preview.clear_image(text('光学母带可在此观察所选帧','Select an optical master to observe a frame'))
+
+    def mode_changed(self):
+        if self.output.text() == self._suggested_output:
+            suffix = '.zip' if self.mode.currentIndex()==3 else ''
+            self._suggested_output = str(Path(self._suggested_output).with_suffix(suffix))
+            self.output.setText(self._suggested_output)
+        self.selection_changed()
+        self.controls()
+
+    def suggest_output(self,parent):
+        suffix = '.zip' if self.mode.currentIndex()==3 else ''
+        self._suggested_output = str(parent/('material-master-'+uuid4().hex[:8]+suffix))
+        self.output.setText(self._suggested_output)
 
     def controls(self):
         observe=self.mode.currentIndex() == 2
@@ -76,7 +96,7 @@ class MovieMasterDialog(QtWidgets.QDialog):
             self.source.setText(path)
             parent=Path(path).parent
             if Path(path).name == 'master.json': parent=parent.parent
-            self.output.setText(str(parent/('material-master-'+uuid4().hex[:8]+('.zip' if self.mode.currentIndex() == 3 else ''))))
+            self.suggest_output(parent)
 
     def choose_output(self):
         if self.mode.currentIndex() == 3:
@@ -84,7 +104,7 @@ class MovieMasterDialog(QtWidgets.QDialog):
             if path: self.output.setText(path)
             return
         parent=QtWidgets.QFileDialog.getExistingDirectory(self,text('选择新母带的上级目录','Choose parent of the new master'))
-        if parent: self.output.setText(str(Path(parent)/('material-master-'+uuid4().hex[:8])))
+        if parent: self.suggest_output(Path(parent))
 
     def run(self):
         if self.running:
@@ -92,8 +112,14 @@ class MovieMasterDialog(QtWidgets.QDialog):
             self.status.setText(text('等待当前帧结束并清理…','Cancelling after the current frame…'))
             return
         mode=self.mode.currentIndex()
-        if not self.source.text().strip() or (mode != 2 and not self.output.text().strip()):
-            self.status.setText(text('请选择来源和新的母带目录','Choose a source and a new master directory'));return
+        if not self.source.text().strip():
+            self.status.setText(text('请选择来源视频','Choose a source video') if mode == 0
+                                else text('请选择来源母带','Choose a source master'))
+            return
+        if mode != 2 and not self.output.text().strip():
+            self.status.setText(text('请选择新的 ZIP 文件位置','Choose a new ZIP file location') if mode == 3
+                                else text('请选择新母带位置','Choose a new master location'))
+            return
         source,output=Path(self.source.text()),Path(self.output.text())
         index=self.frame.value()
         self.running=True;self.flag=CancelFlag();self.controls()
@@ -126,20 +152,19 @@ class MovieMasterDialog(QtWidgets.QDialog):
     def receive(self,result):
         success,value,mode=result
         self.running=False;self.start.setEnabled(True);self.start.setText(text('执行','Run'));self.controls()
-        if not success: self.status.setText(value);return
+        if not success:
+            if mode==2:self.selection_changed()
+            self.status.setText(value)
+            return
         if mode == 2:
-            rgb=np.ascontiguousarray(np.clip(value,0,1)*255,dtype=np.uint8)
-            h,w=rgb.shape[:2]
-            image=QtGui.QImage(rgb.data,w,h,rgb.strides[0],QtGui.QImage.Format.Format_RGB888).copy()
-            pixmap=QtGui.QPixmap.fromImage(image)
-            self.preview.setPixmap(pixmap.scaled(self.preview.size(),QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
+            self.preview.show_array(value)
             self.status.setText(text('只读观察完成，母带保持不变','Observation complete; master unchanged'))
         elif mode == 3:
             self.status.setText(text('材料母带ZIP已保存：','Material master ZIP saved: ')+str(value))
         else:
-            self.status.setText(text('新母带已保存：','New master saved: ')+str(value))
             self.source.setText(str(value));self.mode.setCurrentIndex(mode+1)
-            self.output.setText(str(Path(value).parent/('material-master-'+uuid4().hex[:8])))
+            self.suggest_output(Path(value).parent)
+            self.status.setText(text('新母带已保存：','New master saved: ')+str(value))
 
     def reject(self):
         if self.running:

@@ -46,11 +46,12 @@ class DeferredShootSession(private val library: FilmLibrary,private val medium: 
                     override fun plannedDimensions()=camera.plannedDimensions()
                     override fun plannedOrientationDegrees()=camera.plannedOrientationDegrees()
                 }
-                val conditions=if(frozenCamera.isEmpty() && roll.captureSettings.isEmpty()) emptyMap() else
-                    mapOf("model" to PHONE_CAPTURE_CONDITIONS_MODEL,"camera" to frozenCamera,"film" to roll.captureSettings)
+                val format=roll.captureSettings["format"] as? String
+                val cameraExposure = CameraPrintSettings.forExposure(frozenCamera, format, frame.frameIndex, frame.captureExposures)
+                val conditions=if(cameraExposure.isEmpty() && roll.captureSettings.isEmpty()) emptyMap() else
+                    mapOf("model" to PHONE_CAPTURE_CONDITIONS_MODEL,"camera" to cameraExposure,"film" to roll.captureSettings)
                 if(conditions.isNotEmpty()) prepareCaptureConditions(1,1,conditions) // validate before taking a photograph
                 validateFilmStorageConditions(roll.captureSettings)
-                val format=roll.captureSettings["format"] as? String
                 captures.append(path,rollId,frame.frameIndex,frame.frameId,roll.filmRecipe,
                     multiple || advanceMode == "manual" || frame.state == FrameState.CAPTURING,ev,tracked,control,conditions,format,panorama,
                     roll.captureSettings["gate_revision"] as? String ?: StillFrameFormat.LEGACY_MODEL)
@@ -133,22 +134,22 @@ class DeferredShootSession(private val library: FilmLibrary,private val medium: 
             }
         }
         val width=aperture.width;val height=aperture.height
-        val conditions=receipt.sources.associate { source ->
+        fun conditions(source: StoredExposure, pixels: StoredExposurePixels): ((FloatArray, Int, Int) -> Unit)? {
             @Suppress("UNCHECKED_CAST") val settings=source.record["exposure_conditions"] as? Map<String,Any?>
-            source.path to settings?.let { prepareCaptureConditions(width,height,it) }
+            return settings?.let { prepareCaptureConditions(width, height, it + ("imprint_source_orientation" to pixels.appliedExifOrientation)) }
         }
         @Suppress("UNCHECKED_CAST") val frozen=(first.record["exposure_conditions"] as? Map<String,Any?>)?.get("film") as? Map<String,Any?> ?: emptyMap()
         val rawMetadata = mutableMapOf<String,Map<String,Any?>>()
         suspend fun finish(rows: RgbRows) {
             work(filmStorageRgbRows(rows,frozen), record(receipt,rawMetadata))
         }
-        fun linear(source: StoredExposure,pixels: StoredExposurePixels,start: Int,count: Int): FloatArray {
+        fun linear(source: StoredExposure,pixels: StoredExposurePixels,start: Int,count: Int,applyConditions: ((FloatArray, Int, Int) -> Unit)?): FloatArray {
             control.checkCancel()
             val rgb=pixels.linearWindowRows(aperture.left,aperture.top+start,width,count,CaptureKind.fromWire(source.record["kind"] as String))
             require(rgb.size == width*count*3)
             val weight=2.0.pow(source.ev).toFloat()
             for(i in rgb.indices) rgb[i]=0f+rgb[i]*weight
-            conditions[source.path]?.invoke(rgb,start,count)
+            applyConditions?.invoke(rgb,start,count)
             val sourceAperture=apertures.getValue(source.path)
             if(sourceAperture.panorama) {
                 val area=sourceAperture.openArea()
@@ -163,7 +164,8 @@ class DeferredShootSession(private val library: FilmLibrary,private val medium: 
                 pixels.configureCapture(first.record)
                 rawMetadata[first.path] = pixels.decodedRawMetadata()
                 require(pixels.width == first.width && pixels.height == first.height)
-                finish(workingRgbRows(width,height) { start,count -> linear(first,pixels,start,count) })
+                val applyConditions = conditions(first, pixels)
+                finish(workingRgbRows(width,height) { start,count -> linear(first,pixels,start,count,applyConditions) })
             }
             return
         }
@@ -179,9 +181,10 @@ class DeferredShootSession(private val library: FilmLibrary,private val medium: 
                         pixels.configureCapture(source.record)
                         rawMetadata[source.path] = pixels.decodedRawMetadata()
                         require(pixels.width == first.width && pixels.height == first.height)
+                        val applyConditions = conditions(source, pixels)
                         for(start in 0 until height step step) {
                             val count=minOf(step,height-start)
-                            val rgb=linear(source,pixels,start,count)
+                            val rgb=linear(source,pixels,start,count,applyConditions)
                             val offset=start.toLong()*width*3*4
                             val bytes=ByteArray(rgb.size*4)
                             if(index > 0) {

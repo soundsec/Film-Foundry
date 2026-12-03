@@ -1,5 +1,6 @@
 """Read-only gallery browsing, with ratings but no workflow dispatch."""
 from pathlib import Path
+from film_foundry.core.file_cache import FileRevisionCache
 from film_foundry.app.catalog_assets import path_key, asset_descriptor
 from film_foundry.ui.desktop_library import ResultStackView, asset_label
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
@@ -8,6 +9,7 @@ from film_foundry.ui.curve_editor import text
 
 class LibraryBrowser(ResultStackView):
     def __init__(self,entries,identity,catalog,parent=None,*,annotations_changed=None):
+        self._dimensions=FileRevisionCache(capacity=128)
         self.entries=entries;self.position=next(i for i,e in enumerate(entries) if e['id']==identity)
         entry=self.stack_entry(entries[self.position],catalog)
         super().__init__(entry,None,parent,catalog=catalog,annotations_changed=annotations_changed,browse_only=True)
@@ -22,6 +24,9 @@ class LibraryBrowser(ResultStackView):
             value=QtWidgets.QLineEdit();value.setReadOnly(True);value.setFrame(False);value.setMinimumWidth(90)
             value.setStyleSheet('QLineEdit { border: 0; background: transparent; padding: 2px 0; }')
             self.file_info[key]=value;form.addRow(text(zh,en),value)
+        self.folder_button=QtWidgets.QPushButton(text('打开所在文件夹','Open containing folder'))
+        self.folder_button.clicked.connect(self.open_folder)
+        details.addWidget(self.folder_button)
         details.addStretch()
         stack=QtWidgets.QWidget();stack_layout=QtWidgets.QVBoxLayout(stack);stack_layout.setContentsMargins(4,4,8,0)
         stack_heading=QtWidgets.QLabel(text('文件堆叠','File stack'));stack_heading.setObjectName('sectionTitle');stack_layout.addWidget(stack_heading)
@@ -55,6 +60,7 @@ class LibraryBrowser(ResultStackView):
     def update_file_information(self):
         from datetime import datetime
         asset=self.selected_asset();values={key:'—' for key in self.file_info}
+        self.folder_button.setEnabled(bool(asset and asset.get('path') and Path(asset['path']).parent.is_dir()))
         if asset:
             path=Path(asset['path'])
             source=next((run.get('source','') for run in self.entry['runs'] if any(a['path']==str(path) for a in run.get('assets',[]))),self.entry['runs'][0].get('source',''))
@@ -64,11 +70,21 @@ class LibraryBrowser(ResultStackView):
                 values['size']=f'{size/1048576:.2f} MB' if size>=1048576 else f'{size/1024:.1f} KB'
                 values['modified']=datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
                 if path.suffix.lower() in ('.png','.jpg','.jpeg','.tif','.tiff','.webp','.bmp'):
-                    reader=QtGui.QImageReader(str(path));dimensions=reader.size()
-                    if dimensions.isValid():values['dimensions']=f'{dimensions.width()} × {dimensions.height()} px'
+                    from film_foundry.core.io_utils import probe_image_dimensions
+                    try:
+                        width,height=self._dimensions.get(path,probe_image_dimensions)
+                        values['dimensions']=f'{width} × {height} px'
+                    except (ValueError,OSError):
+                        pass
             except OSError:values['size']=text('文件不存在','Missing file')
         for key,widget in self.file_info.items():
             widget.setText(values[key]);widget.setToolTip(values[key]);widget.setCursorPosition(0)
+
+    def open_folder(self):
+        from film_foundry.ui.file_location import open_file_location
+        asset=self.selected_asset()
+        if asset and not open_file_location(asset.get('path')):
+            self.status.setText(text('无法打开文件所在位置','Could not open the file location'))
 
     @staticmethod
     def stack_entry(entry,catalog):

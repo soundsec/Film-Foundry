@@ -1,12 +1,11 @@
 package com.filmfoundry.platform
 
 import com.filmfoundry.interchange.OwnedScratch
-import com.filmfoundry.workflow.RowObservationSession
 import java.io.*
 
 /** RGB8 delivery transpose in bounded column strips. No second full-frame pixel allocation. */
 class RotatingPngRows(private val root: File,private val output: RgbPngRows,degrees: Int,
-    private val check: ()->Unit={},private val bitDepth: Int=8): RowObservationSession.Output,AutoCloseable {
+    private val check: ()->Unit={},private val bitDepth: Int=8): PackedRgbRows,AutoCloseable {
     private val angle=OutputOrientation.normalized(degrees)
     private val tileWidth=128
     private val pixelBytes=3*(bitDepth/8)
@@ -30,14 +29,11 @@ class RotatingPngRows(private val root: File,private val output: RgbPngRows,degr
         require(start==next && count>0 && start.toLong()+count<=h && rgb.size==w*count*3)
         for(y in 0 until count) {
             check()
-            for(i in 0 until w*3) {
-                val v=(rgb[y*w*3+i].coerceIn(0f,1f)*(if(bitDepth==16) 65535 else 255)).toInt()
-                if(bitDepth==8) row[i]=v.toByte() else { row[i*2]=(v ushr 8).toByte();row[i*2+1]=v.toByte() }
-            }
+            packRgb(rgb,y*w*3,w*3,row,0,bitDepth)
             packedRow(start+y,row)
         }
     }
-    fun packedRow(start: Int,bytes: ByteArray) {
+    override fun packedRow(start: Int,bytes: ByteArray) {
         require(!finished && w>0 && start==next && next<h && bytes.size==w*pixelBytes);check()
         for(i in streams.indices) streams[i].write(bytes,i*tileWidth*pixelBytes,minOf(tileWidth,w-i*tileWidth)*pixelBytes)
         next++

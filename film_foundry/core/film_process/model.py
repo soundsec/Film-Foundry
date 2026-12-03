@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -500,11 +501,11 @@ class FilmProcessState:
             spectral_material_profile=self.spectral_material_profile,
             material_snapshot=self.material_snapshot,
             exposure_duration_seconds=self.exposure_duration_seconds,
-            lens_filter=None if self.lens_filter is None else dict(self.lens_filter),
+            lens_filter=deepcopy(self.lens_filter),
             film_side=self.film_side,
-            rear_optics=None if self.rear_optics is None else dict(self.rear_optics),
+            rear_optics=deepcopy(self.rear_optics),
             incident_frame_seed=self.incident_frame_seed,
-            film_border_snapshot=None if self.film_border_snapshot is None else dict(self.film_border_snapshot),
+            film_border_snapshot=deepcopy(self.film_border_snapshot),
             emulsion_coverage=None if self.emulsion_coverage is None else self.emulsion_coverage.copy(),
             emulsion_removed=None if self.emulsion_removed is None else dict(self.emulsion_removed),
             emulsion_outside=None if self.emulsion_outside is None else dict(self.emulsion_outside),
@@ -570,7 +571,7 @@ class FilmProcessState:
                 valid = valid and maximum <= 1.0 + 1e-6
             if not valid:
                 raise ValueError(f"{name} contains invalid pool values")
-        for name in ("coupler", "dye", "bleached_halide"):
+        for name in ("coupler", "dye", "bleached_halide", "original_developability"):
             raw = getattr(self, name)
             if raw is None:
                 continue
@@ -579,6 +580,8 @@ class FilmProcessState:
                 raise ValueError(f"{name} shape {value.shape} does not match {shape}")
             minimum = float(np.min(value))
             maximum = float(np.max(value))
+            if name == "original_developability" and not (0.0 <= minimum and maximum <= 1.0):
+                raise ValueError("original_developability must stay within [0, 1]")
             if not (
                 np.isfinite(minimum)
                 and np.isfinite(maximum)

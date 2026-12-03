@@ -31,6 +31,9 @@ class SeasonalCollectionTest {
                 PhoneMaterialPhenomena.EXPOSURE_OPTION to PhoneMaterialPhenomena.CURRENT,
                 PhoneMaterialPhenomena.DEVELOPMENT_OPTION to PhoneMaterialPhenomena.CURRENT)
             assertEquals(catalog.materials.single { it.id==pair.materialId }.recipe["film"],recipe["film"])
+            val scan=recipe["scanner"] as Map<*,*>
+            assertEquals(!pair.id.endsWith("reversal"),scan["invert_transmission"])
+            assertTrue(pair.summaryEn.endsWith("neutral scan"))
             val latent=kernel.expose(source,recipe);val medium=kernel.develop(latent,recipe)
             val density=medium.opticalDensityRgb.values.copyOf()
             assertEquals(if(pair.id.endsWith("reversal")) "positive" else "negative",medium.metadata["image_polarity"])
@@ -44,7 +47,7 @@ class SeasonalCollectionTest {
             val film=pair.recipe["film"] as Map<String,Any?>
             cache.render(CameraEffectsPreview.Request(film,selected=pair.recipe,longEdge=64),emptyMap()).values.copyOf()
         }
-        for(a in previews.indices) for(b in a+1 until previews.size) assertFalse(previews[a].contentEquals(previews[b]),"Paired stock samples must retain their scanner styles")
+        for(a in previews.indices) for(b in a+1 until previews.size) assertFalse(previews[a].contentEquals(previews[b]),"Stock samples must remain distinct under neutral observation")
         assertArrayEquals(original,source.linearRgb,0f)
         for(a in output.indices) for(b in a+1 until output.size) assertFalse(output[a].contentEquals(output[b]))
     }

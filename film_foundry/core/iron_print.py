@@ -9,9 +9,14 @@ import math
 import numpy as np
 from film_foundry.core import sheet_common as s, material_defects as defects
 from film_foundry.core.material_family import ViewingConditions
+from film_foundry.core.material_arrays import uniform_field
+from film_foundry.core.material_parallel import CHUNK_PIXELS
+from film_foundry.core.execution_topology import reference_execution_enabled
+from film_foundry.core.computation_control import checkpoint
 from film_foundry.core import sheet_structure as structure, paper_support as support
 CYAN_FAMILY='cyanotype_v1'
 NOBLE_FAMILY='platinum_palladium_v1'
+EXPOSURE_SCHEMA_VERSION = 3
 
 @dataclass(frozen=True)
 class IronMaterial(support.PaperSupportMaterial):
@@ -77,7 +82,7 @@ class PlatinumState(s.SheetState):
     FIELDS={**BASE_FIELDS,'spent_ferric':0,'platinum_salt':0,'palladium_salt':0,'platinum':0,'palladium':0,'metal_removed':0}
     FIELD_VERSIONS={1:FIELDS,2:{**FIELDS,'absorption':0,'clear_access':0,'fibers':0},3:{**FIELDS,'absorption':0,'clear_access':0,'fibers':0,**support.FIELDS}}
 
-def expose(image,material,*,group_id,seed=0,schema_version=3):
+def expose(image,material,*,group_id,seed=0,schema_version=EXPOSURE_SCHEMA_VERSION):
     image=s.image_rgb(image);shape=image.shape[:2]
     cyan=isinstance(material,CyanotypeMaterial)
     if not cyan and not isinstance(material,PlatinumMaterial):raise ValueError('Unknown iron material')
@@ -88,13 +93,13 @@ def expose(image,material,*,group_id,seed=0,schema_version=3):
     if schema_version>=2 and not cyan:humidity_response=humidity_response*(.85+.15*geometry['absorption'])
     activated=s.response(dose*humidity_response,material.half_exposure,material.response_contrast)*material.sensitizer_remaining
     capacity=cover*(1 if cyan else 2)
-    fields=dict(ferric=capacity*(1-activated),ferrous=capacity*activated,iron_removed=np.zeros(shape,np.float32),
-        coating=cover,paper=paper*material.paper_reflectance,residue=np.zeros(shape+(3,),np.float32))
+    fields=dict(ferric=capacity*(1-activated),ferrous=capacity*activated,iron_removed=uniform_field(shape),
+        coating=cover,paper=paper*material.paper_reflectance,residue=uniform_field(shape+(3,)))
     if cyan:
-        fields.update(reduced_pigment=np.zeros(shape,np.float32),blue_pigment=np.zeros(shape,np.float32));cls=CyanotypeState
+        fields.update(reduced_pigment=uniform_field(shape),blue_pigment=uniform_field(shape));cls=CyanotypeState
     else:
-        fields.update(spent_ferric=np.zeros(shape,np.float32),platinum_salt=cover*material.platinum_fraction,
-            palladium_salt=cover*(1-material.platinum_fraction),platinum=np.zeros(shape,np.float32),palladium=np.zeros(shape,np.float32),metal_removed=np.zeros(shape,np.float32));cls=PlatinumState
+        fields.update(spent_ferric=uniform_field(shape),platinum_salt=cover*material.platinum_fraction,
+            palladium_salt=cover*(1-material.platinum_fraction),platinum=uniform_field(shape),palladium=uniform_field(shape),metal_removed=uniform_field(shape));cls=PlatinumState
         if material.printout_strength:
             # In a printing-out sensitizer the moist paper permits reduction
             # during exposure. Count that iron and metal before any developer.
@@ -117,25 +122,51 @@ def light_leak(state,*,strength=.2,edge='left'):
     amount=f['ferric']*fraction;f['ferric']=f['ferric']-amount;f['ferrous']=f['ferrous']+amount
     return s.change(state,'light_leak',f,strength=strength,edge=edge)
 
+def _cyan_wash_pools(f,flow,dose,buffer,local):
+    reaction=flow/4;total=reaction+flow/120
+    loss=flow*(.0004+.0018*(1-f['binding'])+.004*buffer)
+    ea=np.exp(-total*dose) if local else math.exp(-total*dose)
+    ep=np.exp(-loss*dose)
+    gain=np.divide(ea-ep,loss-total,out=dose*ep.copy(),where=np.abs(loss-total)>1e-8)
+    retained=f['ferrous']*reaction*gain
+    converted=f['ferrous']*(1-ea)
+    ferric=f['ferric']*(-np.expm1(-dose*flow/35.) if local else s.rate(dose,35.,flow))
+    lost=(f['reduced_pigment']+f['blue_pigment'])*(1-ep)+np.maximum(0,converted-retained)
+    return {
+        'ferrous':f['ferrous']*ea, 'ferric':f['ferric']-ferric,
+        'reduced_pigment':f['reduced_pigment']*ep+retained, 'blue_pigment':f['blue_pigment']*ep,
+        'iron_removed':f['iron_removed']+ferric+lost,
+        'residue':f['residue']*(np.exp(-dose[...,None]*flow/60.) if local else 1-s.rate(dose,60.,flow)),
+    }
+
+
 def cyan_wash(state,*,seconds=180.,water_changes=3.,region='all',position_x=.5,position_y=.5,radius=.25,coverage=1.,temperature_c=20.):
     s.require(state,'exposed','washed','oxidized');s.number(seconds,'seconds',0,86400);s.number(water_changes,'water_changes',0,100)
     f=dict(state.fields);flow=water_changes/3
     local=dict(region=region,position_x=position_x,position_y=position_y,radius=radius,coverage=coverage,temperature_c=temperature_c)
-    if state.schema_version==3:f,dose=support.wet_fields(state,seconds,**local)
+    if state.schema_version==3:
+        f,dose=support.wet_fields(state,seconds,**local)
+        if not any(dose.strides):dose=dose[:1,:1]
     else:support.legacy_parameters(**local);dose=seconds
     if state.schema_version>=2:
-        reaction=flow/4;total=reaction+flow/120
-        loss=flow*(.0004+.0018*(1-f['binding'])+.004*state.material.paper_buffer)
-        ea=np.exp(-total*dose) if state.schema_version==3 else math.exp(-total*seconds);ep=np.exp(-loss*dose)
-        gain=np.divide(ea-ep,loss-total,out=dose*ep.copy(),where=np.abs(loss-total)>1e-8)
-        retained=f['ferrous']*reaction*gain
-        converted=f['ferrous']*(1-ea)
-        ferric=f['ferric']*(-np.expm1(-dose*flow/35.) if state.schema_version==3 else s.rate(seconds,35.,flow))
-        lost=(f['reduced_pigment']+f['blue_pigment'])*(1-ep)+np.maximum(0,converted-retained)
-        f['ferrous']=f['ferrous']*ea;f['ferric']=f['ferric']-ferric
-        f['reduced_pigment']=f['reduced_pigment']*ep+retained;f['blue_pigment']=f['blue_pigment']*ep
-        f['iron_removed']=f['iron_removed']+ferric+lost
-        f['residue']=f['residue']*(np.exp(-dose[...,None]*flow/60.) if state.schema_version==3 else 1-s.rate(seconds,60.,flow))
+        height,width=f['binding'].shape
+        hydrated=state.schema_version==3
+        if height*width<=CHUNK_PIXELS or reference_execution_enabled():
+            f.update(_cyan_wash_pools(f,flow,dose,state.material.paper_buffer,hydrated))
+        else:
+            # Wash chemistry is pointwise. Commit to the state's float32 storage
+            # only after each tile's original intermediate expressions finish.
+            result={}
+            rows=max(1,CHUNK_PIXELS//width)
+            for start in range(0,height,rows):
+                checkpoint()
+                band=slice(start,min(start+rows,height))
+                fields={name:value[band] for name,value in f.items()}
+                band_dose=dose[band] if hydrated and dose.shape[0]>1 else dose
+                for name,value in _cyan_wash_pools(fields,flow,band_dose,state.material.paper_buffer,hydrated).items():
+                    if start==0:result[name]=np.empty_like(f[name])
+                    result[name][band]=value
+            f.update(result)
         return s.change(state,'wash',f,'washed',seconds,water_changes=water_changes,**local)
     reaction=flow/4;leach=flow/120
     total=reaction+leach
@@ -278,13 +309,17 @@ def observe(body,view=ViewingConditions()):
     density=density+iron[...,None]*np.array([.03,.1,.32],np.float32)+f['residue']
     return s.illuminate(f['paper'][...,None]*10**(-density),body,view)
 
-def preview(state,view=ViewingConditions()):return observe(_body(state).bodies[0],view)
+def preview_body(state):return _body(state).bodies[0]
+
+
+def preview(state,view=ViewingConditions()):return observe(preview_body(state),view)
 
 def handling(state,**parameters):return s.handling(state,**parameters)
 
 class CyanotypeFamily:
     @staticmethod
-    def expose(image,material=CyanotypeMaterial(),**kwargs):return expose(image,material,**kwargs)
+    def expose(image, material=CyanotypeMaterial(), *, group_id, seed=0, schema_version=EXPOSURE_SCHEMA_VERSION):
+        return expose(image, material, group_id=group_id, seed=seed, schema_version=schema_version)
     finish=staticmethod(products);observe=staticmethod(observe)
     @staticmethod
     def process(state,operation,**parameters):
@@ -294,7 +329,8 @@ class CyanotypeFamily:
 
 class PlatinumFamily:
     @staticmethod
-    def expose(image,material=PlatinumMaterial(),**kwargs):return expose(image,material,**kwargs)
+    def expose(image, material=PlatinumMaterial(), *, group_id, seed=0, schema_version=EXPOSURE_SCHEMA_VERSION):
+        return expose(image, material, group_id=group_id, seed=seed, schema_version=schema_version)
     finish=staticmethod(products);observe=staticmethod(observe)
     @staticmethod
     def process(state,operation,**parameters):

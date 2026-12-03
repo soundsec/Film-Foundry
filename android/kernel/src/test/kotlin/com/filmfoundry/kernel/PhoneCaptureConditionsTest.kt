@@ -4,6 +4,30 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class PhoneCaptureConditionsTest {
+    @Test fun lockedDateRotatesAtExposureAndKeepsRowResults() {
+        val width = 90
+        val height = 60
+        val camera = mapOf("imprint" to "11-29", "imprint_style" to "laser_dot", "imprint_font" to "seven_segment_narrow")
+        fun expose(w: Int, h: Int, settings: Map<String, Any?>): FloatArray {
+            val conditions = PhoneCaptureConditions(w, h, settings + ("model" to PhoneCaptureConditions.MODEL))
+            return FloatArray(w * h * 3).also { pixels ->
+                for (y in 0 until h) {
+                    val row = FloatArray(w * 3)
+                    conditions.apply(row, y, 1)
+                    row.copyInto(pixels, y * w * 3)
+                }
+            }
+        }
+        val normal = expose(width, height, mapOf("camera" to camera))
+        val locked = mapOf("camera" to (camera + ("imprint_gate_locked" to true)))
+        val portrait = expose(height, width, locked + ("imprint_source_orientation" to 6))
+        val baseFirst = expose(width, height, locked + ("film" to mapOf("film_side" to "base")))
+        assertTrue(normal.any { it > 0f })
+        for (y in 0 until width) for (x in 0 until height) for (c in 0..2)
+            assertEquals(normal[((height - 1 - x) * width + y) * 3 + c], portrait[(y * height + x) * 3 + c])
+        for (y in 0 until height) for (x in 0 until width) for (c in 0..2)
+            assertEquals(normal[(y * width + x) * 3 + c], baseFirst[(y * width + width - 1 - x) * 3 + c])
+    }
     @Test fun allPrintableAsciiGlyphsExistAndMixedTextSurvivesRowPartitioning() {
         for(ch in ' '..'~') {
             val font=PhoneImprintFont.forText("A$ch")

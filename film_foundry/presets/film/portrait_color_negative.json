@@ -1,0 +1,99 @@
+{
+  "film": {
+    "name": "Soft Shoulder Portrait Negative",
+    "coating_stack": {
+      "model": "ordered_coatings_v1",
+      "layers": [
+        {"id": "B-fast", "kind": "emulsion", "record": "B", "speed_ev": 0.95, "amount": 0.4, "development_rate": 1.12, "density_rgb": [0.016, 0.017, 0.022]},
+        {"id": "B-slow", "kind": "emulsion", "record": "B", "speed_ev": -0.55, "amount": 0.6, "development_rate": 0.91, "density_rgb": [0.023, 0.025, 0.029]},
+        {"id": "yellow-filter", "kind": "filter", "density_rgb": [0.012, 0.034, 0.78]},
+        {"id": "G-fast", "kind": "emulsion", "record": "G", "speed_ev": 0.95, "amount": 0.4, "development_rate": 1.12, "density_rgb": [0.016, 0.017, 0.022]},
+        {"id": "G-slow", "kind": "emulsion", "record": "G", "speed_ev": -0.55, "amount": 0.6, "development_rate": 0.91, "density_rgb": [0.023, 0.025, 0.029]},
+        {"id": "R-fast", "kind": "emulsion", "record": "R", "speed_ev": 0.95, "amount": 0.4, "development_rate": 1.12, "density_rgb": [0.016, 0.017, 0.022]},
+        {"id": "R-slow", "kind": "emulsion", "record": "R", "speed_ev": -0.55, "amount": 0.6, "development_rate": 0.91, "density_rgb": [0.023, 0.025, 0.029]}
+      ]
+    },
+    "medium_family": "film",
+    "medium_process": "negative",
+    "image_polarity": "negative",
+    "color_process": "color",
+    "halation_strength": 0.052,
+    "halation_threshold": 0.78,
+    "halation_softness": 0.16,
+    "halation_core_radius": 0.0032,
+    "halation_outer_radius": 0.014,
+    "halation_core_mix": 0.66,
+    "halation_color": [
+      1.0,
+      0.44,
+      0.2
+    ],
+    "base_fog": 0.008,
+    "contrast": 0.96,
+    "emulsion_mtf_strength": 0.18,
+    "digital_artifact_suppression": 0.1,
+    "halation_gradient_suppression": 0.22,
+    "hd_gamma": [0.754, 0.722, 0.714],
+    "density_min": [
+      0.08,
+      0.08,
+      0.08
+    ],
+    "density_max": [1.81, 1.84, 1.82],
+    "log_exposure_toe": [-1.73, -1.73, -1.73],
+    "log_exposure_shoulder": [0.69, 0.72, 0.71],
+    "hd_toe_width": 0.2,
+    "hd_shoulder_width": 0.36,
+    "layer_sensitivity_matrix": [
+      [0.99, 0.01, 0],
+      [0.005, 0.755, 0.24],
+      [0.014, 0.048, 0.938]
+    ],
+    "dye_absorption_matrix": [
+      [1.025, 0.022, 0.011],
+      [0.015, 1.03, 0.025],
+      [0.01, 0.033, 1.017]
+    ],
+    "dir_material_response_matrix": [
+      [0.0, 0.22, 0.10],
+      [0.19, 0.0, 0.12],
+      [0.03, 0.0, 0.0]
+    ],
+    "film_base_density_rgb": [
+      0.17,
+      0.53,
+      0.82
+    ],
+    "granularity_sigma": [0.008, 0.008, 0.009],
+    "grain_density_correlation_radius": 0.0008,
+    "halation_gaussian_amplitude": 0.64,
+    "halation_exponential_amplitude": 0.36,
+    "halation_exponential_radius": 0.014,
+    "cross_process_layer_balance": [
+      0.98,
+      1.03,
+      1.0
+    ],
+    "cross_process_dye_coupling": 0.97,
+    "cross_process_dye_stability": 0.98,
+    "cross_process_silver_development": 0.96,
+    "cross_process_activation": 0.97,
+    "cross_process_halide_fixing": 0.97,
+    "auxiliary_layer_amount": 1.0,
+    "auxiliary_layer_density_rgb": [
+      0.08,
+      0.07,
+      0.06
+    ],
+    "grain_scales": [
+      0.0006,
+      0.0015,
+      0.004
+    ],
+    "grain_scale_weights": [
+      0.78,
+      0.18,
+      0.04
+    ]
+  }
+}

@@ -62,7 +62,9 @@ def finish_strip(medium, config, border, dose, holes):
     etched = border.factory_mark_type == "laser_etched"
     ink = border.factory_mark_type == "ink"
     support = None
-    if etched:
+    from .formed_film_border import sprocket_wear_field
+    wear = sprocket_wear_field(border, holes)
+    if etched or wear is not None:
         from .film_process.integration import _base_and_mask_density
         base, _ = _base_and_mask_density(config.film)
         remaining = medium.metadata["film_process_model"]["pool_totals"]["auxiliary_remaining"]
@@ -83,7 +85,7 @@ def finish_strip(medium, config, border, dose, holes):
             surface = np.zeros_like(optical)
         if spectrum.covered_density_rgb is not None:
             covered = spectrum.covered_density_rgb.copy()
-        if etched:
+        if etched or wear is not None:
             coverage = (np.ones(optical.shape[:2], np.float32) if spectrum.emulsion_coverage is None
                         else spectrum.emulsion_coverage.copy())
     def strip(array):
@@ -91,12 +93,14 @@ def finish_strip(medium, config, border, dose, holes):
     for target, belt in bands(len(strip(optical)), rows):
         material = 1-holes[belt]
         intact = 1-np.clip(dose[belt], 0, 1) if etched else 1.
+        if wear is not None:
+            intact = intact*(1-wear[belt])
         if ink:
             pigment = ink_density(dose[belt],border.factory_ink_transmission_rgb)
             strip(optical)[target] += pigment
             if surface is not None:
                 strip(surface)[target] += pigment
-        if etched:
+        if etched or wear is not None:
             strip(optical)[target] = mix_density(strip(optical)[target], support, intact)
             if coverage is not None:
                 strip(coverage)[target] *= intact

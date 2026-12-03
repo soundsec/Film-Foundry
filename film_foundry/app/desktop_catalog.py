@@ -6,6 +6,7 @@ is desktop-local; this is not a phone SharedPreferences synchronization format.
 """
 from pathlib import Path
 import os
+import stat
 import zipfile
 from uuid import uuid4
 from copy import deepcopy
@@ -15,7 +16,7 @@ from film_foundry.app.paths import app_root
 from film_foundry.core.atomic_io import atomic_write_json, strict_json_load
 
 from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
-from film_foundry.app.catalog_assets import path_key, record_assets, asset_descriptor, import_record
+from film_foundry.app.catalog_assets import path_key, record_assets, asset_descriptor, import_record, result_stack_key
 IMAGE_SUFFIXES = SUPPORTED_EXTENSIONS
 
 
@@ -44,6 +45,7 @@ class DesktopCatalog:
                     if 'assets' not in run:
                         try:run['assets']=record_assets(run,inspect=True)
                         except (OSError,ValueError,KeyError,zipfile.BadZipFile):run['assets']=record_assets(run)
+            self._restore_source_stacks()
             self._merge_lineage()
 
     def save(self):
@@ -61,32 +63,130 @@ class DesktopCatalog:
         try:self.save()
         except Exception:self.hidden_paths = previous;raise
 
-    def index_candidates(self, folders):
+    def index_candidates(self, folders, excluded_folders=()):
         """Filesystem enumeration is run by the frontend's background worker."""
         paths = []
         seen = {path_key(e['path']) for e in self.entries} | self.hidden_paths
+        excluded = {path_key(p) for p in excluded_folders}
+        for stack in self.results:
+            for run in stack['runs']:
+                seen.update(path_key(p) for p in (run.get('medium'),run.get('cover'),*run.get('artifacts',{}).values()) if p)
         for folder in folders:
-            for directory, _, files in os.walk(folder, followlinks=False):
+            for directory, children, files in os.walk(folder, followlinks=False):
+                children[:] = [d for d in children if not d.startswith('.') and
+                               d.lower() not in ('$recycle.bin','system volume information','__macosx','__pycache__')
+                               and not d.lower().endswith(('.fffilm','.ffworkspace'))
+                               and (not excluded or path_key(Path(directory)/d) not in excluded)]
+                if 'result.json' in files:
+                    try:
+                        manifest = strict_json_load(Path(directory)/'result.json')
+                    except (OSError,ValueError):
+                        manifest = None
+                    if isinstance(manifest,dict) and isinstance(manifest.get('medium'),str) and isinstance(manifest.get('artifacts'),dict):
+                        # Moved result bundles can still contain absolute paths to the old directory.
+                        result_path = manifest['artifacts'].get('result')
+                        old_root = Path(result_path if isinstance(result_path,str) else manifest['medium']).parent
+                        for member in (manifest['medium'],*manifest['artifacts'].values()):
+                            if isinstance(member,str) and Path(member).parent==old_root:
+                                seen.add(path_key(Path(directory)/Path(member).name))
                 for name in files:
                     path = Path(directory)/name
+                    if name.startswith(('.','~$')) or path.suffix.lower() not in IMAGE_SUFFIXES:
+                        continue
                     key = path_key(path)
-                    if path.suffix.lower() in IMAGE_SUFFIXES and key not in seen:
+                    if key in seen:continue
+                    try:
+                        info=path.stat()
+                    except OSError:
+                        continue
+                    if (info.st_size and stat.S_ISREG(info.st_mode) and not
+                            getattr(info,'st_file_attributes',0) & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)):
                         paths.append(str(path));seen.add(key)
         return paths
+
+    def missing_sources(self, identities=None):
+        """Only mark a missing file when its containing directory is reachable."""
+        missing = []
+        for entry in self.entries:
+            if identities is not None and entry['id'] not in identities:
+                continue
+            path = Path(entry['path'])
+            try:
+                path.stat()
+            except FileNotFoundError:
+                if path.parent.is_dir():
+                    missing.append(entry)
+            except OSError:
+                continue
+        return missing
+
+    def forget_missing_sources(self, identities):
+        missing = {entry['id'] for entry in self.missing_sources(set(identities))}
+        if missing:
+            original = self.entries
+            self.entries = [entry for entry in original if entry['id'] not in missing]
+            try:
+                self.save()
+            except Exception:
+                self.entries = original
+                raise
+        return len(missing)
+
+    def _restore_source_stacks(self):
+        """Repair stored grouping from each run's recorded source, preserving annotations."""
+        restored=[]
+        for stack in self.results:
+            partitions={}
+            needs_repair=False
+            for run in stack['runs']:
+                run.setdefault('key',stack['key'])
+                key=result_stack_key(run)
+                if key!=run['key']:needs_repair=True
+                run['key']=key
+                partitions.setdefault(key,[]).append(run)
+            donor_count=sum(key.startswith('donor:') for key in partitions)
+            if not needs_repair or (stack['key'] in partitions and donor_count<=1):
+                restored.append(stack)
+                continue
+            # Keep the old card ID on its original source or displayed cover.
+            retained=stack['key']
+            if retained not in partitions:
+                retained=next((r['key'] for r in stack['runs'] if r.get('cover')==stack.get('path')),
+                              next(iter(partitions)))
+            for key,runs in partitions.items():
+                latest=runs[-1]
+                cover=latest.get('cover') or latest['medium']
+                shard={**stack,'key':key,'runs':runs,'path':cover,'label':latest.get('label',stack.get('label',''))}
+                if cover!=stack.get('path'):
+                    shard['bytes']=next((a.get('bytes',0) for a in latest.get('assets',[]) if a['path']==cover),0)
+                if key!=retained:shard['id']=latest.get('result_id') or 'stack:'+latest['medium']
+                restored.append(shard)
+        self.results=restored
 
     def _merge_lineage(self):
         """Join actual parent files, even when children were imported first. No filename guessing."""
         changed=True
         while changed:
             changed=False
-            owners={}
+            owners={};donor_owners={}
             for group in self.results:
                 for run in group['runs']:
+                    if run['key'].startswith('donor:'):donor_owners.setdefault(run['key'],group)
                     for path in (run['medium'],*run.get('artifacts',{}).values()):
                         if path:owners.setdefault(path_key(path),group)
             for stack in list(self.results):
-                parent=next((owners.get(path_key(run.get('source',''))) for run in stack['runs']
-                             if owners.get(path_key(run.get('source',''))) not in (None,stack)),None)
+                parent=None
+                for run in stack['runs']:
+                    donor_group=donor_owners.get(run['key'])
+                    if donor_group is not None and donor_group is not stack:
+                        parent=donor_group
+                        break
+                    source_group=owners.get(path_key(run.get('source')))
+                    if source_group is None or source_group is stack:continue
+                    if run['key'].startswith('donor:') and any(r['key'].startswith('donor:') and
+                            r['key']!=run['key'] for r in source_group['runs']):continue
+                    parent=source_group
+                    break
                 if parent is None:continue
                 for run in stack['runs']:
                     if stack['rating'] or stack['favorite']:
@@ -106,11 +206,13 @@ class DesktopCatalog:
             prior=next((r for s in self.results for r in s['runs'] if path_key(r['medium'])==path_key(record['medium'])),None)
             if prior is not None:
                 record={**deepcopy(prior),'cover':record['cover'],'artifacts':{**prior.get('artifacts',{}),**record['artifacts']}}
+        record['key']=result_stack_key(record)
         record['assets']=record_assets(record,inspect=True)
         record['family']=next((a['family'] for a in record['assets'] if path_key(a['path'])==path_key(record['medium'])),record.get('family','film'))
         stack=next((s for s in self.results if s['key']==record['key'] or any(
-            path_key(r['medium'])==path_key(record['medium']) or
-            bool(record.get('source') and r.get('source') and path_key(r['source'])==path_key(record['source']))
+            (record['key'].startswith('donor:') and r['key']==record['key']) or path_key(r['medium'])==path_key(record['medium']) or
+            bool(not record['key'].startswith('donor:') and not r['key'].startswith('donor:') and
+                 record.get('source') and r.get('source') and path_key(r['source'])==path_key(record['source']))
             for r in s['runs'])),None)
         if stack is None:
             stack={'id':str(uuid4()),'key':record['key'],'rating':0,'favorite':False,'runs':[]}
@@ -164,7 +266,10 @@ class DesktopCatalog:
             key = os.path.normcase(str(path))
             if key in seen or path.suffix.lower() not in IMAGE_SUFFIXES or not path.is_file():
                 continue
-            stat = path.stat()
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
             added.append({'id':str(uuid4()), 'path':str(path), 'rating':0, 'favorite':False,
                           'time':stat.st_mtime, 'bytes':stat.st_size})
             seen.add(key)
@@ -209,6 +314,9 @@ class DesktopCatalog:
             raise ValueError(f'Unknown catalog item: {min(missing)}')
         # An asset and its indexed source can refer to the same annotation.
         unique={id(item):item for item in targets.values()}
+        if not additions and all((rating is None or item['rating']==rating)
+                                 and (favorite is None or item['favorite']==favorite) for item in unique.values()):
+            return
         previous=[(item,dict(item)) for item in unique.values()]
         for item in unique.values():
             if rating is not None:item['rating']=rating
@@ -233,7 +341,7 @@ class DesktopCatalog:
                     source_entry=entries.get(path_key(asset['path']))
                     annotation=source_entry or self.asset_annotations.get(identity) or group
                     asset.update(rating=annotation.get('rating',0),favorite=annotation.get('favorite',False),stack_id=group['id'],
-                                 source=run.get('source',''),origin=origin,source_terms=source_terms,
+                                 source=run.get('source',''),origin=origin,source_terms=source_terms,unexposed=bool(run.get('unexposed')),
                                  label=Path(asset['path']).name,run_medium=run['medium'])
                     # A saved material wins over a later run's generic source reference.
                     if identity not in items or items[identity]['role']=='source':items[identity]=asset

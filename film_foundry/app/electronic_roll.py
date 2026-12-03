@@ -69,6 +69,7 @@ def legacy_manifest(paths, capacity, *, confirmed_complete=False):
 
 def validate_latents(manifest, files):
     snapshot = None
+    base_forward_frames = []
     for frame in manifest['frames']:
         if frame['state'] == 'empty': continue
         path = files[frame['file']]
@@ -80,11 +81,13 @@ def validate_latents(manifest, files):
         current = state.material_snapshot.as_dict()
         if snapshot is not None and snapshot != current: raise ValueError('Roll contains different material definitions')
         snapshot = current
+        if state.film_side == 'base':
+            base_forward_frames.append(frame['frame_index'])
         # This also rejects material that has already been partially developed.
         from film_foundry.core.latent_io import unexposed_latent_like
         unexposed_latent_like(state, validate_only=True)
         del state
-    return snapshot
+    return snapshot, base_forward_frames
 
 
 def import_roll(source, storage, *, paths=None, capacity=None, confirmed_complete=False):
@@ -118,18 +121,24 @@ def import_roll(source, storage, *, paths=None, capacity=None, confirmed_complet
         else:
             manifest = check_manifest(strict_json_load(source))
             files = {f['file']:source.parent/f['file'] for f in manifest['frames'] if f['state']=='latent'}
-        material = validate_latents(manifest,files)
+        material, base_forward_frames = validate_latents(manifest,files)
         # A second import resumes the owned roll instead of granting a new bath.
         for existing in storage.glob('*/session.json'):
-            saved = strict_json_load(existing)
-            if saved['roll']['roll_id'] == manifest['roll_id']:
-                if saved['roll'] != manifest: raise ValueError('This roll identity already has a different manifest')
+            try:
+                saved = strict_json_load(existing)
+                owned_manifest = check_manifest(saved.get('roll') if isinstance(saved, dict) else None)
+            except (ValueError, FileNotFoundError):
+                # An interrupted or damaged session may still have its sealed manifest.
+                try:owned_manifest = check_manifest(strict_json_load(existing.with_name('roll.json')))
+                except (ValueError, FileNotFoundError):continue
+            if owned_manifest['roll_id'] == manifest['roll_id']:
+                if owned_manifest != manifest: raise ValueError('This roll identity already has a different manifest')
                 return RollSession(existing)
         target = storage/str(uuid4())
         owned = scratch/'owned';owned.mkdir()
         for name,path in files.items(): shutil.copyfile(path,owned/name)
         atomic_write_json(owned/'roll.json',manifest)
-        atomic_write_json(owned/'session.json',{'version':1,'roll':manifest,'material':material,'phase':'sealed',
+        atomic_write_json(owned/'session.json',{'version':1,'roll':manifest,'material':material,'base_forward_frames':base_forward_frames,'phase':'sealed',
             'config':None,'frames':{},'id':target.name})
         owned.rename(target)
     return RollSession(target/'session.json')
@@ -138,8 +147,21 @@ def import_roll(source, storage, *, paths=None, capacity=None, confirmed_complet
 class RollSession:
     def __init__(self,path):
         self.path=Path(path);self.data=strict_json_load(self.path)
-        if self.data.get('version') != 1: raise ValueError('Unsupported darkroom session')
-        check_manifest(self.data['roll'])
+        if not isinstance(self.data, dict) or self.data.get('version') != 1:
+            raise ValueError('Unsupported darkroom session')
+        manifest = check_manifest(self.data.get('roll'))
+        phase = self.data.get('phase')
+        frames = self.data.get('frames')
+        material = self.data.get('material')
+        if phase not in ('sealed','developing','developed','scanned'):
+            raise ValueError('Invalid darkroom session phase')
+        if not isinstance(material, dict) or not isinstance(material.get('film'), dict):
+            raise ValueError('Missing roll material')
+        if not isinstance(frames, dict) or any(not isinstance(record, dict) or
+                not isinstance(record.get('artifacts'), dict) for record in frames.values()):
+            raise ValueError('Invalid processed frame records')
+        if phase in ('developed','scanned') and any(str(f['frame_index']) not in frames for f in manifest['frames']):
+            raise ValueError('Developed roll has missing frame records')
 
     def save(self): atomic_write_json(self.path,self.data)
 
@@ -206,7 +228,8 @@ class RollSession:
                 blank.incident_frame_seed=frame_token(identity)
                 save_exposed_latent(source,blank,identity={'frame_identity':identity,'unexposed_slot':True})
                 del blank
-            result=run_request(WorkflowRequest('develop_latent',source,root/f'frame-{int(key):03d}',config,frame_identity=identity,control=control))
+            # Both imported and blank latents already carry their actual slot identity.
+            result=run_request(WorkflowRequest('develop_latent',source,root/f'frame-{int(key):03d}',config,control=control))
             paths={k:str(v) for k,v in result.extra['paths'].items()}
             record={'source':str(source),'medium':str(result.medium_path),'artifacts':paths,
                 'key':f"roll:{identity['roll_id']}:{key}",'label':f"{self.data['roll'].get('label') or identity['roll_id']} · {key}/{self.data['roll']['capacity']}",

@@ -1214,7 +1214,25 @@ def apply_exposure_occlusion_to_linear(
         return image_linear, None
 
     height, width = image_linear.shape[:2]
-    work_shape = _incident_control_shape((height,width),recipe,_EXPOSURE_OCCLUSION_CONTROL_LONG_EDGE)
+    occlusion = exposure_occlusion_grid((height, width), recipe, rng)
+    if occlusion.shape != (height, width):
+        occlusion = cv2.resize(occlusion, (width, height), interpolation=cv2.INTER_LINEAR).astype(np.float32, copy=False)
+        np.clip(occlusion, 0.0, 1.0, out=occlusion)
+
+    occluded = np.empty_like(image_linear)
+
+    def attenuate(start, stop):
+        checkpoint()
+        np.multiply(image_linear[start:stop], (1.0 - occlusion[start:stop])[..., None],
+                    out=occluded[start:stop])
+
+    run_rows(height, width, attenuate, chunk_pixels=131072)
+    return occluded, occlusion
+
+
+def exposure_occlusion_grid(frame_shape, recipe, rng=None):
+    """Gate coverage at its native control resolution, for the given exposure raster."""
+    work_shape = _incident_control_shape(frame_shape, recipe, _EXPOSURE_OCCLUSION_CONTROL_LONG_EDGE)
     occlusion = np.zeros(work_shape, dtype=np.float32)
     amounts = {
         key: float(np.clip(getattr(recipe, key, 0.0), 0.0, 1.0))
@@ -1249,6 +1267,8 @@ def apply_exposure_occlusion_to_linear(
                 work_shape,
                 amounts["exposure_occlusion_insect"],
                 _occlusion_identity_rng(recipe, _INSECT_IDENTITY_SALT),
+                recipe.exposure_occlusion_insect_shape,
+                recipe.exposure_occlusion_insect_size,
             ),
             out=occlusion,
         )
@@ -1261,23 +1281,7 @@ def apply_exposure_occlusion_to_linear(
     if float(np.max(occlusion)) > 1e-8:
         occlusion = cv2.GaussianBlur(occlusion, (0, 0), sigmaX=0.55, sigmaY=0.55)
         np.clip(occlusion, 0.0, 1.0, out=occlusion)
-    if work_shape != (height, width):
-        occlusion = cv2.resize(
-            occlusion,
-            (width, height),
-            interpolation=cv2.INTER_LINEAR,
-        ).astype(np.float32, copy=False)
-        np.clip(occlusion, 0.0, 1.0, out=occlusion)
-
-    occluded = np.empty_like(image_linear)
-
-    def attenuate(start, stop):
-        checkpoint()
-        np.multiply(image_linear[start:stop], (1.0 - occlusion[start:stop])[..., None],
-                    out=occluded[start:stop])
-
-    run_rows(height, width, attenuate, chunk_pixels=131072)
-    return occluded, occlusion
+    return occlusion
 
 
 def _occlusion_identity_seed(recipe: DevelopRecipeConfig) -> int:
@@ -1408,6 +1412,8 @@ def _insect_occlusion_field(
     shape: tuple[int, int],
     amount: float,
     rng: np.random.Generator,
+    silhouette: dict | None = None,
+    size: str = 'normal',
 ) -> np.ndarray:
     height, width = shape
     field = np.zeros(shape, dtype=np.float32)
@@ -1417,9 +1423,15 @@ def _insect_occlusion_field(
         cx = int(round(float(rng.uniform(0.12, 0.88) * (width - 1.0))))
         cy = int(round(float(rng.uniform(0.12, 0.88) * (height - 1.0))))
         body_len = max(3, int(round(float(rng.uniform(4.2, 10.0)) * scale)))
+        if size != 'normal':
+            from film_foundry.contracts.insect_silhouette import insect_scale
+            body_len = max(1, round(body_len * insect_scale(size)))
         body_w = max(1, int(round(body_len * float(rng.uniform(0.28, 0.42)))))
         angle = float(rng.uniform(0.0, 180.0))
         opacity = float(rng.uniform(0.4, 0.72)) * amount
+        if silhouette is not None:
+            _stamp_insect(field, silhouette, cx, cy, body_len, angle, opacity)
+            continue
         cv2.ellipse(
             field,
             (cx, cy),
@@ -1449,6 +1461,24 @@ def _insect_occlusion_field(
                 lineType=cv2.LINE_AA,
             )
     return field
+
+
+def _stamp_insect(field, silhouette, cx, cy, radius, angle, opacity):
+    from film_foundry.contracts.insect_silhouette import SIDE, silhouette_pixels
+    mask = np.frombuffer(silhouette_pixels(silhouette), np.uint8).reshape(SIDE, SIDE)
+    # Rotate at mask resolution before reducing to a few sensor pixels.
+    span = int(np.ceil(SIDE * np.sqrt(2)))
+    matrix = cv2.getRotationMatrix2D(((SIDE - 1) / 2, (SIDE - 1) / 2), -angle, 1.)
+    matrix[:, 2] += (span - SIDE) / 2
+    rotated = cv2.warpAffine(mask, matrix, (span, span))
+    half = int(np.ceil(radius * span / SIDE))
+    size = 2 * half + 1
+    stamp = cv2.resize(rotated, (size, size), interpolation=cv2.INTER_AREA)
+    x, y = cx - half, cy - half
+    left, top = max(x, 0), max(y, 0)
+    region = field[top:y + size, left:x + size]
+    cut = stamp[top-y:top-y+region.shape[0], left-x:left-x+region.shape[1]]
+    np.maximum(region, cut.astype(np.float32) * (opacity / 255.), out=region)
 
 
 def _debris_occlusion_field(

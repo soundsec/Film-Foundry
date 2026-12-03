@@ -10,9 +10,10 @@ Windows/Anaconda friendly usage:
 from pathlib import Path
 import sys
 
-SOURCE_ROOT = Path(__file__).resolve().parents[2]
-if str(SOURCE_ROOT) not in sys.path:
-    sys.path.insert(0, str(SOURCE_ROOT))
+if not getattr(sys, "frozen", False):
+    SOURCE_ROOT = Path(__file__).resolve().parents[2]
+    if str(SOURCE_ROOT) not in sys.path:
+        sys.path.insert(0, str(SOURCE_ROOT))
 
 from film_foundry.app.cli import main
 

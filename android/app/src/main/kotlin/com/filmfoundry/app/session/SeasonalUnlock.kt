@@ -26,7 +26,8 @@ class SeasonalUnlock(private val context: Context) {
     }
     fun catalog(base: BuiltinRecipeCatalog): BuiltinRecipeCatalog {
         if(!unlocked) return base
-        return base.copy(materials=base.materials+extra.materials,scanners=base.scanners+extra.scanners,
+        return base.copy(materials=base.materials+extra.materials.map { it.copy(special=true) },scanners=base.scanners+extra.scanners,
+            archivedScannerIds=base.archivedScannerIds+extra.scanners.map { it.id },
             dailyMaterialIds=base.dailyMaterialIds?.plus(extra.materials.map { it.id }))
     }
 }

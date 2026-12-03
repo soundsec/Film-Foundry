@@ -36,7 +36,6 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
     }
 
     override fun prepareExposure(recipe: Map<String, Any?>, width: Int, fullHeight: Int): PreparedRowExposure {
-        requireReducedCoatings(recipe)
         require(width > 0 && fullHeight > 0) { "frame dimensions must be positive" }
         val colorProcess = mapOf(recipe, "film")?.get("color_process")?.toString()?.trim()?.lowercase()
         val subtractive = booleanOf(recipe["enable_subtractive"], true) &&
@@ -63,7 +62,13 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val film=mapOf(recipe,"film").orEmpty()
         val time=if(PhoneFormationProfile.hasTimeResponse(recipe[PhoneFormationProfile.OPTION]))
             PhoneFilmTime(film,mapOf(recipe,"exposure").orEmpty(),emptyMap(),layers) else null
-        if(time!=null) metadata["phone_exposure_time"]=time.record
+        if(time!=null) {
+            metadata["phone_exposure_time"]=time.record
+            time.record["duration_seconds"]?.let { duration ->
+                metadata["exposure_conditions"] = mapOf("model" to "film_exposure_conditions_v1",
+                    "duration_seconds" to duration, "input" to "integrated_relative_dose")
+            }
+        }
         // RGB proxy for declared mono sensitivity. Old captures retain equal-channel averaging.
         val monoWeights=if(layers==1 && spectral==null && PhoneFormationProfile.hasMonoResponse(recipe[PhoneFormationProfile.OPTION]))
             FloatArray(3) { c -> sensitivity.sumOf { it[c].toDouble() }.toFloat()/3f } else null
@@ -74,7 +79,8 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             putIfAbsent("medium_process",metadata["medium_process"])
             if(!subtractive) put("color_process","monochrome") else putIfAbsent("color_process","color")
         }
-        metadata[DataKernel.MATERIAL_SNAPSHOT_KEY]=com.filmfoundry.interchange.MaterialSnapshot.capture(boundFilm)
+        metadata[DataKernel.MATERIAL_SNAPSHOT_KEY]=com.filmfoundry.interchange.MaterialSnapshot.capture(
+            com.filmfoundry.interchange.CoatingStack.effectiveFilm(boundFilm))
         val extended=recipe[PhoneMaterialPhenomena.EXPOSURE_OPTION]==PhoneMaterialPhenomena.CURRENT
         val opticsRecipe=if(extended && film["halation_return_model"]=="layer_selective") recipe+("enable_halation" to false) else recipe
         val optics=PhoneExposureOptics(opticsRecipe,width,fullHeight,gain)
@@ -267,7 +273,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
 
     private fun developmentSetup(latent: LatentState, requestedRecipe: Map<String, Any?>, fullHeight: Int): DevelopmentSetup {
         val recipe=com.filmfoundry.interchange.MaterialSnapshot.resolve(requestedRecipe,latent.metadata)
-        requireReducedCoatings(recipe)
+        if (latent.metadata.containsKey(DataKernel.MATERIAL_SNAPSHOT_KEY)) requireReducedCoatings(recipe)
         val shape = pool(latent, "halide").shape
         if (shape.size != 3 || shape[2] !in listOf(1, 3)) throw KernelException("latent pools must have shape HxWx1 or HxWx3.")
         require(fullHeight >= shape[0]) { "fullHeight must contain the row block" }
@@ -381,6 +387,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         if (geometry != null) process[DataKernel.MATERIAL_GEOMETRY_KEY] = geometry.metadata()
         if (sourceMetadata["film_side"] == "base") process["film_side"] = "base"
         sourceMetadata["rear_optics"]?.let { process["rear_optics"] = it }
+        sourceMetadata["exposure_conditions"]?.let { process["exposure_conditions"] = it }
         if (spectral != null) process[DataKernel.SPECTRAL_EXPOSURE_PROFILE_KEY] = spectral.metadata
         if(effects.enabled) {
             process["phone_material_effects"]=effects.record()
@@ -778,7 +785,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             "image_polarity" to polarity,
             "view_mode" to "transmissive",
             "base_type" to if (positive || !subtractive) "clear_base" else "orange_mask",
-            "color_system" to if (positive) "positive_dye" else if (subtractive) "color_negative_dye" else "bw_silver",
+            "color_system" to if (!subtractive) "bw_silver" else if (positive) "positive_dye" else "color_negative_dye",
             "compatible_interpreters" to listOf(
                 if (positive) "positive_transparency_scan" else "negative_scan",
             ),
@@ -807,7 +814,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
     private fun requireReducedCoatings(recipe: Map<String, Any?>) {
         val stack = mapOf(recipe, "film")?.get("coating_stack") ?: return
         if (stack !is Map<*, *> || stack["model"] != "ordered_coatings_v1" || stack["mode"] != "reduced")
-            throw KernelException("逐层涂布配方与潜影请用桌面版冲洗。手机拍摄可在桌面将配方切换为快速模式。")
+            throw KernelException("此材料使用桌面逐层涂布。请在桌面处理，或在手机装卷时选择等效胶片材料。")
     }
 
     private fun mapOf(recipe: Map<String, Any?>, key: String): Map<String, Any?>? {

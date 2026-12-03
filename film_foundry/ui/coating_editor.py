@@ -59,12 +59,22 @@ class CoatingNumberDelegate(QtWidgets.QStyledItemDelegate):
 
 
 class CoatingEditor(QtWidgets.QDialog):
-    def __init__(self, film, parent=None):
+    def __init__(self, film, parent=None, *, preview_config=None, photo=None, photo_seed_offset=None):
         super().__init__(parent)
         self.setWindowTitle(text("感光涂层", "Film coatings")+" · "+film.name)
         self.mono = film.effective_record_count == 1
         stack = film.editable_coatings()
-        layout = QtWidgets.QVBoxLayout(self)
+        outer = QtWidgets.QVBoxLayout(self)
+        split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        outer.addWidget(split, 1)
+        self.pages = QtWidgets.QStackedWidget()
+        split.addWidget(self.pages)
+        structure = QtWidgets.QWidget()
+        self.pages.addWidget(structure)
+        layout = QtWidgets.QVBoxLayout(structure)
+        layout.setContentsMargins(0,0,0,0)
+        self.draft_preview = None
+        self._preview_stack = None
         options = QtWidgets.QHBoxLayout()
         options.addWidget(QtWidgets.QLabel(film.name))
         options.addStretch()
@@ -75,16 +85,24 @@ class CoatingEditor(QtWidgets.QDialog):
         self.basis_hint = self.stock_basis.toolTip()
         options.addWidget(self.stock_basis)
         layout.addLayout(options)
-        layout.addWidget(QtWidgets.QLabel(text("正装从上方入光，反装从下方入光。片基默认在末端，可插入表中定位。",
-                                                "Light enters from the top normally and bottom in reverse. Insert the support to move it from the bottom.")))
+        reverse = preview_config is not None and preview_config.exposure.film_side == "base"
+        direction = text("↑ 反装 · 从片基侧入光","↑ Base first · light enters from below") if reverse else text("↓ 正装 · 从乳剂侧入光","↓ Emulsion first · light enters from above")
+        path_label = QtWidgets.QLabel(direction)
+        if preview_config is None:
+            path_label.setText(text("↓ 正装 / ↑ 反装","↓ Emulsion first / ↑ Base first"))
+        path_label.setToolTip(text("片基默认在末端，可在表中定位。","The support defaults to the bottom and can be positioned in the table."))
+        layout.addWidget(path_label)
         self.table = QtWidgets.QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([text("涂层名称","Layer ID"),text("成像通道","Image channel"),
                                              text("速度 EV","Speed EV"),text("涂布量","Amount"),
-                                             text("透射密度 R G B","Transmission OD R G B"),
-                                             text("感度权重 RGB","RGB sensitivity"),text("波段 / 光谱曲线","Band / spectrum")])
+                                             text("RGB 密度","RGB density"),
+                                             text("RGB 感度","RGB sensitivity"),text("波段 / 曲线","Band / curve")])
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        for col in (4,5):self.table.setColumnHidden(col,True)
         self.table.verticalHeader().setDefaultSectionSize(max(25, self.table.fontMetrics().height()+8))
         self.table.setItemDelegateForColumn(0, LayerNameDelegate(self.table))
         for col in (2, 3):
@@ -92,15 +110,38 @@ class CoatingEditor(QtWidgets.QDialog):
         layout.addWidget(self.table, 1)
         for row in stack["layers"]:
             self.add_row(row)
+        self.table.resizeColumnsToContents()
+        for col in (2,3):self.table.setColumnWidth(col,max(self.table.columnWidth(col),75))
         hint = (text("光谱升维已开启：在当前估计光谱上计算乳剂响应和夹层透射，再形成潜影。", "Spectral lift on: coating response and transmission use the current estimated spectrum before latent formation.")
                 if film.spectral_exposure_profile is not None else
                 text("光谱升维已关闭：使用 RGB 感度和透射密度。窄带和曲线会保存；在材料编辑器的「光谱」菜单开启升维后生效。",
                      "Spectral lift off: RGB sensitivity and density apply. Bands and curves are saved. Enable spectral lift in the material editor's Spectrum menu to use them."))
+        self.curve_active = film.spectral_exposure_profile is not None and (preview_config is None or preview_config.processing.layered_response)
         notice = QtWidgets.QLabel(hint)
         notice.setWordWrap(True)
         notice.setToolTip(text("来源照片提供 RGB；入射光谱由当前模型估计。切换影响新的曝光，已保存的潜影保持原样。",
                                "The input photo supplies RGB. The current model estimates the incident spectrum. Switching affects new exposures; saved latents retain their exposure."))
         layout.addWidget(notice)
+        self.rgb = {}
+        inspector = QtWidgets.QGridLayout()
+        layout.insertLayout(layout.indexOf(self.table)+1,inspector)
+        self.custom_rgb = QtWidgets.QCheckBox(text("自定 RGB 感度","Custom RGB sensitivity"))
+        self.custom_rgb.setToolTip(text("关闭时继承材料响应。开启后分别指定三个通道的权重。","Clear to inherit stock sensitivity. Select to specify the three channel weights."))
+        for line,col in enumerate((4,5)):
+            title = text("RGB 透射密度","RGB transmission density") if col==4 else self.custom_rgb.text()
+            inspector.addWidget(QtWidgets.QLabel(title) if col==4 else self.custom_rgb,line,0)
+            for channel,name in enumerate("RGB"):
+                field = QtWidgets.QDoubleSpinBox()
+                field.setRange(0,32)
+                field.setDecimals(6)
+                field.setSingleStep(.01)
+                field.setKeyboardTracking(False)
+                field.setPrefix(name+" ")
+                field.setAccessibleName(title+" "+name)
+                self.rgb[col,channel] = field
+                inspector.addWidget(field,line,channel+1)
+                field.valueChanged.connect(lambda value,c=col,k=channel:self.write_rgb(c,k,value))
+        self.custom_rgb.toggled.connect(self.toggle_sensitivity)
         self.chemistry = QtWidgets.QWidget()
         row_layout = QtWidgets.QHBoxLayout(self.chemistry)
         row_layout.setContentsMargins(0,0,0,0)
@@ -120,7 +161,8 @@ class CoatingEditor(QtWidgets.QDialog):
         self.table.currentCellChanged.connect(self.show_factors)
         self.actions = QtWidgets.QWidget()
         self.row_buttons = {}
-        line = QtWidgets.QHBoxLayout(self.actions)
+        from film_foundry.ui.flow_toolbar import FlowToolbar
+        line = FlowToolbar(self.actions)
         line.setContentsMargins(0,0,0,0)
         for zh, en, fn in (("拆分乳剂","Split emulsion",self.split_selected),
                            ("加乳剂","Add emulsion",lambda:self.append("emulsion")),
@@ -132,21 +174,38 @@ class CoatingEditor(QtWidgets.QDialog):
             button = QtWidgets.QPushButton(text(zh,en))
             button.clicked.connect(fn)
             self.row_buttons[zh] = button
-            line.addWidget(button)
-        layout.addWidget(self.actions)
+            if zh=="编辑光谱…":row_layout.addWidget(button)
+            else:line.addWidget(button)
+        layout.insertWidget(layout.indexOf(self.table),self.actions)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        outer.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
         self.apply_button.setText(text("应用", "Apply"))
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(text("取消", "Cancel"))
         buttons.accepted.connect(self.apply)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
+        if preview_config is not None:
+            from dataclasses import replace
+            from film_foundry.ui.material_preview import MaterialPreview
+            def draft_config():
+                return replace(preview_config, film=replace(film, coating_stack=self.read_stack()))
+            self.draft_preview = MaterialPreview(draft_config, photo=photo, photo_seed_offset=photo_seed_offset, adjustable_size=True)
+            split.addWidget(self.draft_preview)
+            split.setSizes([740, 360])
+            split.setChildrenCollapsible(False)
+            if not preview_config.processing.layered_response:
+                notice.setText(text("当前任务使用整片等效响应。可在胶片工作台开启逐层响应。", "This job uses effective stock records. Enable layered response at the film workbench.")+"  "+hint)
+        self.stock_basis.toggled.connect(self.update_actions)
         self.table.itemChanged.connect(self.update_actions)
         self.table.selectRow(0)
-        self.resize(940, 458)
+        available_rect = self.screen().availableGeometry()
+        width = min(1100 if preview_config is not None else 940,available_rect.width()-20)
+        if parent is not None and parent.window().isVisible():
+            width = min(width,parent.window().width())
+        self.resize(width,min(540,available_rect.height()-42))
 
     def update_actions(self):
         index = self.table.currentRow()
@@ -177,7 +236,10 @@ class CoatingEditor(QtWidgets.QDialog):
             available(self.row_buttons[key], enabled, "" if enabled else reason)
         if all(self.table.item(i, 1) is not None or self.table.cellWidget(i, 1) is not None for i in range(rows)):
             try:
-                self.read_stack()
+                stack = self.read_stack()
+                if self.draft_preview is not None and stack != self._preview_stack:
+                    self._preview_stack = stack
+                    self.draft_preview.invalidate()
                 reason = ""
             except ValueError as exc:
                 reason = str(exc)
@@ -198,6 +260,7 @@ class CoatingEditor(QtWidgets.QDialog):
                 item.setFlags(QtCore.Qt.ItemFlag.NoItemFlags)
                 item.setToolTip(text("片基使用材料的支撑体密度。", "Support density comes from the stock.") if support else
                                 text("夹层可编辑 RGB 透射密度与光谱透射曲线。", "A filter has RGB transmission densities and an optional spectral transmission curve."))
+            if col in (2,3):item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
             self.table.setItem(i,col,item)
         self.table.item(i,0).setData(QtCore.Qt.ItemDataRole.UserRole,
                                     {k:row.get(k, 1.) for k in ("development_rate","coupler_fraction")} if emulsion else None)
@@ -219,6 +282,7 @@ class CoatingEditor(QtWidgets.QDialog):
                 if pos >= 0 and emulsion:
                     self.table.item(pos,5).setFlags(QtCore.Qt.ItemFlag.NoItemFlags if bands.currentData() not in (None,"curve") else
                                                    QtWidgets.QTableWidgetItem().flags())
+                if pos == self.table.currentRow():self.sync_rgb()
                 self.update_actions()
             if row.get("band_nm"):
                 self.table.item(i,5).setFlags(QtCore.Qt.ItemFlag.NoItemFlags)
@@ -251,7 +315,7 @@ class CoatingEditor(QtWidgets.QDialog):
         return combo.currentData() if combo else None
 
     def edit_curve(self):
-        from film_foundry.ui.coating_curve import CoatingCurveDialog
+        from film_foundry.ui.coating_curve import CoatingCurvePanel
         i = self.table.currentRow()
         choice = self.table.cellWidget(i,6)
         if choice is None:
@@ -263,11 +327,44 @@ class CoatingEditor(QtWidgets.QDialog):
         if band and band != "curve":
             lo, hi = band
             points = [[nm, float(lo <= nm <= hi)] for nm in sorted({380, max(380,lo-5), lo, hi, min(780,hi+5), 780})]
-        dialog = CoatingCurveDialog(points, self.record_at(i) is not None, self)
-        if dialog.exec():
-            item.setData(role, dialog.points())
-            choice.setCurrentIndex(choice.findData("curve"))
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0,0,0,0)
+        header = QtWidgets.QHBoxLayout()
+        back = QtWidgets.QPushButton(text("‹ 层结构","‹ Coatings"))
+        header.addWidget(back)
+        panel = CoatingCurvePanel(points, self.record_at(i) is not None, page)
+        name = self.table.itemDelegateForColumn(0).displayText(item.text(), self.locale())
+        header.addWidget(QtWidgets.QLabel(name + " · " + panel.windowTitle()), 1)
+        layout.addLayout(header)
+        if not self.curve_active:
+            hint = QtWidgets.QLabel(text("此曲线将在逐层响应和曝光光谱升维同时开启时生效。",
+                                         "This curve takes effect when layered response and spectral exposure are both enabled."))
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+        layout.addWidget(panel, 1)
+        self.pages.addWidget(page)
+        self.pages.setCurrentWidget(page)
+        back.setFocus()
+        def update():
+            nonlocal points
+            back.setEnabled(panel.valid)
+            if not panel.valid:
+                self.apply_button.setEnabled(False)
+                return
+            current = panel.points()
+            if current != points:
+                points = current
+                item.setData(role, current)
+                choice.setCurrentIndex(choice.findData("curve"))
             self.update_actions()
+        def leave():
+            self.pages.setCurrentIndex(0)
+            self.pages.removeWidget(page)
+            page.deleteLater()
+            self.row_buttons["编辑光谱…"].setFocus()
+        panel.changed.connect(update)
+        back.clicked.connect(leave)
 
     def record_at(self, index):
         choice = self.table.cellWidget(index, 1)
@@ -276,16 +373,51 @@ class CoatingEditor(QtWidgets.QDialog):
         item = self.table.item(index, 1)
         return item.data(QtCore.Qt.ItemDataRole.UserRole) if item is not None else None
 
+    def sync_rgb(self):
+        row = self.table.currentRow()
+        emulsion = row>=0 and self.record_at(row) is not None
+        editable = emulsion and self.band_value(row) in (None,"curve")
+        item = self.table.item(row,5)
+        custom = bool(item and item.text())
+        with QtCore.QSignalBlocker(self.custom_rgb):
+            self.custom_rgb.setChecked(custom and editable)
+        self.custom_rgb.setEnabled(editable)
+        for col in (4,5):
+            item = self.table.item(row,col)
+            numbers = item.text().split() if item and row>=0 and not self.is_support(row) else []
+            for k in range(3):
+                field = self.rgb[col,k]
+                with QtCore.QSignalBlocker(field):
+                    field.setValue(float(numbers[k]) if len(numbers)==3 else 0.)
+                field.setEnabled(row>=0 and not self.is_support(row) if col==4 else custom and editable)
+
+    def write_rgb(self,col,channel,value):
+        item = self.table.item(self.table.currentRow(),col)
+        values = item.text().split()
+        if len(values)==3:
+            values[channel] = str(value)
+            item.setText(" ".join(values))
+
+    def toggle_sensitivity(self,enabled):
+        row = self.table.currentRow()
+        item = self.table.item(row,5)
+        if item is not None:
+            record = self.record_at(row)
+            item.setText(" ".join("1" if key==record else "0" for key in RECORDS) if enabled else "")
+            self.sync_rgb()
+
     def show_factors(self):
+        self.sync_rgb()
         item = self.table.item(self.table.currentRow(),0)
         values = item.data(QtCore.Qt.ItemDataRole.UserRole) if item else None
-        self.chemistry.setEnabled(bool(values))
+        self.chemistry.setEnabled(item is not None)
         self.chemistry.setToolTip("" if values else text("只有乳剂参与显影与成色。", "Only emulsions develop an image."))
         available(self.factors["coupler_fraction"], bool(values) and not self.mono,
                   text("银像黑白乳剂只形成银像。", "Silver B&W emulsions form a silver image.") if self.mono else self.chemistry.toolTip())
         for key,field in self.factors.items():
             field.blockSignals(True)
             field.setValue(values[key] if values else 1.)
+            field.setEnabled(bool(values) and (key!="coupler_fraction" or not self.mono))
             field.blockSignals(False)
         self.update_actions()
 

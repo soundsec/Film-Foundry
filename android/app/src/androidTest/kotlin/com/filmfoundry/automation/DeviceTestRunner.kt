@@ -51,7 +51,7 @@ class DeviceTestRunner : Instrumentation() {
         val runId = args.getString("run_id") ?: "run-${System.currentTimeMillis()}"
         require(runId.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         val profile = args.getString("profile") ?: "quick"
-        require(profile in listOf("quick", "full", "gpu_probe", "hardware_self_test", "capture_ingest", "viewer_ui", "capture_ui", "scan_ui", "language_pack"))
+        require(profile in listOf("quick", "full", "gpu_probe", "hardware_self_test", "capture_ingest", "viewer_ui", "capture_ui", "scan_ui", "language_pack", "material_gallery"))
         report = File(targetContext.filesDir, "automation/results/$runId.json")
         val workspace = File(targetContext.cacheDir, "automation/$runId").canonicalFile
         var isolated: FixtureContext? = null
@@ -66,6 +66,32 @@ class DeviceTestRunner : Instrumentation() {
             check(workspace.mkdirs())
             isolated = FixtureContext(targetContext, workspace)
             checkpoint()
+            if (profile == "material_gallery") {
+                val storage = AndroidStorageAdapter(isolated)
+                val gallery = PrivateScanStore(storage)
+                val sample = StillPixels(8, 6, FloatArray(8 * 6 * 3) { .02f + (it % 17) / 40f })
+                for ((index, choice) in ExperimentalMaterialShot.choices.withIndex()) {
+                    verify("library_" + choice.id) {
+                        val result = ExperimentalMaterialShot.develop(sample, choice.id, 4)
+                        val print = com.filmfoundry.app.ui.materialPictureBitmap(result.image)
+                        check(gallery.count() == index)
+                        val saved = gallery.saveMaterialPhoto(choice.id, print)
+                        val reopened = PrivateScanStore(storage)
+                        check(reopened.listNewest().first() == saved && saved.materialChoiceId == choice.id)
+                        check(reopened.matching("fixture-roll").isEmpty())
+                        val decoded = storage.readPrivate(saved.displayPath) { BitmapFactory.decodeStream(it) }
+                        check(decoded.width == print.width && decoded.height == print.height)
+                        for (y in 0 until print.height) for (x in 0 until print.width) {
+                            check(print.getPixel(x,y) == decoded.getPixel(x,y))
+                        }
+                        decoded.recycle()
+                        print.recycle()
+                    }
+                }
+                check(!storage.existsPrivate(DataKernel.PHONE_LIBRARY_INDEX_FILENAME))
+                state = "passed"
+                return
+            }
             if (profile == "language_pack") {
                 verify("runtime_language_install_and_update") {
                     val languageContext = object : ContextWrapper(isolated) {

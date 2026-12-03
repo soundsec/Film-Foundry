@@ -238,14 +238,17 @@ def film_preset_path(name: str) -> Path:
 
 
 def film_preset_choices() -> tuple[list[str], dict[str, str]]:
-    items: list[tuple[str, str]] = []
-    for key in film_preset_names():
-        path = film_preset_path(key)
-        try:
-            fallback = str(DarkroomConfig.from_json(path).film.name).strip() or key
-        except Exception:
-            fallback = key
-        items.append((key, localized_preset_name("film", key, fallback, selected_path=path, builtin_dir=FILM_PRESET_DIR)))
+    from film_foundry.app.workflow import film_preset_record
+    from film_foundry.ui.workflow_text import film_group_label
+    from film_foundry.app.preset_catalog import film_catalog_sort_key
+
+    records = [record for key in film_preset_names()
+               if (record := film_preset_record(key, path=film_preset_path(key))) is not None]
+    items = []
+    for record in sorted(records, key=film_catalog_sort_key):
+        key = record["key"]
+        label = localized_preset_name("film", key, record["name"], selected_path=film_preset_path(key), builtin_dir=FILM_PRESET_DIR)
+        items.append((key, f'{film_group_label(record)} · {label}'))
     return unique_choice_map(items)
 
 
@@ -719,7 +722,7 @@ class FilmMaterialEditor:
         self.preset_name.set(self.preset_display_to_key.get(self.preset_display.get(), self.preset_display.get()))
 
     def _section(self, parent: ui.Frame, text: str, row: int) -> int:
-        ui.Label(parent, text=text, font=("", 10, "bold")).grid(row=row, column=0, columnspan=5, sticky="w", pady=(12, 4))
+        ui.Label(parent, text=text, font="label").grid(row=row, column=0, columnspan=5, sticky="w", pady=(12, 4))
         return row + 1
 
     def _scalar(self, parent: ui.Frame, key: str, label: str, min_value: float, max_value: float, row: int) -> int:
@@ -984,7 +987,9 @@ class FilmMaterialEditor:
         from film_foundry.ui.coating_editor import CoatingEditor
         from film_foundry.ui.inline_editor import present_inline_editor
         config = self._config_from_controls()
-        dialog = CoatingEditor(config.film, self.root.qt)
+        photo_provider = getattr(self, "coating_photo", None)
+        dialog = CoatingEditor(config.film, self.root.qt, preview_config=self._preview_config(),
+                               photo=photo_provider() if photo_provider else None)
         def apply():
             if self._base_config is None:
                 self._base_config = config

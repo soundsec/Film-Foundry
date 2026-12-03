@@ -18,13 +18,15 @@ ACTIONS={'develop_silver':('银显影','Silver development'),'develop_color':('�
 
 class RollProcessDialog(QtWidgets.QDialog):
     def __init__(self,config,parent=None,*,principle_only=True,peek=None):
-        super().__init__(parent);self.setWindowTitle(text('折腾模式 · 药浴与步骤','Darkroom · Baths & steps'));self.resize(1080,720);self.setMinimumSize(900,620)
+        super().__init__(parent);self.setWindowTitle(text('折腾模式 · 药浴与步骤','Darkroom · Baths & steps'));self.resize(1080,720)
         self.principle_only=principle_only;self.peek=peek;self._peek_dialog=None
         self.custom_contains_native_damage=False
         self.actions=BATH_ACTIONS if principle_only else (*BATH_ACTIONS,'destroy_dye')
         self.config=condition_driven_config(config) if principle_only else deepcopy(config);recipe=self.config.chemistry
         if not principle_only:self.setWindowTitle(text('流程编辑器','Process editor'))
-        outer=QtWidgets.QVBoxLayout(self);self.tabs=QtWidgets.QTabWidget();outer.addWidget(self.tabs)
+        outer=QtWidgets.QVBoxLayout(self);self.tabs=QtWidgets.QTabWidget()
+        scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True)
+        scroll.setWidget(self.tabs);outer.addWidget(scroll,1)
         baths=QtWidgets.QWidget();self.tabs.addTab(baths,text('药浴','Baths'));layout=QtWidgets.QVBoxLayout(baths);form=QtWidgets.QFormLayout();layout.addLayout(form)
         from film_foundry.ui.process_operations_editor import ProcessOperationsEditor
         self.operations=ProcessOperationsEditor(recipe.process_events);self.tabs.addTab(self.operations,text('操作与事故','Operations & incidents'))

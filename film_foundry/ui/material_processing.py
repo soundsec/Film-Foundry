@@ -66,15 +66,22 @@ class MaterialProcessingBar(QtWidgets.QWidget):
         self.actual.setText(label)
         self.apply.setVisible(changed)
         source_path = owner.session.source_path
-        self.apply.setEnabled(not owner.busy and bool(source_path) and Path(source_path).is_file())
+        optical = owner.session.optical_source is not None or owner.session.optical_reference is not None
+        reloadable = False
+        if changed and not owner.busy:
+            reloadable = (owner.session.optical_source is not None or bool(source_path and Path(source_path).is_file())) if optical else bool(owner.session.photo_source_path())
+        self.apply.setEnabled(reloadable)
 
     def reload(self):
         owner = self.owner; session = owner.session
-        if owner.busy or not session.source_path or not owner.confirm_replace(): return
+        if owner.busy or (not session.source_path and session.optical_source is None) or not owner.confirm_replace(): return
         size = owner.work_size.value(); path = session.source_path
-        if session.optical_source is not None or session.optical_reference is not None:
+        if session.optical_source is not None and not path:
+            action = lambda: session.open_medium_source(session.optical_source, name=session.source_name,
+                body_id=session.optical_body_id, relay=session.optical_relay, long_edge=size)
+        elif session.optical_source is not None or session.optical_reference is not None:
             action = lambda: session.open_medium(path, body_id=session.optical_body_id, relay=session.optical_relay, long_edge=size)
-        elif session.source_info.get('kind') == 'image':
+        elif session.photo_source_path():
             policy = session.source_info.get('color', {}).get('input_icc_policy', 'apply')
             action = lambda: session.open_image(path, size, input_icc_policy=policy)
         else:

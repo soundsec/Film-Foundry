@@ -1,7 +1,7 @@
 """Build read-only comparison thumbnails for the bundled public presets."""
 from film_foundry.app import workflow
 from film_foundry.app.control import WorkflowControl
-from film_foundry.app.material_selection import VARIANTS, material_choices
+from film_foundry.app.material_selection import VARIANTS, material_choices, peel_preview_roles
 from film_foundry.app.seasonal_collection import collection_ids
 from film_foundry.app.selection_preview import SelectionPreviewSession
 from film_foundry.app.thumbnail_cache import FACTORY_THUMBNAILS, ThumbnailCache
@@ -23,6 +23,9 @@ def build():
             for family in VARIANTS:
                 for record in material_choices(family):
                     session.render(record, False, control)
+                    if family == 'peel':
+                        for role in peel_preview_roles(record['material'])[1:]:
+                            session.render(dict(record, peel_preview_role=role), False, control)
             base = session.film_config({'key': 'clear_modern_negative'})
             for bank in ('film', 'develop', 'scanner'):
                 session = BundledPreview(bank=bank, base=base, cache=cache)
@@ -31,6 +34,8 @@ def build():
                     names -= collection_ids(bank)
                 for key in sorted(names):
                     session.render({'key':key}, False, control)
+                    if bank=='film':
+                        session.render({'key':key, 'neutral_scan':False}, False, control)
             count = cache.statistics()['entries']
             with cache.connect() as db:
                 db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()

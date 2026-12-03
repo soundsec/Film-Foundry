@@ -136,30 +136,26 @@ def localized_preset_name(kind: str, key: str, fallback: str) -> str:
     return translated if is_builtin and translated != translation_key else fallback
 
 
+def film_group_label(record: dict[str, str]) -> str:
+    return f"{material_polarity_label(record['polarity'])} · {material_color_label(record['group'])}"
+
+
 def film_preset_record(key: str) -> dict[str, str] | None:
     record = _workflow.film_preset_record(key)
     if record is None:
         return None
     display_name = localized_preset_name("film", key, record["name"])
     labeled = dict(record)
-    labeled["label"] = (
-        f"{material_color_label(record['color'])} · "
-        f"{material_polarity_label(record['polarity'])} · "
-        f"{display_name}"
-    )
+    labeled["label"] = f"{film_group_label(record)} · {display_name}"
     return labeled
 
 
 def film_preset_catalog(polarity: str | None = None, *, include_variants: bool = True) -> list[dict[str, str]]:
-    records = [
+    return [
         labeled
         for record in _workflow.film_preset_catalog(polarity, include_variants=include_variants)
         if (labeled := film_preset_record(record["key"])) is not None
     ]
-    return sorted(
-        records,
-        key=lambda record: (record["color"], record["name"].casefold(), record["key"].casefold()),
-    )
 
 
 def develop_preset_record(key: str) -> dict[str, str] | None:

@@ -12,6 +12,85 @@
       "recipe": {
         "film": {
           "name": "Vivid High-Contrast Color Reversal",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "B",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "yellow-filter",
+                "kind": "filter",
+                "density_rgb": [
+                  0.012,
+                  0.034,
+                  0.95
+                ]
+              },
+              {
+                "id": "G-fast",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 0.48,
+                "amount": 0.24,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "G-slow",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": -0.28,
+                "amount": 0.76,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              },
+              {
+                "id": "R-fast",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": 0.48,
+                "amount": 0.24,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "R-slow",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": -0.28,
+                "amount": 0.76,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "slide",
           "image_polarity": "positive",
@@ -176,11 +255,90 @@
       "label_en": "Amber city",
       "material_id": "cyan_shadow_warm_highlight_negative",
       "source": "film_foundry/presets/creative_amber_city.json",
-      "summary_zh": "青影暖光材料 · 常规彩负 · 青影暖光",
-      "summary_en": "Cyan/warm stock · native negative · cyan & amber",
+      "summary_zh": "青影暖光材料 · 常规彩负 · 中性扫描",
+      "summary_en": "Cyan/warm stock · native negative · neutral scan",
       "recipe": {
         "film": {
           "name": "Cyan Shadow Warm Highlight Negative",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "B-fast",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": 1.1,
+                "amount": 0.39,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "B-slow",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": -0.65,
+                "amount": 0.61,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              },
+              {
+                "id": "yellow-filter",
+                "kind": "filter",
+                "density_rgb": [
+                  0.012,
+                  0.034,
+                  0.72
+                ]
+              },
+              {
+                "id": "G",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "R-fast",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": 1.1,
+                "amount": 0.39,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "R-slow",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": -0.65,
+                "amount": 0.61,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "negative",
           "image_polarity": "negative",
@@ -298,119 +456,136 @@
           "time_min": 8.0
         },
         "scanner": {
-          "remove_base_mask": true,
+          "scanner_light_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "scanner_response_matrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "print_reference_density": [
+            1.54,
+            1.54,
+            1.54
+          ],
+          "print_gamma": 1.0,
           "print_mapping_mode": "printlike",
+          "scan_saturation": 1.0,
           "scan_normalize": true,
-          "scan_normalize_strength": 1.0,
+          "scan_normalize_strength": 0.65,
           "scan_normalize_mode": "luma",
           "scan_black_percentile": 0.25,
           "scan_white_percentile": 99.7,
-          "scan_saturation": 1.35,
-          "tone_curve": [
-            [
-              0,
-              0
-            ],
-            [
-              0.18,
-              0.1
-            ],
-            [
-              0.5,
-              0.46
-            ],
-            [
-              0.8,
-              0.88
-            ],
-            [
-              1,
-              1
-            ]
-          ],
-          "color_curve_rgb": [
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.15
-              ],
-              [
-                0.5,
-                0.54
-              ],
-              [
-                0.8,
-                0.9
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.22
-              ],
-              [
-                0.5,
-                0.52
-              ],
-              [
-                0.8,
-                0.83
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.3
-              ],
-              [
-                0.5,
-                0.5
-              ],
-              [
-                0.8,
-                0.71
-              ],
-              [
-                1,
-                1
-              ]
-            ]
-          ],
-          "invert_transmission": true
+          "invert_transmission": true,
+          "remove_base_mask": true
         }
       }
     },
     {
       "id": "violet_cross",
-      "label_zh": "紫夜负冲",
-      "label_en": "Violet cross",
+      "label_zh": "反转片负冲",
+      "label_en": "Cross-processed slide",
       "material_id": "color_reversal_transparency",
       "source": "film_foundry/presets/creative_violet_cross.json",
-      "summary_zh": "彩色正片 · 交叉负冲 · 紫夜",
-      "summary_en": "Reversal stock · cross negative · violet",
+      "summary_zh": "彩色正片 · 交叉负冲 · 中性扫描",
+      "summary_en": "Reversal stock · cross negative · neutral scan",
       "recipe": {
         "film": {
           "name": "Standard Color Reversal Transparency",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "B",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "yellow-filter",
+                "kind": "filter",
+                "density_rgb": [
+                  0.012,
+                  0.034,
+                  0.88
+                ]
+              },
+              {
+                "id": "G-fast",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 0.55,
+                "amount": 0.3,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "G-slow",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": -0.32,
+                "amount": 0.7,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              },
+              {
+                "id": "R-fast",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": 0.55,
+                "amount": 0.3,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "R-slow",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": -0.32,
+                "amount": 0.7,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "slide",
           "image_polarity": "positive",
@@ -522,119 +697,136 @@
           "time_min": 9.0
         },
         "scanner": {
-          "remove_base_mask": true,
+          "scanner_light_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "scanner_response_matrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "print_reference_density": [
+            1.54,
+            1.54,
+            1.54
+          ],
+          "print_gamma": 1.0,
           "print_mapping_mode": "printlike",
+          "scan_saturation": 1.0,
           "scan_normalize": true,
-          "scan_normalize_strength": 1.0,
+          "scan_normalize_strength": 0.65,
           "scan_normalize_mode": "luma",
           "scan_black_percentile": 0.25,
           "scan_white_percentile": 99.7,
-          "scan_saturation": 1.5,
-          "tone_curve": [
-            [
-              0,
-              0
-            ],
-            [
-              0.18,
-              0.1
-            ],
-            [
-              0.5,
-              0.46
-            ],
-            [
-              0.8,
-              0.88
-            ],
-            [
-              1,
-              1
-            ]
-          ],
-          "color_curve_rgb": [
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.24
-              ],
-              [
-                0.5,
-                0.6
-              ],
-              [
-                0.8,
-                0.9
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.1
-              ],
-              [
-                0.5,
-                0.38
-              ],
-              [
-                0.8,
-                0.72
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.29
-              ],
-              [
-                0.5,
-                0.64
-              ],
-              [
-                0.8,
-                0.9
-              ],
-              [
-                1,
-                1
-              ]
-            ]
-          ],
-          "invert_transmission": true
+          "invert_transmission": true,
+          "remove_base_mask": true
         }
       }
     },
     {
       "id": "acid_reversal",
-      "label_zh": "酸绿逆冲",
-      "label_en": "Acid reversal",
+      "label_zh": "暖调逆冲",
+      "label_en": "Warm cross reversal",
       "material_id": "warm_consumer_negative",
       "source": "film_foundry/presets/creative_acid_reversal.json",
-      "summary_zh": "暖调彩负 · 交叉反转（保留片基）· 酸绿",
-      "summary_en": "Warm negative · cross reversal (base retained) · acid green",
+      "summary_zh": "暖调彩负 · 交叉反转（保留片基）· 中性灯台",
+      "summary_en": "Warm negative · cross reversal (base retained) · neutral light table",
       "recipe": {
         "film": {
           "name": "Warm Consumer Negative",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "B",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "yellow-filter",
+                "kind": "filter",
+                "density_rgb": [
+                  0.012,
+                  0.034,
+                  0.68
+                ]
+              },
+              {
+                "id": "G-fast",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 1.15,
+                "amount": 0.42,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "G-slow",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": -0.6,
+                "amount": 0.58,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              },
+              {
+                "id": "R-fast",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": 1.15,
+                "amount": 0.42,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "R-slow",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": -0.6,
+                "amount": 0.58,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "negative",
           "image_polarity": "negative",
@@ -749,119 +941,128 @@
           "time_min": 8.0
         },
         "scanner": {
-          "remove_base_mask": true,
+          "scanner_light_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "positive_scan_color_control_strength": 0.12,
+          "projection_white_softness": 0.22,
+          "projection_black_adaptation": 0.1,
+          "scanner_response_matrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "print_reference_density": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "print_gamma": 1.0,
           "print_mapping_mode": "printlike",
+          "scan_saturation": 1.0,
           "scan_normalize": true,
-          "scan_normalize_strength": 1.0,
+          "scan_normalize_strength": 0.08,
           "scan_normalize_mode": "luma",
           "scan_black_percentile": 0.25,
           "scan_white_percentile": 99.7,
-          "scan_saturation": 1.6,
-          "tone_curve": [
-            [
-              0,
-              0
-            ],
-            [
-              0.18,
-              0.1
-            ],
-            [
-              0.5,
-              0.46
-            ],
-            [
-              0.8,
-              0.88
-            ],
-            [
-              1,
-              1
-            ]
-          ],
-          "color_curve_rgb": [
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.12
-              ],
-              [
-                0.5,
-                0.37
-              ],
-              [
-                0.8,
-                0.86
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.32
-              ],
-              [
-                0.5,
-                0.67
-              ],
-              [
-                0.8,
-                0.94
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.18
-              ],
-              [
-                0.5,
-                0.33
-              ],
-              [
-                0.8,
-                0.68
-              ],
-              [
-                1,
-                1
-              ]
-            ]
-          ],
-          "invert_transmission": false
+          "invert_transmission": false,
+          "transmission_light_ev": 0.35,
+          "transmission_light_temperature_k": 5400.0,
+          "remove_base_mask": false
         }
       }
     },
     {
       "id": "cobalt_red",
-      "label_zh": "钴蓝红潮",
-      "label_en": "Cobalt red",
+      "label_zh": "浓红迫冲",
+      "label_en": "Red-rich push",
       "material_id": "red_rich_negative",
       "source": "film_foundry/presets/creative_cobalt_red.json",
-      "summary_zh": "浓红材料 · 迫冲药浴 · 钴蓝红光",
-      "summary_en": "Red-rich stock · push bath · cobalt & red",
+      "summary_zh": "浓红材料 · 迫冲药浴 · 中性扫描",
+      "summary_en": "Red-rich stock · push bath · neutral scan",
       "recipe": {
         "film": {
           "name": "Red Rich Negative",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "B",
+                "kind": "emulsion",
+                "record": "B",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "yellow-filter",
+                "kind": "filter",
+                "density_rgb": [
+                  0.012,
+                  0.034,
+                  0.74
+                ]
+              },
+              {
+                "id": "G",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 0.0,
+                "amount": 1.0,
+                "development_rate": 1.0,
+                "density_rgb": [
+                  0.028,
+                  0.031,
+                  0.034
+                ]
+              },
+              {
+                "id": "R-fast",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": 1.2,
+                "amount": 0.44,
+                "development_rate": 1.12,
+                "density_rgb": [
+                  0.016,
+                  0.017,
+                  0.022
+                ]
+              },
+              {
+                "id": "R-slow",
+                "kind": "emulsion",
+                "record": "R",
+                "speed_ev": -0.58,
+                "amount": 0.56,
+                "development_rate": 0.91,
+                "density_rgb": [
+                  0.023,
+                  0.025,
+                  0.029
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "negative",
           "image_polarity": "negative",
@@ -977,105 +1178,43 @@
           "time_min": 10.0
         },
         "scanner": {
-          "remove_base_mask": true,
+          "scanner_light_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "scanner_response_matrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "print_reference_density": [
+            1.54,
+            1.54,
+            1.54
+          ],
+          "print_gamma": 1.0,
           "print_mapping_mode": "printlike",
+          "scan_saturation": 1.0,
           "scan_normalize": true,
-          "scan_normalize_strength": 1.0,
+          "scan_normalize_strength": 0.65,
           "scan_normalize_mode": "luma",
           "scan_black_percentile": 0.25,
           "scan_white_percentile": 99.7,
-          "scan_saturation": 1.55,
-          "tone_curve": [
-            [
-              0,
-              0
-            ],
-            [
-              0.18,
-              0.1
-            ],
-            [
-              0.5,
-              0.46
-            ],
-            [
-              0.8,
-              0.88
-            ],
-            [
-              1,
-              1
-            ]
-          ],
-          "color_curve_rgb": [
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.14
-              ],
-              [
-                0.5,
-                0.58
-              ],
-              [
-                0.8,
-                0.95
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.09
-              ],
-              [
-                0.5,
-                0.39
-              ],
-              [
-                0.8,
-                0.76
-              ],
-              [
-                1,
-                1
-              ]
-            ],
-            [
-              [
-                0,
-                0
-              ],
-              [
-                0.2,
-                0.35
-              ],
-              [
-                0.5,
-                0.51
-              ],
-              [
-                0.8,
-                0.65
-              ],
-              [
-                1,
-                1
-              ]
-            ]
-          ],
-          "invert_transmission": true
+          "invert_transmission": true,
+          "remove_base_mask": true
         }
       }
     },
@@ -1090,6 +1229,37 @@
       "recipe": {
         "film": {
           "name": "Monochrome Push",
+          "coating_stack": {
+            "model": "ordered_coatings_v1",
+            "layers": [
+              {
+                "id": "Ag-fast",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": 1.35,
+                "amount": 0.52,
+                "development_rate": 1.18,
+                "density_rgb": [
+                  0.016,
+                  0.016,
+                  0.016
+                ]
+              },
+              {
+                "id": "Ag-slow",
+                "kind": "emulsion",
+                "record": "G",
+                "speed_ev": -0.72,
+                "amount": 0.48,
+                "development_rate": 0.83,
+                "density_rgb": [
+                  0.022,
+                  0.022,
+                  0.022
+                ]
+              }
+            ]
+          },
           "medium_family": "film",
           "medium_process": "negative",
           "image_polarity": "negative",
@@ -1100,9 +1270,9 @@
           "halation_core_radius": 0.003,
           "halation_outer_radius": 0.012,
           "hd_gamma": [
-            0.78,
-            0.78,
-            0.78
+            0.96,
+            0.96,
+            0.96
           ],
           "density_min": [
             0.12,
@@ -1110,21 +1280,21 @@
             0.12
           ],
           "density_max": [
-            2.1,
-            2.1,
-            2.1
+            2.3,
+            2.3,
+            2.3
           ],
           "log_exposure_toe": [
-            -2.05,
-            -2.05,
-            -2.05
+            -1.66,
+            -1.66,
+            -1.66
           ],
           "log_exposure_shoulder": [
-            0.36,
-            0.36,
-            0.36
+            0.33,
+            0.33,
+            0.33
           ],
-          "hd_toe_width": 0.15,
+          "hd_toe_width": 0.13,
           "hd_shoulder_width": 0.2,
           "film_base_density_rgb": [
             0.12,

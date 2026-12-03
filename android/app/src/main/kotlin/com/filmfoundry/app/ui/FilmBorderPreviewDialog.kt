@@ -76,9 +76,10 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
                 fun pattern(key: String)=patterns[key]?.toString()?.takeIf { it.isNotBlank() }?.let(EdgeMarkPattern::decode)
                 val upper=pattern("factory_pattern_top")
                 val lower=if(patterns["factory_pattern_linked"]==true) upper else pattern("factory_pattern_bottom")
+                val composition = com.filmfoundry.interchange.EdgeComposition.parse(patterns["factory_composition"])
                 val plate=RegisteredFilmPlate(text.substringBeforeLast(' '),batch,frame,codeStyle,marker,leftward,upper,lower,
                     patterns["factory_flip_top"]==true,patterns["factory_flip_bottom"]==true,(patterns["factory_barcode_seed"] as? Number)?.toInt() ?: 0,
-                    com.filmfoundry.interchange.EdgeComposition.parse(patterns["factory_composition"]))
+                    composition)
                 canvas.save()
                 canvas.clipRect(0f,0f,layout.width.toFloat(),layout.height.toFloat())
                 canvas.translate((window.shift+cell*factory.plate.width-factory.origin).toFloat(),0f)
@@ -92,7 +93,8 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
                 paint.typeface=Typeface.MONOSPACE;paint.textSize=layout.textBand.fontSize.toFloat()
                 if(showMarks) for(isTop in listOf(true,false)) {
                     val band=FilmBorderPreview.layout(key,along,across,row,text,isTop,diagram).textBand
-                    val start=band.top.toInt();val height=maxOf(1,band.bottom.toInt()-start)
+                    val start=if (composition?.free != null) (if (isTop) 0 else layout.height-layout.rebate) else band.top.toInt()
+                    val height=if (composition?.free != null) layout.rebate else maxOf(1,band.bottom.toInt()-start)
                     for(y in 0 until height) {
                         var run=-1
                         for(x in 0..factory.plate.width) {
@@ -153,7 +155,8 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
     shell.field(panel,batchInput,c("厂印批号","Factory batch"),c("0–4095；片序随过片递增。自绘下边模板优先。","0–4095. The frame advances with the roll. A custom lower stencil takes precedence."))
     fun update(): String? {
         loading=(offsetInput.text.toString().toDoubleOrNull() ?: (factorySettings["loading_offset"] as? Number)?.toDouble()?.times(100) ?: 0.0)/100
-        batchInput.isEnabled=codeStyle!="none" && print.isChecked
+        val composition = com.filmfoundry.interchange.EdgeComposition.parse(patterns["factory_composition"])?.free
+        batchInput.isEnabled=print.isChecked && (codeStyle!="none" || composition?.let { (it.top + it.bottom).any { s -> s.kind == "barcode" } } == true)
         val entered=batchInput.text.toString().toIntOrNull()
         if(entered !in 0..4095 && batchInput.isEnabled) {
             batchInput.error=c("请输入 0–4095","Enter 0–4095");return null
@@ -193,8 +196,8 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
     })
     print.setOnCheckedChangeListener { _,_->update() };update()
     shell.action(panel,"编排上下边字…","Arrange factory marks…") {
-        editEdgeComposition(activity,shell,patterns["factory_composition"]) { value ->
-            patterns=patterns+("factory_composition" to value);preview.invalidate()
+        editEdgeComposition(activity,shell,settings() + ("factory_barcode" to codeStyle) + ("advance_marker_style" to marker)) { value ->
+            patterns=patterns+("factory_composition" to value);update();preview.invalidate()
         }
     }
     shell.action(panel,"绘制片边图案…","Draw edge stencil…") {

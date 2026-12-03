@@ -1,10 +1,11 @@
 """Desktop product information, separate from material/file-format identity."""
 from film_foundry import __version__
 from film_foundry.app.paths import resource_root
-from film_foundry.identity import APP_DISPLAY_NAME, AUTHOR_NAME, REPOSITORY_URL
+from film_foundry.identity import APP_DISPLAY_NAME, AUTHOR_NAME, FEEDBACK_EMAIL, REPOSITORY_URL
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.theme import colors
+from film_foundry.ui.typography import ui_font
 
 
 class AboutDialog(QtWidgets.QDialog):
@@ -19,7 +20,7 @@ class AboutDialog(QtWidgets.QDialog):
             64,64,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
         heading.addWidget(icon);heading.addSpacing(6)
         name=QtWidgets.QLabel(APP_DISPLAY_NAME,self);name.setObjectName("pageTitle")
-        font=name.font();font.setPointSize(font.pointSize()+6);font.setBold(True);name.setFont(font)
+        name.setFont(ui_font("title"))
         heading.addWidget(name);heading.addStretch(1)
         self.version_label=QtWidgets.QLabel(text("桌面版 ","Desktop ")+__version__,self)
         layout.addWidget(self.version_label)
@@ -28,10 +29,11 @@ class AboutDialog(QtWidgets.QDialog):
         self.author_label=QtWidgets.QLabel(text("作者：","Author: ")+AUTHOR_NAME,self)
         self.author_label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.author_label)
-        self.repository_link=QtWidgets.QLabel(f'<a style="color:{colors().accent}" href="{REPOSITORY_URL}">{REPOSITORY_URL}</a>',self)
-        self.repository_link.setOpenExternalLinks(True)
-        self.repository_link.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
-        self.repository_link.setWordWrap(True);layout.addWidget(self.repository_link)
+        self.repository_link = self._link(text("项目仓库", "Project repository"), REPOSITORY_URL, REPOSITORY_URL)
+        self.issues_link = self._link(text("反馈", "Feedback"), "GitHub Issues", f"{REPOSITORY_URL}/issues")
+        self.email_link = self._link(text("邮箱", "Email"), FEEDBACK_EMAIL, f"mailto:{FEEDBACK_EMAIL}")
+        for link in (self.repository_link, self.issues_link, self.email_link):
+            layout.addWidget(link)
         license_label=QtWidgets.QLabel("GPL-3.0-or-later",self);license_label.setObjectName("sectionNote");layout.addWidget(license_label)
         from film_foundry.app.seasonal_collection import installation_state, puzzle_cipher
         try:
@@ -47,6 +49,13 @@ class AboutDialog(QtWidgets.QDialog):
         buttons=QtWidgets.QDialogButtonBox(self)
         close=buttons.addButton(text("关闭","Close"),QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
         close.setDefault(True);buttons.rejected.connect(self.reject);layout.addWidget(buttons)
+
+    def _link(self, label, caption, url):
+        link = QtWidgets.QLabel(f'{label} · <a style="color:{colors().accent}" href="{url}">{caption}</a>', self)
+        link.setOpenExternalLinks(True)
+        link.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextBrowserInteraction)
+        link.setWordWrap(True)
+        return link
 
 
 def show_about(parent):

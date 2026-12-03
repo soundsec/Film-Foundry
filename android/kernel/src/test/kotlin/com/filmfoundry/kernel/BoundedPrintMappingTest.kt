@@ -19,7 +19,7 @@ class BoundedPrintMappingTest {
             assertTrue((1 until 256).all { result[it*3]>=result[(it-1)*3] })
             assertTrue(result.count { it==1f }<result.size*.03,"strength=$strength clips broad highlights")
         }
-        val old=kernel.observe(source,recipe(.45,"printlike")).outputRgb.values
+        val old=kernel.observe(source,recipe(.45,"printlike") + (com.filmfoundry.interchange.PhoneScanModels.OPTION to com.filmfoundry.interchange.PhoneScanModels.LEGACY)).outputRgb.values
         assertTrue(old.count { it>=.999f }>old.size*.35,"fixture must reproduce the old reciprocal clipping")
         assertArrayEquals(original,source.opticalDensityRgb.values,0f)
     }

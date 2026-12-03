@@ -2,7 +2,7 @@
 
 [中文](DEVELOPMENT_SNAPSHOT.md) · [Changelog](CHANGELOG.en.md) · [Project home](../README.en.md)
 
-> This snapshot documents the source tree. The displayed versions are Desktop 0.4.0 and Android 0.1.0. See the changelog for earlier binary releases.
+> This snapshot documents the source tree. The displayed versions are Desktop 0.5.0 and Android 0.2.0. See the changelog for earlier binary releases.
 
 ---
 
@@ -52,9 +52,7 @@ To try the current desktop source, install root dependencies and run `python run
 - Normal, Expected-effect, and Principle modes share one film formation pipeline covering per-bath solution capabilities, local grain/fog kinetics, silver retention, edge-anchored rotary wetting, contamination/wash/hardening, surface silver/dye damage, time history, electronic rolls, staged development checkpoints, and formed edge marks/imprints.
 - **Materials & Presets → Preset Manager** organizes materials, solutions, processes, scanners, and exposure/edge presets with selective `FFC2:` collection sharing and independent *Keep* / *Apply* selection on import (processes embed their bath solutions; Android and CLI remain compatible with legacy single-item FFC2 codes).
 
-![Single-window preset manager](images/desktop-dev-2026-11-10/preset-library.png)
-
-![Selective keep and apply on import](images/desktop-dev-2026-11-10/preset-receive.png)
+[See the preset library and import controls in the desktop guide](DESKTOP_GUIDE.en.md#preset-screens).
 
 ### Seven experimental materials, RAW/HDR input & compute
 

@@ -2,6 +2,8 @@
 from copy import deepcopy
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.workflow_text import film_group_label
+from film_foundry.app.preset_catalog import film_catalog_sort_key
 from film_foundry.app import preset_exchange as exchange
 
 LABELS = {'film':('材料','Material'), 'solution':('药水','Solution'),
@@ -27,6 +29,8 @@ def detail(item):
         solutions = len(exchange.solution_items(recipe))
         return name + (text(f' · 内含 {solutions} 种药水',f' · {solutions} embedded solutions') if solutions else '')
     if kind=='film':
+        if item.get('film_catalog'):
+            return film_group_label(item['film_catalog'])
         film=data.get('film',{});mono=film.get('color_process') in ('bw','monochrome','black_white','black-and-white')
         positive=film.get('image_polarity')=='positive' or film.get('medium_process') in ('positive','slide','reversal')
         return text('黑白' if mono else '彩色','B&W ' if mono else 'Colour ')+text('正片' if positive else '负片','positive' if positive else 'negative')
@@ -103,7 +107,10 @@ class ReceivePresetsDialog(QtWidgets.QDialog):
             save=QtWidgets.QCheckBox();save.setChecked(keep);apply=QtWidgets.QCheckBox()
             allowed=on_apply is not None and item['kind']!='solution' and (can_apply is None or can_apply(item['kind']))
             apply.setEnabled(allowed);apply.setChecked(allowed and not keep)
-            if not allowed:apply.setToolTip(text('药水需在具体药浴中选用；已冻结的阶段只能保存预设供以后使用。','Solutions are chosen inside a bath; frozen stages can only be saved for later use.'))
+            if on_apply is None:
+                apply.setToolTip(text('打开胶片工作后可应用配方','Open the film workbench to apply a recipe'))
+            elif not allowed:
+                apply.setToolTip(text('药水需在具体药浴中选用；已冻结的阶段只能保存预设供以后使用。','Solutions are chosen inside a bath; frozen stages can only be saved for later use.'))
             self.keep_checks.append(save);self.apply_checks.append(apply)
             self.table.setCellWidget(row,0,save);self.table.setCellWidget(row,1,apply)
             for col,value in ((2,label(item['kind'])),(3,item['name']),(4,detail(item))):
@@ -113,7 +120,9 @@ class ReceivePresetsDialog(QtWidgets.QDialog):
         self.table.setToolTip(text('流程内嵌药水始终跟随流程；取消保留独立药水只是不另存药水预设。重名自动另存，不覆盖已有文件。',
             'Embedded solutions stay with their process. Unchecking a standalone solution only skips its library entry. Name collisions are saved separately.'))
         layout.addWidget(self.table,1)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=QtWidgets.QLabel(text('勾选“应用”会更新当前胶片配方。','Select Apply to update the current film recipe.')
+            if on_apply else text('可先保留到预设库，打开胶片工作后再应用。','Save to the preset library and apply later in the film workbench.'))
+        self.status.setWordWrap(True);layout.addWidget(self.status)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText(text('确认接收','Receive'))
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(text('取消','Cancel'))
@@ -138,7 +147,7 @@ class ReceivePresetsDialog(QtWidgets.QDialog):
             except Exception:
                 for path in paths:path.unlink(missing_ok=True)
                 raise
-            if self.on_saved:self.on_saved()
+            if paths and self.on_saved:self.on_saved()
             self.accept()
         except (ValueError,TypeError,OSError) as exc:self.status.setText(str(exc))
 
@@ -159,10 +168,13 @@ class PresetLibrary(QtWidgets.QWidget):
         self.table.verticalHeader().hide();self.table.horizontalHeader().setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3,QtWidgets.QHeaderView.ResizeMode.Stretch);layout.addWidget(self.table,1)
         actions=QtWidgets.QHBoxLayout();layout.addLayout(actions)
+        self.film_actions=[]
         for zh,en,callback in (('接收分享码…','Receive code…',self.receive),('导入文件…','Import file…',self.import_file),
                 ('分享所选…','Share selected…',self.share),('分享当前配置…','Share current…',self.share_current),
                 ('应用所选…','Apply selected…',self.apply_selected),('编辑…','Edit…',self.edit_selected),('移除','Remove',self.remove)):
             button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);actions.addWidget(button)
+            if callback in (self.share_current,self.apply_selected):self.film_actions.append(button)
+        self.set_film_target(True)
         self.status=QtWidgets.QLabel();layout.addWidget(self.status)
         self.kind.currentIndexChanged.connect(lambda:self.refresh(reload=False));self.source.currentIndexChanged.connect(lambda:self.refresh(reload=False));self.search.textChanged.connect(lambda:self.refresh(reload=False))
         self.table.doubleClicked.connect(self.edit_selected);self.refresh()
@@ -171,10 +183,19 @@ class PresetLibrary(QtWidgets.QWidget):
         if reload:
             from film_foundry.tools.editor_ui import localized_preset_name
             from film_foundry.app.paths import preset_root
+            from film_foundry.app.workflow import film_preset_record
             self.all_records=exchange.library_records()
             for record in self.all_records:
                 if record['builtin']:
                     record['name']=localized_preset_name(record['kind'],record.get('key',record['path'].stem),record['name'],selected_path=record['path'],builtin_dir=preset_root()/record['kind'])
+                if record['kind']=='film' and 'payload' in record:
+                    path = record['path']
+                    record['film_catalog'] = film_preset_record(record.get('key', path.stem), path=path)
+            def order(record):
+                if record.get('film_catalog'):
+                    return (0, *film_catalog_sort_key(record['film_catalog']))
+                return (1,) if record['kind']=='film' else (2,)
+            self.all_records.sort(key=order)
         records=self.all_records;query=self.search.text().strip().casefold()
         self.records=[r for r in records if (self.kind.currentData() is None or r['kind']==self.kind.currentData())
             and (self.source.currentData() is None or r['builtin']==self.source.currentData())
@@ -195,8 +216,13 @@ class PresetLibrary(QtWidgets.QWidget):
 
     def received(self):self.changed();self.refresh()
 
+    def set_film_target(self,available):
+        self.film_target=available
+        for button in self.film_actions:button.setEnabled(available)
+
     def receive_items(self,items,keep=True):
-        self.present(ReceivePresetsDialog(items,self,on_apply=self.apply,can_apply=self.can_apply,on_saved=self.received,keep=keep))
+        self.present(ReceivePresetsDialog(items,self,on_apply=self.apply if self.film_target else None,
+            can_apply=self.can_apply,on_saved=self.received,keep=keep))
 
     def receive(self):
         value,ok=QtWidgets.QInputDialog.getMultiLineText(self,text('输入分享码','Enter share code'),'FFC2:')
@@ -235,6 +261,8 @@ class PresetLibrary(QtWidgets.QWidget):
     def edit_selected(self,*_):
         entries=self.entries()
         if len(entries)!=1:self.status.setText(text('请选择一项编辑','Select one entry to edit'));return
+        if entries[0]['kind']=='capture' and not self.film_target:
+            self.status.setText(text('请先打开胶片工作，再编辑曝光预设','Open the film workbench to edit its exposure preset'));return
         self.edit(entries[0])
 
     def remove(self):

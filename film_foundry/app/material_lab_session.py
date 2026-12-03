@@ -9,6 +9,7 @@ from film_foundry.app import material_families as api
 from film_foundry.core import peel_apart, integral_instant, silver_plate
 from film_foundry.core import photographic_paper,wet_plate,cyanotype,platinum_palladium
 from film_foundry.core.material_family import ProductGroup
+from film_foundry.core.execution_topology import reference_execution_enabled
 from film_foundry.app.material_reference import reference_view
 from film_foundry.core.color import linear_to_srgb
 from film_foundry.app.material_image_io import load_exposure_image,save_observation
@@ -41,6 +42,27 @@ class MaterialLabSession:
         if self.state is None and (self.image is None or self.group is not None):return ()
         return tuple(op for op in self.module.available_operations(self.state) if op!='expose' or self.image is not None)
 
+    @property
+    def invert_photo(self):
+        return self.source_info.get('invert_photo', False)
+
+    def set_photo_inversion(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError('invert_photo must be a boolean')
+        if enabled:
+            self.source_info['invert_photo'] = True
+        else:
+            self.source_info.pop('invert_photo', None)
+
+    def photo_source_path(self):
+        from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
+        path = Path(self.source_path)
+        if (self.optical_source is None and self.optical_reference is None
+                and self.source_info.get('kind') != 'optical' and path.suffix.lower() in SUPPORTED_EXTENSIONS
+                and path.is_file()):
+            return self.source_path
+        return None
+
     def open_image(self,path,long_edge=1600,preserve_preparation=False,*,input_icc_policy='apply'):
         image,source_info=load_exposure_image(path,long_edge,input_icc_policy=input_icc_policy)
         if preserve_preparation:
@@ -49,16 +71,33 @@ class MaterialLabSession:
             if image.shape[:2]!=self.state.fields["latent"].shape:raise ValueError("曝光图尺寸须与已准备银版一致；可调整工作尺寸后重试")
         else:self.state=None;self.group=None
         self.image=image;self.source_name=Path(path).name;self.source_path=str(Path(path).resolve())
+        if self.invert_photo:
+            source_info['invert_photo'] = True
         self.source_info=source_info
         self.optical_source=None;self.optical_body_id=None;self.optical_relay=None
         self.optical_reference=None
 
     def open_medium(self,path,*,body_id=None,relay=None,long_edge=1600,preserve_preparation=False):
-        from film_foundry.app.optical_cascade import load_source,project_medium,select_body,receiver_shape,limit_projection
+        from film_foundry.app.optical_cascade import load_source
+        from film_foundry.contracts.optical_cascade import OpticalRelay
+        relay=OpticalRelay.from_value(relay)
+        source=load_source(path,reflection=relay.mode=='reflection')
+        self.open_medium_source(source,name=Path(path).name,path=path,body_id=body_id,relay=relay,
+                                long_edge=long_edge,preserve_preparation=preserve_preparation)
+
+    def optical_source_reference(self):
+        if self.optical_source is None:
+            return deepcopy(self.optical_reference)
+        from film_foundry.app.optical_cascade import source_reference
+        return source_reference(self.optical_source,self.optical_relay,
+                                body_id=self.optical_body_id,source_name=self.source_name)
+
+    def open_medium_source(self,source,*,name,path=None,body_id=None,relay=None,long_edge=1600,preserve_preparation=False):
+        from film_foundry.app.optical_cascade import project_medium,select_body,receiver_shape,limit_projection
         from film_foundry.contracts.optical_cascade import OpticalRelay
         from film_foundry.core.preview import resize_to_long_edge
         if long_edge<0:raise ValueError('Invalid working size')
-        relay=OpticalRelay.from_value(relay);source=load_source(path,reflection=relay.mode=='reflection')
+        relay=OpticalRelay.from_value(relay)
         body = select_body(source,body_id)
         source_size = list(reversed(receiver_shape(body,relay)))
         if relay.local_exposures:
@@ -73,7 +112,7 @@ class MaterialLabSession:
         self.image=image
         self.optical_source=source;self.optical_body_id=body_id;self.optical_relay=relay
         self.optical_reference=None
-        self.source_name=Path(path).name;self.source_path=str(Path(path).resolve())
+        self.source_name=name;self.source_path=str(Path(path).resolve()) if path is not None else ''
         self.source_info={'model':'material_source_input_v1','kind':'optical','name':self.source_name,
             'source_size':source_size,'working_size':list(image.shape[1::-1]),'encoding':'linear_rgb','formation_long_edge':long_edge}
 
@@ -99,6 +138,10 @@ class MaterialLabSession:
         parameters=resolve_parameters(self.module,operation,dict(parameters or {}))
         # Detach caller-owned values and reject non-portable arrays before work.
         parameters=json.loads(json.dumps(parameters,allow_nan=False))
+        exposure = self.image
+        if operation == 'expose' and self.invert_photo:
+            from film_foundry.core.color import inverted_photo_exposure
+            exposure = inverted_photo_exposure(self.image, linear_input=True)
         if self.state is None:
             material=self.material_type(**(material or {}))
             if operation=="prepare":
@@ -106,8 +149,8 @@ class MaterialLabSession:
                 candidate=self.module.prepare(self.image.shape[:2],material,group_id=str(uuid4()),seed=seed,**version)
             else:
                 version={'schema_version':material_version} if material_version is not None else {}
-                candidate=self.module.expose(self.image,material,group_id=str(uuid4()),seed=seed,**version)
-        elif self.kind in ('plate','wet') and operation=="expose":candidate=self.module.expose_surface(self.state,image=self.image)
+                candidate=self.module.expose(exposure,material,group_id=str(uuid4()),seed=seed,**version)
+        elif self.kind in ('plate','wet') and operation=="expose":candidate=self.module.expose_surface(self.state,image=exposure)
         else:candidate=api.family(self.module.FAMILY).process(self.state,operation,**parameters)
         annotations={}
         if operation=='expose' and (self.optical_source is not None or self.optical_reference is not None):
@@ -184,7 +227,9 @@ class MaterialLabSession:
         if self.group is not None:
             if not 0<=body_index<len(self.group.bodies):raise ValueError("Invalid product selection")
             image=api.observe(self.group.bodies[body_index],view)
-        elif self.state is not None:image=self.module.preview(self.state,view)
+        elif self.state is not None:
+            image=(self.module.preview(self.state,view) if reference_execution_enabled() else
+                   api.observe(self.module.preview_body(self.state),view))
         elif self.image is not None:image=self.image
         else:return None
         # Observers return owned buffers; an unexposed source is kept intact.

@@ -96,6 +96,8 @@ data class WorkflowRequest(
     val rowHandoff: RowMediumHandoff? = null,
     /** Optional optical rows for the immediately following observation, after durable commit. */
     val opticalHandoff: RowMediumHandoff? = null,
+    /** Jobs predating attached rebates develop only the exposed frame. */
+    val allowAttachedBorder: Boolean = true,
 )
 
 data class WorkflowResult(

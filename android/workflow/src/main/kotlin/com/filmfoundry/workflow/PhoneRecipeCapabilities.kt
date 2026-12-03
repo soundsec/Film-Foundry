@@ -36,6 +36,7 @@ object PhoneRecipeCapabilities {
         }
         if(stage!=Stage.SCAN) {
             add("film.material_response",Status.REDUCED)
+            if (film["coating_stack"] != null) add("film.coating_stack", Status.PRESERVED)
             // Desktop parameter transport is not a promise to run its newer models.
             val rearExposure = stage==Stage.CAPTURE && section("exposure")["film_side"]=="base"
             if (rearExposure) add("exposure.film_side", Status.REDUCED)
@@ -59,6 +60,8 @@ object PhoneRecipeCapabilities {
                     if(com.filmfoundry.interchange.PhoneFormationProfile.hasBathDose(profile)) Status.REDUCED else Status.PRESERVED)
                 val supported=runCatching { com.filmfoundry.interchange.ProcessSteps.validate(develop) }.isSuccess
                 add("develop.process_steps",if(supported) Status.REDUCED else Status.UNSUPPORTED)
+                if ((develop["process_steps"] as? List<*>)?.any { (it as? Map<*, *>)?.get("solution") != null } == true)
+                    add("develop.process_steps.solution", Status.PRESERVED)
                 for(key in listOf("process_events","bath_overrides","effect_intent","formation_history_model"))
                     if(develop[key]!=null) add("develop.$key",Status.PRESERVED)
                 for(key in listOf("latent_wait","post_process_light"))
@@ -77,8 +80,9 @@ object PhoneRecipeCapabilities {
             if(nonzero(scanner["positive_scan_color_control_strength"])) add("scanner.positive_scan_color_control_strength",printStatus)
             for(key in listOf("negative_channel_gamma","print_color_bias","highlight_color_bias"))
                 if(differs(scanner[key],1.0)) add("scanner.$key",Status.PRESERVED)
-            for(key in listOf("print_color_shift","projection_white_softness","projection_black_adaptation"))
-                if(nonzero(scanner[key])) add("scanner.$key",Status.PRESERVED)
+            for(key in listOf("projection_white_softness","projection_black_adaptation"))
+                if(nonzero(scanner[key])) add("scanner.$key",if(com.filmfoundry.interchange.PhoneScanModels.transparency(recipe)) Status.IMPLEMENTED else Status.PRESERVED)
+            if(nonzero(scanner["print_color_shift"])) add("scanner.print_color_shift",Status.PRESERVED)
         }
         return Report(entries.toList())
     }

@@ -158,9 +158,14 @@ _ZH: dict[str, str] = {
     "material.positive": "反转片",
     "material.color": "彩色",
     "material.monochrome": "黑白",
+    "material.special": "特殊",
+    "preset.film.portrait_color_negative": "柔肩人像",
+    "preset.film.documentary_bw_negative": "纪实中调",
     "scan.mode.auto": "自动跟随冲洗结果",
     "scan.mode.negative": "负片扫描",
     "scan.mode.positive": "正片扫描",
+    "preset.film.monochrome_ortho_negative": "正色黑白负片",
+    "preset.film.monochrome_blue_sensitive_negative": "蓝敏黑白负片",
     "preset.film.clean_digital_like": "洁净宽容",
     "preset.film.clear_modern_negative": "清晰现代",
     "preset.film.blue_highlight_negative": "冷蓝高光",
@@ -383,6 +388,10 @@ _ZH: dict[str, str] = {
     "launcher.open": "打开",
     "launcher.toolkits": "介质工具包 / Media Toolkits",
     "launcher.folders": "常用文件夹",
+    "launcher.status.opened": "已打开：{value}",
+    "launcher.status.open_failed": "打开失败：{value}",
+    "launcher.status.folder_opened": "已打开文件夹：{value}",
+    "launcher.status.folder_failed": "打开文件夹失败：{value}",
     "launcher.status.ready": "选择一个工作台、查看介质工具包状态，或打开常用文件夹。",
     "launcher.tool.main.name": "主控制台",
     "launcher.tool.main.desc": "完整流程 / 只形成介质 / 只扫描观察。按当前介质工具包调用材料、工艺与观察预设。",
@@ -556,9 +565,14 @@ _EN: dict[str, str] = {
     "material.positive": "Reversal",
     "material.color": "Color",
     "material.monochrome": "B&W",
+    "material.special": "Special",
+    "preset.film.portrait_color_negative": "Soft Shoulder Portrait",
+    "preset.film.documentary_bw_negative": "Documentary Midtone",
     "scan.mode.auto": "Follow Developed Result",
     "scan.mode.negative": "Negative Scan",
     "scan.mode.positive": "Positive Scan",
+    "preset.film.monochrome_ortho_negative": "Orthochromatic Negative",
+    "preset.film.monochrome_blue_sensitive_negative": "Blue-Sensitive Negative",
     "preset.film.clean_digital_like": "Clean Latitude",
     "preset.film.clear_modern_negative": "Clear Modern",
     "preset.film.blue_highlight_negative": "Blue Highlights",
@@ -781,6 +795,10 @@ _EN: dict[str, str] = {
     "launcher.open": "Open",
     "launcher.toolkits": "Media Toolkits",
     "launcher.folders": "Common Folders",
+    "launcher.status.opened": "Opened: {value}",
+    "launcher.status.open_failed": "Failed to open: {value}",
+    "launcher.status.folder_opened": "Opened folder: {value}",
+    "launcher.status.folder_failed": "Failed to open folder: {value}",
     "launcher.status.ready": "Choose a workspace, inspect media toolkit status, or open a common folder.",
     "launcher.tool.main.name": "Main Console",
     "launcher.tool.main.desc": "Full / form-medium / scan-observation workflow using the material, process, and observation presets of the active media toolkit.",
@@ -838,6 +856,8 @@ def set_language(language: str) -> str:
     global _active_language
     _active_language = normalize_language(language)
     os.environ["FILM_FOUNDRY_LANG"] = _active_language
+    from film_foundry.ui.typography import update_typography_language
+    update_typography_language(_active_language)
     return _active_language
 
 

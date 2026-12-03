@@ -7,38 +7,62 @@ from film_foundry.ui.curve_editor import text
 
 class EdgePlacementPreview(QtWidgets.QLabel):
     dragged=QtCore.Signal(float,float)
+    resized=QtCore.Signal()
 
     def __init__(self):
         super().__init__();self.previous=None
         self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Ignored)
+        self.setMinimumHeight(100)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.resized.emit()
 
     def mousePressEvent(self,event):
         pixmap=self.pixmap()
         if event.button()==QtCore.Qt.MouseButton.LeftButton and pixmap is not None:
-            rect=QtCore.QRectF((self.width()-pixmap.width())/2,(self.height()-pixmap.height())/2,pixmap.width(),pixmap.height())
+            size=pixmap.deviceIndependentSize()
+            rect=QtCore.QRectF((self.width()-size.width())/2,(self.height()-size.height())/2,size.width(),size.height())
             if rect.contains(event.position()):self.previous=event.position()
 
     def mouseMoveEvent(self,event):
         if self.previous is not None and event.buttons() & QtCore.Qt.MouseButton.LeftButton:
             delta=event.position()-self.previous;self.previous=event.position();pixmap=self.pixmap()
-            self.dragged.emit(delta.x()/pixmap.width(),delta.y()/max(1,pixmap.height()))
+            size=pixmap.deviceIndependentSize()
+            self.dragged.emit(delta.x()/size.width(),delta.y()/max(1,size.height()))
 
     def mouseReleaseEvent(self,event):self.previous=None
 
 
 class FilmBorderDialog(QtWidgets.QDialog):
-    def __init__(self, config, parent=None, *, source_size=None):
+    def __init__(self, config, parent=None, *, source_size=None, source_preview=None):
         super().__init__(parent)
         self.source_size=source_size
         self.config = deepcopy(config)
         self.setWindowTitle(text('片边与齿孔', 'Film edges & perforations'))
-        self.resize(580, 740)
+        screen=self.screen().availableGeometry()
+        self.resize(min(840,screen.width()-32),min(830,screen.height()-64))
         box = QtWidgets.QVBoxLayout(self)
         self.enabled = QtWidgets.QCheckBox(text('在新底片上形成片边', 'Form rebates on new film'))
-        self.enabled.setChecked(config.enabled);box.addWidget(self.enabled)
+        self.enabled.setChecked(config.enabled)
+        header=QtWidgets.QHBoxLayout()
+        box.addLayout(header);header.addWidget(self.enabled);header.addStretch()
+        self.detail=QtWidgets.QCheckBox(text('放大片边细节','Enlarge rebate detail'))
+        header.addWidget(self.detail)
         self.enabled.setToolTip(text('片边随曝光设置冻结并随冲洗保存；扫描不会追加或改写。画面打印另行设置。', 'Rebates are frozen with exposure and saved with the developed medium. Scanning cannot add or change them. Picture imprints are configured separately.'))
-        self.controls = QtWidgets.QTabWidget();box.addWidget(self.controls,1)
-        geometry=QtWidgets.QWidget();geometry_form=form=QtWidgets.QFormLayout(geometry);self.controls.addTab(geometry,text('规格与齿孔','Format & perforations'))
+        splitter=QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        box.addWidget(splitter,1)
+        self.controls = QtWidgets.QTabWidget()
+        splitter.addWidget(self.controls)
+        def add_tab(page,title):
+            scroll=QtWidgets.QScrollArea()
+            scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            self.controls.addTab(scroll,title)
+        geometry=QtWidgets.QWidget();geometry_form=form=QtWidgets.QFormLayout(geometry);add_tab(geometry,text('规格与齿孔','Format & perforations'))
         self.mode = QtWidgets.QComboBox()
         for key, zh, en in [("attached","后加片边（默认）","Attach after development"),
                             ("native","原生整片冲洗","Process the whole strip"),
@@ -75,14 +99,23 @@ class FilmBorderDialog(QtWidgets.QDialog):
         self.glow.setToolTip(text('在片带外缘、齿孔周围和激光曝光字迹旁增加少量暖色曝光。','Add warm stray exposure along the strip, perforations and laser-exposed marks.'))
         form.addRow(text('片边微漏光','Rebate light bleed'), self.glow)
         self.glow.valueChanged.connect(self.refresh)
+        self.wear=QtWidgets.QDoubleSpinBox()
+        self.wear.setRange(0,100);self.wear.setDecimals(0);self.wear.setSuffix(' %');self.wear.setSingleStep(5)
+        self.wear.setValue(config.sprocket_wear*100)
+        self.wear.setToolTip(text('过片时齿孔受力一侧的乳剂磨损，露出片基。','Transport teeth abrade one side of each perforation, revealing the support.'))
+        form.addRow(text('齿孔过片磨损','Perforation wear'),self.wear)
+        self.wear.valueChanged.connect(self.refresh)
         lettering=QtWidgets.QWidget();form=QtWidgets.QFormLayout(lettering)
-        scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(lettering);self.controls.addTab(scroll,text('边字与曝光','Lettering & exposure'))
+        add_tab(lettering,text('边字与曝光','Lettering & exposure'))
         self.marks=QtWidgets.QCheckBox(text('厂标与识别条纹','Factory lettering & bars'));self.marks.setChecked(config.factory_marks);form.addRow(self.marks)
         self.label=QtWidgets.QLineEdit(config.stock_label);self.label.setMaxLength(32 if config.factory_composition else max(14,len(config.stock_label)));self.label.setPlaceholderText(text('英文字母与空格；留空使用材料名','English letters and spaces; blank uses the stock name'))
         self.label.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression('[A-Za-z ]*'),self.label))
         form.addRow(text('片边文字','Stock label'),self.label)
         self.template=QtWidgets.QComboBox()
         for key,zh,en in [('legacy','原布局','Legacy'),('text_code','135 · 上字下码','135 · Text above / bars below'),('code_text','135 · 上码下字','135 · Bars above / text below'),('combined','上下字码同出','Text and bars on both edges'),('cinema','电影式 · 编号与条码','Cinema-style · Number & code'),('compact','半格 · 连续厂印','Half-frame · Continuous plate'),('roll_markings','120 · 文字与批号','120 · Lettering & batch'),('text_only','黑白片 · 纯文字','Monochrome · Lettering')]:self.template.addItem(text(zh,en),key)
+        from film_foundry.ui.edge_composition import TEMPLATES
+        for i,title in enumerate(TEMPLATES):
+            self.template.addItem(text(*title),f"free_{i}")
         self.template.setCurrentIndex(max(0,self.template.findData(config.factory_layout)));form.addRow(text('布局模板','Layout template'),self.template)
         self.batch=QtWidgets.QSpinBox();self.batch.setRange(0,4095);self.batch.setValue(config.factory_batch);form.addRow(text('批次标识','Batch identifier'),self.batch)
         self.number=QtWidgets.QSpinBox();self.number.setRange(-1,9999);self.number.setSpecialValueText(text('不打印','Off'));self.number.setValue(config.frame_number if config.frame_number is not None else -1)
@@ -115,7 +148,7 @@ class FilmBorderDialog(QtWidgets.QDialog):
         self.spread=QtWidgets.QDoubleSpinBox();self.spread.setRange(0,3);self.spread.setSingleStep(.1);self.spread.setValue(config.factory_mark_spread);form.addRow(text('曝光柔边','Exposure diffusion'),self.spread)
         self.exposure.setToolTip(text('在同一材料、药浴的曝光响应前改变剂量，影响实际形成密度；不是输出透明度。曝光不均模拟厂标曝光灯的不匀，不代表局部冲洗事故。','Changes exposure before the stock/bath response, affecting formed density, not output opacity. Variation describes the factory lamp, not spatial processing accidents.'))
         self.stencil=QtWidgets.QPushButton(text('编辑厂标图案…','Edit lettering stencil…'));self.stencil.clicked.connect(self.edit_stencil);form.addRow(self.stencil)
-        placement=QtWidgets.QWidget();placement_form=QtWidgets.QFormLayout(placement);self.controls.addTab(placement,text('位置与方向','Placement & direction'))
+        placement=QtWidgets.QWidget();placement_form=QtWidgets.QFormLayout(placement);add_tab(placement,text('位置与方向','Placement & direction'))
         self.marker=QtWidgets.QComboBox()
         for key,label in [('legacy',text('原点阵箭头','Legacy dotted arrow')),('arrow','→'),('double_arrow','⇉'),('chevron','❯❯'),('triangle','▶'),('outline_triangle','▷'),('outline_pentagon',text('镂空五边形','Outline pentagon')),('none',text('仅片序，不显示方向','Frame number only'))]:self.marker.addItem(label,key)
         self.marker.setCurrentIndex(self.marker.findData(config.advance_marker_style));placement_form.addRow(text('方向标记','Advance symbol'),self.marker)
@@ -137,18 +170,34 @@ class FilmBorderDialog(QtWidgets.QDialog):
         self.register=QtWidgets.QPushButton(text('将旧布局转为固定厂印排版','Use registered layout for these legacy marks'))
         self.register.clicked.connect(self.register_layout);placement_form.addRow(self.register)
         from film_foundry.ui.edge_composition import EdgeCompositionEditor
-        self.composition=EdgeCompositionEditor(config.factory_composition)
-        self.controls.addTab(self.composition,text('上下排版','Plate design'))
-        self.preview=EdgePlacementPreview();self.preview.setFixedHeight(184);self.preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter);box.addWidget(self.preview)
+        self.composition=EdgeCompositionEditor(config.factory_composition,config,self.loading_slider)
+        self.composition.canvas.photo=source_preview
+        self.composition.active.toggled.connect(lambda on:self.marks.setChecked(True) if on else None)
+        self.composition.numbersRequested.connect(lambda:self.number.setValue(1) if self.number.value()<0 else None)
+        add_tab(self.composition,text('上下排版','Plate design'))
+        self.preview=EdgePlacementPreview();self.preview.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        splitter.addWidget(self.preview)
+        splitter.setSizes([self.height()//2,self.height()*2//5])
+        self.preview_timer=QtCore.QTimer(self)
+        self.preview_timer.setSingleShot(True);self.preview_timer.setInterval(40)
+        self.preview_timer.timeout.connect(self.refresh)
+        self.preview.resized.connect(self.preview_timer.start)
         self.preview.dragged.connect(self.drag_selected)
+        design_index=self.controls.count()-1
+        self.controls.currentChanged.connect(lambda i:self.preview.setVisible(i!=design_index))
+        self.controls.currentChanged.connect(lambda i:self.detail.setVisible(i!=design_index))
+        self.controls.currentChanged.connect(lambda _:self.preview_timer.start())
         self.preview.setToolTip(text('沿齿孔方向拖动整条片带。胶片名、条码及片号的相对位置由模板固定。','Drag along the film transport direction. The template fixes the relative positions of the stock name, code and frame number.'))
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.ok=buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText(text('确定','OK'))
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(text('取消','Cancel'))
         self.composition.changed.connect(self.refresh);self.mark_type.currentIndexChanged.connect(self.refresh)
         buttons.accepted.connect(self.accept);buttons.rejected.connect(self.reject);box.addWidget(buttons)
         self.scaled_type.toggled.connect(self.refresh)
         self.mode.currentIndexChanged.connect(self.refresh)
         self.enabled.toggled.connect(self.refresh);self.format.currentIndexChanged.connect(self.refresh);self.rows.currentIndexChanged.connect(self.refresh)
+        self.detail.toggled.connect(self.refresh)
         self.count.valueChanged.connect(self.refresh);self.width.valueChanged.connect(self.refresh);self.marks.toggled.connect(self.refresh);self.label.textChanged.connect(self.refresh)
         self.template.currentIndexChanged.connect(self.change_template);self.batch.valueChanged.connect(self.refresh);self.number.valueChanged.connect(self.refresh);self.direction.currentIndexChanged.connect(self.refresh)
         self.barcode.currentIndexChanged.connect(self.refresh)
@@ -156,7 +205,7 @@ class FilmBorderDialog(QtWidgets.QDialog):
         self.seed.valueChanged.connect(self.refresh);self.marker.currentIndexChanged.connect(self.refresh);self.loading.valueChanged.connect(self.refresh)
         for control in (self.exposure,self.variation,self.spread):control.valueChanged.connect(self.refresh)
         from film_foundry.ui.control_reset import form_reset_buttons
-        form_reset_buttons(geometry_form);form_reset_buttons(form);form_reset_buttons(placement_form)
+        form_reset_buttons(geometry_form,exclude=(self.other_half,));form_reset_buttons(form);form_reset_buttons(placement_form)
         self.refresh()
 
     def value(self):
@@ -170,7 +219,9 @@ class FilmBorderDialog(QtWidgets.QDialog):
         result.lettering_size="format_mm" if self.scaled_type.isChecked() else "legacy"
         result.sprocket_count=self.count.value() or None;result.rebate_height_ratio=self.width.value()/100
         result.factory_marks=self.marks.isChecked();result.stock_label=self.label.text().strip().upper()
-        result.factory_layout=self.template.currentData();result.factory_batch=self.batch.value()
+        template=self.template.currentData()
+        result.factory_layout="text_code" if template.startswith("free_") else template
+        result.factory_batch=self.batch.value()
         result.frame_number=None if self.number.value()<0 else self.number.value();result.advance_direction=self.direction.currentData()
         result.factory_barcode=self.barcode.currentData();result.factory_exposure_ev=self.exposure.value();result.factory_exposure_variation=self.variation.value()/100
         result.factory_light_color_rgb=self.light_color.value()
@@ -180,6 +231,7 @@ class FilmBorderDialog(QtWidgets.QDialog):
         if result.factory_composition is not None:result.strip_layout='registered_strip_v2'
         result.factory_mark_type=self.mark_type.currentData();result.factory_mark_spread=self.spread.value()
         result.rebate_glow = self.glow.value()/100
+        result.sprocket_wear = self.wear.value()/100
         return result
 
     def shuffle_blocks(self):
@@ -208,6 +260,10 @@ class FilmBorderDialog(QtWidgets.QDialog):
             self.mark_type.setCurrentIndex(self.mark_type.findData("laser"))
             self.spread.setValue(.65);self.variation.setValue(18)
         if self.number.value()<0:self.number.setValue(1)
+        if key.startswith("free_"):
+            self.marks.setChecked(True)
+            self.composition.use_template(int(key[5:])+1)
+            self.controls.setCurrentIndex(self.controls.count()-1)
         self.refresh()
 
     def refresh(self,*_):
@@ -223,6 +279,7 @@ class FilmBorderDialog(QtWidgets.QDialog):
         panorama = self.mode.currentData()=="sprocket_panorama"
         holes=format_key not in ("120","6x4.5","6x6","6x7","6x9")
         self.rows.setEnabled(holes);self.count.setEnabled(holes and self.rows.currentData()!='none')
+        self.wear.setEnabled(self.count.isEnabled())
         self.label.setEnabled(self.marks.isChecked());self.stencil.setEnabled(self.marks.isChecked())
         blocks=self.barcode.currentData() in ('blocks','staggered_blocks','paired_blocks')
         self.seed.setEnabled(blocks);self.shuffle.setEnabled(blocks)
@@ -240,19 +297,29 @@ class FilmBorderDialog(QtWidgets.QDialog):
             self.ok.setEnabled(False)
             return
         self.ok.setEnabled(True)
+        if config.rebate_pattern_seed is None:
+            # The diagram uses a stable sample. The actual exposure binds the frame identity.
+            config.rebate_pattern_seed=0
         self.other_half.setVisible(format_key=="half_frame")
         if format_key=="half_frame" and self.other_half.isChecked():
             from dataclasses import replace
             index=config.frame_number if config.frame_number is not None else config.strip_frame_index or 1
             neighbor=min(9999,index+1) if index%2 else max(0,index-1)
             config=replace(config,frame_number=neighbor if config.frame_number is not None else None,strip_frame_index=neighbor)
+        self.composition.canvas.set_context(config)
         from film_foundry.core.film_border import vertical_transport
         dims={"half_frame":(240,320),"120":(240,240),"6x6":(240,240),"6x4.5":(249,336),"6x7":(240,294),"6x9":(240,354),"110":(208,272)}
         h,w=dims.get(format_key,(224,360) if panorama else (240,360))
         if self.source_size:
             sw,sh=self.source_size
-            scale=360/max(sw,sh)
-            h,w=max(3,round(sh*scale)),max(3,round(sw*scale))
+            h,w=sh,sw
+        ratio=self.preview.devicePixelRatioF()
+        target=self.preview.size()*ratio
+        if self.detail.isChecked() and config.enabled:
+            scale=min(1600/max(w,h),max(target.width(),target.height())/max(w,h))
+        else:
+            scale=min(1600/max(w,h),target.width()/w,target.height()/h)
+        h,w=max(3,round(h*scale)),max(3,round(w*scale))
         self.vertical=vertical_transport(config,w,h)
         sides = ([text('左右两侧','Both sides'),text('仅右侧','Right only'),text('仅左侧','Left only')] if self.vertical
                  else [text('上下两侧','Both sides'),text('仅上侧','Top only'),text('仅下侧','Bottom only')])
@@ -260,6 +327,8 @@ class FilmBorderDialog(QtWidgets.QDialog):
             self.rows.setItemText(index,label)
         self.direction.setItemText(0,'↓' if self.vertical else '→')
         self.direction.setItemText(1,'↑' if self.vertical else '←')
+        if self.controls.currentIndex()==self.controls.count()-1:
+            return
         layout=resolve_film_border_layout(config,(h,w),strip_coordinates=True)
         pixels=np.full((w,h,3) if self.vertical else (h,w,3),.28,dtype=np.float32)
         if layout is not None:
@@ -283,13 +352,21 @@ class FilmBorderDialog(QtWidgets.QDialog):
                 pixels = pixels[rows:-rows]
             if glow is not None:
                 strip *= np.exp(-glow[...,None]*config.rebate_glow*REBATE_STRAY_RGB)
+            from film_foundry.core.formed_film_border import sprocket_wear_field
+            wear=sprocket_wear_field(config,holes)
+            if wear is not None:
+                strip += wear[...,None]*(np.array([.90,.87,.80],np.float32)-strip)
             strip=strip*(1-holes[...,None])+holes[...,None]*.96
+            if self.detail.isChecked():
+                pixels=pixels[:max(2,rows//8)]
             pixels=np.concatenate((strip[:rows],pixels,strip[rows:]))
         if self.vertical:
             pixels=np.rot90(pixels,-1)
         pixels=np.ascontiguousarray(np.clip(pixels*255,0,255),dtype=np.uint8)
         image=QtGui.QImage(pixels.data,pixels.shape[1],pixels.shape[0],pixels.strides[0],QtGui.QImage.Format.Format_RGB888).copy()
-        self.preview.setPixmap(QtGui.QPixmap.fromImage(image).scaled(450,180,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
+        pixmap=QtGui.QPixmap.fromImage(image).scaled(target,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation)
+        pixmap.setDevicePixelRatio(ratio)
+        self.preview.setPixmap(pixmap)
 
     def edit_stencil(self):
         from film_foundry.ui.edge_mark_editor import EdgeMarkEditor

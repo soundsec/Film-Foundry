@@ -12,7 +12,7 @@ from film_foundry.core.material_family import MediumBody,ProductGroup,ViewingCon
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
 from film_foundry.core.material_family import cached_body_validation
-from film_foundry.core.material_arrays import array_bounds
+from film_foundry.core.material_arrays import array_bounds, uniform_field
 from film_foundry.core import plate_baths as baths, material_structure as ms, scaled_structure as scaled
 from film_foundry.core import plate_gold
 
@@ -96,12 +96,8 @@ def _validate_ranges(fields,version):
 def prepare(shape,material=PlateMaterial(),*,group_id,seed=0,schema_version=4):
     if len(shape)!=2 or any(not isinstance(v,int) or v<=0 for v in shape):raise ValueError("Positive HxW plate dimensions required")
     if schema_version not in (2,3,4):raise ValueError("Only v2/v3/v4 preparation is supported")
-    fields={k:np.zeros(shape,np.float32) for k in FIELDS}
-    fields["roughness"]=np.full(shape,material.roughness,np.float32)
-    fields.update(polish_x=np.full(shape,.5,np.float32),polish_y=np.full(shape,.5,np.float32),
-                  microtexture=np.full(shape,.5,np.float32),pit_depth=np.zeros(shape,np.float32))
-    if schema_version>=3:fields.update({k:np.zeros(shape,np.float32) for k in baths.FIELDS})
-    if schema_version>=4:fields.update({k:np.zeros(shape,np.float32) for k in plate_gold.FIELDS})
+    initial = dict(roughness=material.roughness, polish_x=.5, polish_y=.5, microtexture=.5)
+    fields = {key: uniform_field(shape, initial.get(key, 0.)) for key in _field_names(schema_version)}
     return PlateState(group_id,seed,material,"blank",0.,fields,schema_version=schema_version)
 
 
@@ -275,10 +271,10 @@ def weather(state,*,scratches=0.,pitting=0.,edge_tarnish=0.):
         scratches=scratches,pitting=pitting,edge_tarnish=edge_tarnish))
 
 
-def _body(state):
+def preview_body(state):
     fields=dict(state.fields)
     for name in ("metal_reflectance","particle_reflectance"):
-        fields[name]=np.full_like(fields["particles"],getattr(state.material,name))
+        fields[name]=uniform_field(fields["particles"].shape,getattr(state.material,name))
     model=f"metal_particle_reflection_v{state.schema_version}"
     presentation={}
     if state.schema_version>=4:
@@ -292,7 +288,7 @@ def _body(state):
 
 def products(state):
     if state.stage not in FINAL_STAGES:raise ValueError("Fix or explicitly finish before committing a plate")
-    body=_body(state)
+    body=preview_body(state)
     return ProductGroup(state.group_id,(body,),json.dumps(dict(family=FAMILY,material=asdict(state.material),
         process=json.loads(state.process_json),seed=state.seed,process_seconds=state.elapsed_seconds,
         group_id=state.group_id,members=[body.body_id]),sort_keys=True))
@@ -372,7 +368,7 @@ def observe(body,view=ViewingConditions()):
     return (result*2**view.exposure_ev).astype(np.float32)
 
 
-def preview(state,view=ViewingConditions()):return observe(_body(state),view)
+def preview(state,view=ViewingConditions()):return observe(preview_body(state),view)
 
 
 class SilverPlateFamily:

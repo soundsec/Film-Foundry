@@ -77,6 +77,8 @@ internal object PhoneMaterialBath {
     fun cyanPainter(width: Int, height: Int, seed: Long, material: Map<String, Any?>): (Int) -> CyanCoat {
         val texture = PhoneMaterialKernel.n(material, "texture", textureDefault(MaterialFamily.CYANOTYPE), 0.0, 1.0)
         val overlap = PhoneMaterialKernel.n(material, "brush_overlap", .35, 0.0, 1.0)
+        val variation = PhoneMaterialKernel.n(material,"coating_variation",.15,0.0,1.0)
+        val edgeLoss = PhoneMaterialKernel.n(material,"edge_loss",.1,0.0,1.0)
         val binding = PhoneMaterialKernel.n(material, "pigment_binding", .7, 0.0, 1.0)
         val direction = token(material, "brush_direction", setOf("down", "up", "left", "right"), "right")
         val reflectance = PhoneMaterialKernel.n(material, "paper_reflectance", .93, .01, 1.0)
@@ -92,7 +94,8 @@ internal object PhoneMaterialBath {
             }
             brush = brush.coerceIn(0.0, 1.0)
             val fibers = unit(PhoneMaterialKernel.noise(x * 6, y * 6, seed + 2602)).toFloat()
-            var cover = brush * (1 - texture * .12 * fibers)
+            val edge = min(min(x,1-x)*width,min(y,1-y)*height)/max(width,height)
+            val cover = (1-variation*(1-brush))*(1-edgeLoss*exp(-edge/.012)*(1-.6*brush))*(1-texture*.12*fibers)
             val held = (binding * (.7 + .3 * fibers)).coerceIn(0.0, 1.0).toFloat()
             val paper = ((1 - texture * .16 * fibers).coerceIn(0.0, 1.0) * reflectance).toFloat()
             CyanCoat(cover.coerceIn(0.0, 1.0).toFloat(), paper, held, fibers)
@@ -101,6 +104,8 @@ internal object PhoneMaterialBath {
 
     fun noblePainter(width: Int, height: Int, seed: Long, material: Map<String, Any?>): (Int) -> NobleCoat {
         val texture = PhoneMaterialKernel.n(material, "texture", textureDefault(MaterialFamily.PLATINUM), 0.0, 1.0)
+        val variation = PhoneMaterialKernel.n(material,"coating_variation",.15,0.0,1.0)
+        val edgeLoss = PhoneMaterialKernel.n(material,"edge_loss",.1,0.0,1.0)
         val sizing = PhoneMaterialKernel.n(material, "paper_sizing", .65, 0.0, 1.0)
         val method = token(material, "coating_method", setOf("rod", "brush"), "rod")
         val reflectance = PhoneMaterialKernel.n(material, "paper_reflectance", .93, .01, 1.0)
@@ -113,7 +118,8 @@ internal object PhoneMaterialBath {
             val absorb = ((1 - sizing) * (.45 + .55 * fibers) + sizing * .35).coerceIn(0.0, 1.0)
             var mottling = unit(PhoneMaterialKernel.noise(x * 2, y * 2, seed + 3603))
             if (method == "brush") mottling = .45 * mottling + .55 * unit(PhoneMaterialKernel.noise(x * 8, y * .4, seed + 3604))
-            var cover = (1 - .2 * mottling) * (1 - .15 * absorb)
+            val edge = min(min(x,1-x)*width,min(y,1-y)*height)/max(width,height)
+            var cover = (1-variation*(.15+.5*mottling+.35*absorb))*(1-edgeLoss*exp(-edge/.008))
             cover *= 1 - texture * .12 * fibers
             val access = (1 - .55 * absorb).coerceIn(0.0, 1.0).toFloat()
             val paper = ((1 - texture * .13 * fibers).coerceIn(0.0, 1.0) * reflectance).toFloat()
@@ -123,6 +129,8 @@ internal object PhoneMaterialBath {
 
     fun wetPainter(width: Int, height: Int, seed: Long, material: Map<String, Any?>): (Int) -> WetCoat {
         val texture = PhoneMaterialKernel.n(material, "texture", textureDefault(MaterialFamily.WET), 0.0, 1.0)
+        val variation = PhoneMaterialKernel.n(material,"coating_variation",0.0,0.0,1.0)
+        val edgeLoss = PhoneMaterialKernel.n(material,"edge_loss",0.0,0.0,1.0)
         val ridges = PhoneMaterialKernel.n(material, "flow_ridges", .25, 0.0, 1.0)
         val pooling = PhoneMaterialKernel.n(material, "edge_pooling", .2, 0.0, 1.0)
         val direction = token(material, "pour_direction", setOf("down", "up", "left", "right"), "down")
@@ -140,9 +148,10 @@ internal object PhoneMaterialBath {
                 flow += exp(-((along - center) / widthBand).pow(2)) * (.15 + .2 * unit(PhoneMaterialKernel.noise(band.toDouble(), 9.0, seed + 1608)))
             }
             flow = flow.coerceIn(0.0, 1.0)
-            val thin = (1 - ridges * .8 * flow).coerceIn(0.0, 1.0)
+            val thin = (1-variation*unit(PhoneMaterialKernel.noise(x*8,y*8,seed+1602))) * (1-ridges*.8*flow)
             val pooled = pooling * exp(-(1 - along) / .055) * (1 - thin)
-            val cover = thin + pooled
+            val edge = min(min(x,1-x)*width,min(y,1-y)*height)/max(width,height)
+            val cover = (thin+pooled)*(1-edgeLoss*exp(-edge/.0176))
             val rough = (texture * (.15 + .85 * unit(PhoneMaterialKernel.noise(x * 9, y * 9, seed + 1611)))).coerceIn(0.0, 1.0)
             WetCoat(cover.coerceIn(0.0, 1.0).toFloat(), flow.toFloat(), rough.toFloat(), (1 - .12 * rough).coerceIn(0.0, 1.0).toFloat())
         }

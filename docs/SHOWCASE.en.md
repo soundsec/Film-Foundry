@@ -10,7 +10,7 @@
 
 ## How do different film stocks render the same red fruit?
 
-![Top row: original, color negative, and color reversal. Bottom row: panchromatic, orthochromatic, and blue-sensitive silver negatives](images/film-stocks.jpg)
+![Top row: original, color negative, and color reversal. Bottom row: panchromatic, orthochromatic, and blue-sensitive silver negatives](images/examples-en/film-stocks.jpg)
 
 Focus on the red fruit in the center. The panchromatic silver negative preserves rich midtones on the skin; switching to the orthochromatic stock darkens the red fruit noticeably against the green leaves; switching to the blue-sensitive stock deepens the foliage shadows as well. All three monochrome negatives were created from the material editor's **Build material…** templates (panchromatic, orthochromatic, and blue-sensitive silver negatives) and processed with identical B&W development and scanning—the tonal differences originate purely during emulsion exposure.
 
@@ -24,11 +24,11 @@ The top row shows paired color negative and color reversal results. The filter c
 
 The four scans use the same project photograph, experimental stock, baths, scan settings and random seed. The cyan-forming emulsions were assigned a green band (520–555 nm), and the yellow-forming emulsions a red band (615–680 nm). The left column uses RGB response; the right uses reconstructed spectral exposure and the stock’s wavelength-dependent filter. Compare the fruit and leaves across each row to see the color shift.
 
-![RGB and spectral exposure in columns, shared and independent emulsion grain in rows](images/coating-experiment.jpg)
+![RGB and spectral exposure in columns, shared and independent emulsion grain in rows](images/examples-en/layers.jpg)
 
 The bottom row enables independent grain for each emulsion. The crops below show the same small area of the spectral scans enlarged 3×. Compare the texture inside a leaf. [Recreate the comparison in the workbench](DESKTOP_GUIDE.en.md#coatings).
 
-![Three-times enlargement with shared grain on the left and independent coating grain on the right](images/coating-grain.png)
+![Three-times enlargement with shared grain on the left and independent coating grain on the right](images/examples-en/grain.png)
 
 ---
 
@@ -36,9 +36,9 @@ The bottom row enables independent grain for each emulsion. The crops below show
 
 ## How do lens filters affect color negative and reversal film?
 
-![Color negative exposed with no filter, yellow, orange, red, green, blue, and skylight filters, plus uncompensated red in the final cell](images/color-film-filters.jpg)
+![Color negative exposed with no filter, yellow, orange, red, green, blue, and skylight filters, plus uncompensated red in the final cell](images/examples-en/color-filters.jpg)
 
-![Color reversal compared in the same order, with compensated and uncompensated red in the right column](images/reversal-filters.jpg)
+![Color reversal compared in the same order, with compensated and uncompensated red in the right column](images/examples-en/reversal-filters.jpg)
 
 Both grids use the exact same filter order. Compared to the unfiltered top-left reference, yellow and orange push the foliage progressively warmer, blue strongly darkens the red fruit, and skylight adds a subtle warm shift. The right column compares the same red filter with neutral-light compensation enabled (top) versus disabled (bottom)—pay attention to shadow separation in the reversal foliage.
 
@@ -62,7 +62,7 @@ python -m film_foundry.app.cli full docs/images/fruit-and-leaves.jpg outputs/blu
 
 ## How much light does a red filter lose on three B&W emulsions?
 
-![Rows: panchromatic, orthochromatic, blue-sensitive. Columns: unfiltered, then compensated red, green, and blue filters cropped to the same fruit area](images/silver-film-filters.jpg)
+![Rows: panchromatic, orthochromatic, blue-sensitive. Columns: unfiltered, then compensated red, green, and blue filters cropped to the same fruit area](images/examples-en/silver-filters.jpg)
 
 Compare the three emulsions vertically in the left column first, then read across the panchromatic row: red lifts the fruit out of the foliage, while blue darkens it. All cells use `standard_bw_negative` development and `bw_neutral_scan` with the same exposure, seed, and normalization settings as above, cropped to an identical 260 × 170 px region after scanning.
 
@@ -76,7 +76,7 @@ Each colored-filter column applies neutral compensation for its respective emuls
 
 ## Instant film, plates, and printing papers
 
-![Top row: original, peel-apart receiver, integral instant, daguerreotype. Bottom row: wet-plate glass negative, variable-contrast paper, cyanotype, platinum/palladium](images/seven-materials.jpg)
+![Top row: original, peel-apart receiver, integral instant, daguerreotype. Bottom row: wet-plate glass negative, variable-contrast paper, cyanotype, platinum/palladium](images/examples-en/seven-materials.jpg)
 
 | Position | Medium & visual cues |
 | --- | --- |
@@ -92,7 +92,7 @@ All samples use default desktop material definitions and standard processes (720
 
 ## Overall styles and three-scene recipes
 
-![Three-scene overview](images/showcase.jpg)
+![Three-scene overview](images/examples-en/three-scenes.jpg)
 
 Three scenes—red fruit and leaves, eaves and sky, and city night—processed through four material/process pairings:
 
@@ -132,11 +132,11 @@ Shared settings: 1536 px long edge, full model / Standard, grain/MTF/halation en
 <details>
 <summary>Expand individual full-scene comparisons</summary>
 
-![Red fruit and green leaves](images/desktop-0.4.0/comparison-leaves.jpg)
+![Red fruit and green leaves](images/examples-en/leaves.jpg)
 
-![Eaves and sky](images/desktop-0.4.0/comparison-roof.jpg)
+![Eaves and sky](images/examples-en/roof.jpg)
 
-![City night](images/desktop-0.4.0/comparison-night.jpg)
+![City night](images/examples-en/night.jpg)
 
 </details>
 
@@ -146,7 +146,7 @@ Shared settings: 1536 px long edge, full model / Standard, grain/MTF/halation en
 
 ## One latent image, three different processes
 
-![Three processes from one latent image](images/shared-process.jpg)
+![Three processes from one latent image](images/examples-en/one-latent.jpg)
 
 A single exposed latent image is processed through three different bath sequences. Developed media viewed in transmission appear on top; scans appear below:
 
@@ -166,7 +166,7 @@ A single exposed latent image is processed through three different bath sequence
 
 ## Grain, MTF, and halation close-ups
 
-![Off, default, and boosted close-ups](images/material-details.jpg)
+![Off, default, and boosted close-ups](images/examples-en/detail.jpg)
 
 Each column compares the same 128 × 128 px crop enlarged 4× from a 2048 px full-model / High render, ordered **Off → Default → Boosted** from top to bottom:
 

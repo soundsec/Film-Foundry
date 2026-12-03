@@ -4,8 +4,8 @@ import kotlin.math.roundToInt
 
 data class EdgeSlot(val kind: String, val start: Double, val end: Double)
 
-class EdgeComposition(val font: String, val top: List<EdgeSlot>, val bottom: List<EdgeSlot>) {
-    fun record(): Map<String, Any> = mapOf("font" to font,
+class EdgeComposition(val font: String, val top: List<EdgeSlot>, val bottom: List<EdgeSlot>, val free: FreeEdgePlate? = null) {
+    fun record(): Map<String, Any> = free?.record() ?: mapOf("font" to font,
         "top" to top.map { listOf(it.kind, it.start, it.end) },
         "bottom" to bottom.map { listOf(it.kind, it.start, it.end) })
 
@@ -16,6 +16,10 @@ class EdgeComposition(val font: String, val top: List<EdgeSlot>, val bottom: Lis
 
         fun parse(value: Any?): EdgeComposition? {
             if (value == null) return null
+            if (value is Map<*, *> && "version" in value) {
+                val free = FreeEdgePlate.read(value)
+                return EdgeComposition(free.font, emptyList(), emptyList(), free)
+            }
             require(value is Map<*, *> && value.keys == setOf("font", "top", "bottom"))
             val font = value["font"]
             require(font == "grid" || font == "sans" || font == "rounded")

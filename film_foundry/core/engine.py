@@ -1251,14 +1251,12 @@ def expose_linear_to_latent(
     Optical relays use this boundary directly, without a display transform.
     Material optics and latent formation are identical to the photo entry.
     """
-    image = _validate_rgb_image_array(image_linear, 'linear exposure')
-    if np.min(image) < 0:
-        raise ValueError('Linear exposure must be nonnegative')
-    return _expose_to_latent(image, config, rng, _prepared_config=_prepared_config, input_is_linear=True)
+    return _expose_to_latent(image_linear, config, rng, _prepared_config=_prepared_config, input_is_linear=True)
 
 
 def _expose_to_latent(image_srgb, config, rng, *, _prepared_config=False, input_is_linear=False):
-    image_srgb = _validate_rgb_image_array(image_srgb)
+    image_srgb = _validate_rgb_image_array(image_srgb, 'linear exposure' if input_is_linear else 'input image',
+                                           linear_exposure=input_is_linear)
     if config is not None and not _prepared_config:
         _validate_develop_runtime(config)
     runtime = _runtime_config(config, prepared=_prepared_config)
@@ -1355,10 +1353,11 @@ def develop_negative(
     *,
     _prepared_config: bool = False,
     _allow_discarded_history: bool = False,
+    _consume_source: bool = False,
     input_encoding: str = "srgb",
 ) -> DevelopedNegative:
     """Dispatch development through the registered media pipeline."""
-    image_srgb = _validate_rgb_image_array(image_srgb)
+    image_srgb = _validate_rgb_image_array(image_srgb, linear_exposure=input_encoding == 'linear_rgb')
     if config is not None and not _prepared_config:
         _validate_develop_runtime(config)
     runtime = _runtime_config(config, prepared=_prepared_config)
@@ -1372,11 +1371,12 @@ def develop_negative(
     pipeline = get_develop_pipeline(runtime)
     if input_encoding not in {"srgb", "linear_rgb"}:
         raise ValueError("Input encoding must be srgb or linear_rgb")
-    if input_encoding == "linear_rgb":
-        if np.any(image_srgb < 0):
-            raise ValueError("Linear exposure must be nonnegative")
-        if not pipeline.accepts_linear_input:
-            raise ValueError("This material pipeline does not accept linear exposure")
+    if input_encoding == "linear_rgb" and not pipeline.accepts_linear_input:
+        raise ValueError("This material pipeline does not accept linear exposure")
+    if _consume_source and pipeline.develop is _develop_silver_halide_pipeline:
+        negative = pipeline.develop(image_srgb, runtime, rng, True, input_is_linear=input_encoding == "linear_rgb",
+                                    consume_source=True)
+    elif input_encoding == "linear_rgb":
         negative = pipeline.develop(image_srgb, runtime, rng, True, input_is_linear=True)
     else:
         negative = pipeline.develop(image_srgb, runtime, rng, True)
@@ -1422,6 +1422,7 @@ def _develop_silver_halide_pipeline(
     exposed_latent: FilmProcessState | None = None,
     return_exposed_latent: bool = False,
     input_is_linear: bool = False,
+    consume_source: bool = False,
     process_run=None,
 ) -> DevelopedNegative | FilmProcessState:
     """银盐形成顺序：曝光、潜影前光学、材料池、冲洗后事故，最后组装介质。
@@ -1530,6 +1531,17 @@ def _develop_silver_halide_pipeline(
         rng, _ = _rng_for_input(None, config)
 
     history_policy = str(config.processing.history_storage_policy).strip().lower()
+    border=config.film_border
+    if (exposed_latent is None and border.enabled and (border.sprocket_wear or border.rebate_glow)
+            and border.rebate_pattern_seed is None):
+        # Sample a private copy so enabling a rebate never advances the image grain/bath stream.
+        from copy import deepcopy
+        seed=config.chemistry.incident_frame_seed
+        if seed is None:
+            seed=int(deepcopy(rng).integers(0,2**32,dtype=np.uint32))
+        border=replace(border,rebate_pattern_seed=int(seed))
+        config=replace(config,film_border=border)
+        material_runtime_config=replace(material_runtime_config,film_border=border)
     discard_history = history_policy == "discard"
     cold_history = history_policy == "cold_fp16"
     history_dtype = np.float16 if cold_history else np.float32
@@ -1540,7 +1552,8 @@ def _develop_silver_halide_pipeline(
 
     # 曝光已经冻在潜影里时，跳过下面的曝光和潜影前光学。
     if exposed_latent is not None:
-        exposed_latent.validate()
+        # The develop-from-latent entry validated this owned state before
+        # reading its frozen material and building the runtime configuration.
         linear_input = None
         after_mtf_history = None
         after_accidents = np.empty((0, 0, 3), dtype=np.float32)
@@ -1576,8 +1589,18 @@ def _develop_silver_halide_pipeline(
     else:
         if image_srgb is None:
             raise ValueError("develop requires an input image")
-        linear = np.array(image_srgb, dtype=np.float32, copy=True) if input_is_linear else srgb_to_linear(image_srgb)
-        linear *= 2.0 ** float(config.look.exposure_ev)
+        if config.exposure.invert_photo:
+            from film_foundry.core.color import inverted_photo_exposure
+            linear = inverted_photo_exposure(image_srgb, linear_input=input_is_linear)
+        elif input_is_linear:
+            if consume_source and image_srgb.dtype == np.float32 and image_srgb.flags.c_contiguous and image_srgb.flags.writeable:
+                linear = image_srgb
+            else:
+                linear = np.array(image_srgb, dtype=np.float32, copy=True)
+        else:
+            linear = srgb_to_linear(image_srgb, consume_input=consume_source, workers=source_workers)
+        if config.look.exposure_ev != 0.0:
+            linear *= 2.0 ** float(config.look.exposure_ev)
         if config.exposure.lens_filter is not None:
             from .lens_filters import filter_gain
             linear *= filter_gain(material_runtime_config.film, config.exposure.lens_filter, config.exposure.film_side)
@@ -1607,7 +1630,8 @@ def _develop_silver_halide_pipeline(
         )
         has_exposure_occlusion_map = exposure_occlusion_map is not None
         del exposure_occlusion_map
-        linear_input = None if discard_history else np.clip(linear, 0.0, 1.0)
+        # Only a developed medium can retain the input inspection image.
+        linear_input = None if discard_history or return_exposed_latent else np.clip(linear, 0.0, 1.0)
 
         checkpoint()
         # 潜影前：乳剂 MTF，然后边字和漏光。
@@ -1630,7 +1654,8 @@ def _develop_silver_halide_pipeline(
         # so the flash stays sharp, and after scene occlusion so a back/side lamp
         # is not blocked by dust on the emulsion face.
         if strip_layout is None:
-            after_mtf, edge_imprint_map = apply_edge_imprint_to_linear(after_mtf, config.film_border)
+            from .film_border import picture_imprint_border
+            after_mtf, edge_imprint_map = apply_edge_imprint_to_linear(after_mtf, picture_imprint_border(config))
         else:
             from .native_film_strip import expose_strip
             after_mtf, edge_imprint_map, strip_holes = expose_strip(after_mtf, config, strip_layout)
@@ -1748,6 +1773,7 @@ def _develop_silver_halide_pipeline(
                 source_model=implementation_plan.halation_source_model,
                 source_workers=source_workers,
                 exposure_ceiling=None if input_is_linear else 4.0,
+                consume_input=discard_history or return_exposed_latent,
             )
         else:
             after_halation = after_light_leak
@@ -2169,7 +2195,7 @@ def _develop_silver_halide_pipeline(
         if discard_history or exposed_latent is not None
         else np.asarray(after_accidents, dtype=history_dtype)
     )
-    del after_accidents
+    del after_accidents, material_image, material_addition
     del layer_halation_addition, layer_light_piping_addition
     del latent_layer_exposure_addition
     transported_coverage=getattr(development_rate_field,'coverage_output',None)
@@ -3275,6 +3301,7 @@ def _process_output_with_runtime(
     retain_development_stages: bool = False,
     retain_cold_history: bool = True,
     retain_layer_masters: bool = True,
+    _consume_source: bool = False,
     _stage_observer: Callable[[str], None] | None = None,
 ) -> tuple[np.ndarray, DarkroomConfig, DevelopedNegative]:
     """Production path: form the full medium, retain only the observed output."""
@@ -3302,6 +3329,7 @@ def _process_output_with_runtime(
             rng=rng,
             _prepared_config=True,
             _allow_discarded_history=not retain_cold_history,
+            _consume_source=_consume_source,
             input_encoding=input_encoding,
         )
     finally:
@@ -3431,6 +3459,8 @@ def _render_file_frame(input_path, config, preview, resolved_seed_override, on_s
     """The common formation and observation path up to output encoding."""
     from .incident_identity import bind_incident_frame
     config = bind_incident_frame(config or DarkroomConfig(), path=input_path)
+    from .source_image import bind_imprint_source
+    config=bind_imprint_source(config,input_path)
     execution_axes = resolve_execution_axes(config, scaled_override=preview)
     # Persist a backward-compatible representation of the orthogonal axes in
     # runtime metadata while leaving the caller's reusable configuration
@@ -3519,6 +3549,9 @@ def _render_file_frame(input_path, config, preview, resolved_seed_override, on_s
             input_encoding=input_color["encoding"],
             retain_development_stages=retain_development_stages,
             retain_cold_history=reference_execution_enabled(),
+            # The file decoder produced this private frame. With no inspection
+            # histories, it can become the working exposure and material buffer.
+            _consume_source=not retain_development_stages and not reference_execution_enabled(),
             _stage_observer=observer,
         )
         stages = None

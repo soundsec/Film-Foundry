@@ -9,6 +9,7 @@ from film_foundry.contracts.spectral_exposure import SpectralExposureProfile, ma
 from film_foundry.contracts.spectral_optics import SpectralMaterialProfile, SPECTRAL_COMPONENTS
 from film_foundry.core.spectral_exposure import compile_spectral_exposure
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.plot_labels import PlotLabels
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.theme import colors, text_on
 
@@ -24,20 +25,24 @@ class SpectrumCanvas(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         theme = colors()
         painter.fillRect(self.rect(), QtGui.QColor(theme.canvas))
-        rect = QtCore.QRectF(45, 15, max(1, self.width()-65), max(1, self.height()-45))
-        painter.setPen(QtGui.QPen(QtGui.QColor(theme.grid), 1))
-        for i in range(5):
-            y = rect.top()+rect.height()*i/4
-            painter.drawLine(QtCore.QPointF(rect.left(), y), QtCore.QPointF(rect.right(), y))
         wave = self.editor.draft["wavelengths_nm"]
         key, index = self.editor.series.currentData()
         try:
             values = [float(v) for v in self.editor.draft[key][index]]
             if not all(math.isfinite(v) and v >= 0 for v in values):
-                return
+                values = []
         except (TypeError, ValueError):
+            values = []
+        peak = max(max(values, default=0.0), 1e-6)
+        peak_label = f"{peak:.3g}"
+        labels = PlotLabels(self)
+        rect = labels.frame((peak_label, "0"))
+        painter.setPen(QtGui.QPen(QtGui.QColor(theme.grid), 1))
+        for i in range(5):
+            y = rect.top()+rect.height()*i/4
+            painter.drawLine(QtCore.QPointF(rect.left(), y), QtCore.QPointF(rect.right(), y))
+        if not values:
             return
-        peak = max(max(values), 1e-6)
         path = QtGui.QPainterPath()
         for i, (nm, value) in enumerate(zip(wave, values)):
             point = QtCore.QPointF(rect.left()+(nm-wave[0])/(wave[-1]-wave[0])*rect.width(),
@@ -49,10 +54,11 @@ class SpectrumCanvas(QtWidgets.QWidget):
         painter.setPen(QtGui.QPen(QtGui.QColor(theme.tone), 2))
         painter.drawPath(path)
         painter.setPen(QtGui.QColor(text_on(theme.canvas)))
-        painter.drawText(4, 24, f"{peak:.3g}")
-        painter.drawText(4, int(rect.bottom()), "0")
-        painter.drawText(int(rect.left()), self.height()-8, f"{wave[0]:g} nm")
-        painter.drawText(int(rect.right())-65, self.height()-8, f"{wave[-1]:g} nm")
+        painter.setFont(labels.font)
+        labels.beside(painter, rect, rect.top(), peak_label)
+        labels.beside(painter, rect, rect.bottom(), "0")
+        labels.below(painter, rect, 0, f"{wave[0]:g} nm", anchor=0)
+        labels.below(painter, rect, 1, f"{wave[-1]:g} nm", anchor=1)
 
 
 class SpectralProfileDialog(QtWidgets.QDialog):

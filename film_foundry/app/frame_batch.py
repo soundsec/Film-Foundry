@@ -15,13 +15,18 @@ def frame_identity_for_item(settings, item_index, item_count):
 
 
 def has_frame_code(border):
+    plate=border.factory_composition
+    if plate and plate.get("version")==2:
+        return border.enabled and border.factory_marks and any(
+            slot[0]=="barcode" and (slot[5]!="legacy" or len(slot)==7)
+            for side in ("top","bottom") for slot in plate[side])
     return border.enabled and border.factory_marks and border.factory_barcode in {
         "code128c", "blocks", "staggered_blocks", "paired_blocks"}
 
 
 def needs_strip_index(border):
-    return has_frame_code(border) or (border.enabled and border.format_key=="half_frame"
-                                      and border.factory_repeat=="stock_frame")
+    return has_frame_code(border) or (border.enabled and (border.sprocket_wear>0 or border.rebate_glow>0
+                                      or (border.format_key=="half_frame" and border.factory_repeat=="stock_frame")))
 
 
 def numbered_border(border, index, *, actual_slot=False):

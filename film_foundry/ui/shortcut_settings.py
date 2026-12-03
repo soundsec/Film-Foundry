@@ -20,6 +20,7 @@ class ShortcutSpec:
 
 
 SHORTCUTS = (
+    ShortcutSpec('back','返回上一页','Back to previous page',('Alt+Up',),scope='desktop'),
     ShortcutSpec('undo','撤回','Undo',('Ctrl+Z',)),
     ShortcutSpec('redo','重做','Redo',('Ctrl+Y','Ctrl+Shift+Z')),
     ShortcutSpec('save','保存当前工作','Save current work',('Ctrl+S',)),

@@ -107,11 +107,11 @@ def clear_negative(state,*,strength,marks,angle_degrees):
     require_target(state,'donor')
     if state.material.donor_mode!='silver_negative':raise ValueError('Material does not declare a recoverable silver negative')
     defects.fraction(strength,'Clearing strength');pattern=brush(state,marks,angle_degrees)
+    if not strength:return state
     f=dict(state.fields);removal=strength*(1-.65*marks*pattern)
-    if strength:
-        f['donor_gel']=f['donor_gel']*(1-removal)
-        f['donor_residue']=f['donor_residue']*(1-removal if np.ndim(removal)==0 else (1-removal)[...,None])
-    if strength and marks:abrade(f,'donor',.6*strength*marks*pattern)
+    f['donor_gel']=f['donor_gel']*(1-removal)
+    f['donor_residue']=f['donor_residue']*(1-removal if np.ndim(removal)==0 else (1-removal)[...,None])
+    if marks:abrade(f,'donor',.6*strength*marks*pattern)
     return replace(state,stage='cleared',fields=f,process_json=defects.record_event(state.process_json,
         'clear_negative',strength=strength,marks=marks,angle_degrees=angle_degrees))
 

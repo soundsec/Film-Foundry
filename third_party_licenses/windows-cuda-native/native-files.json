@@ -1,0 +1,269 @@
+{
+  "files": [
+    {
+      "file": "cupy/_core/_accelerator.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_carray.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_cub_reduction.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_dtype.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_fusion_kernel.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_fusion_thread_local.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_fusion_trace.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_fusion_variable.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_kernel.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_memory_range.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_optimize_config.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_reduction.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_binary.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_indexing.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_linalg.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_logic.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_manipulation.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_math.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_sorting.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_routines_statistics.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/_scalar.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/core.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/dlpack.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/flags.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/fusion.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/internal.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/new_fusion.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/numpy_allocator.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_core/raw.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/_util.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/common.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/cub.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/cufft.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/device.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/function.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/graph.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/jitify.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/memory.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/memory_hook.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/pinned_memory.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/stream.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/texture.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/cuda/thrust.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/fft/_cache.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/fft/_callback.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/lib/_polynomial.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/random/_bit_generator.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy/random/_generator_api.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/_softlink.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/api/_driver_enum.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/api/_runtime_enum.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/api/driver.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/api/runtime.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/cublas.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/curand.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/cusolver.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/cusparse.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/cutensor.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/nvrtc.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/libs/nvtx.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupy_backends/cuda/stream.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupyx/_cusolver.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "cupyx/_cutensor.cp311-win_amd64.pyd",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "nvidia/cuda_nvrtc/bin/nvrtc-builtins64_129.dll",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    },
+    {
+      "file": "nvidia/cuda_runtime/bin/cudart64_12.dll",
+      "owner": "Python environment / wheel; see accompanying package notices"
+    }
+  ],
+  "conda_packages": []
+}

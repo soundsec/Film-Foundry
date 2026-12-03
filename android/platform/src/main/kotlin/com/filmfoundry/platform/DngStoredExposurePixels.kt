@@ -9,6 +9,7 @@ class DngStoredExposurePixels(file: File): StoredExposurePixels {
     private var started=false
     override val width get()=orientation.width
     override val height get()=orientation.height
+    override val appliedExifOrientation get() = orientation.exif
     override fun configureCapture(record: Map<String,Any?>) {
         check(!started)
         source.selectLegacyBayer(record["source_encoding"] == "stored_sensor_dng_v1")

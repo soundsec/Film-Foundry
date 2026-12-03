@@ -8,6 +8,7 @@ from dataclasses import asdict,replace
 import json
 import numpy as np
 from film_foundry.core.material_family import MediumBody, ProductGroup, frame_observation
+from film_foundry.core.computation_control import checkpoint
 from film_foundry.app.material_reference import reference_view
 from film_foundry.core.peel_apart import FAMILY, PeelApartFamily, PeelMaterial, PeelState
 from film_foundry.core import peel_apart, integral_instant, silver_plate
@@ -79,6 +80,7 @@ def observe(body, conditions=None,*,chunk_pixels=OBSERVATION_CHUNK_PIXELS,worker
     view=replace(conditions,include_border=False)
     image=np.empty((height,width,3),np.float32)
     def render(start,stop):
+        checkpoint()
         image[start:stop]=_checked_observation(observer(body.observation_rows(start,stop),view))
     run_rows(height,width,render,chunk_pixels=chunk_pixels,workers=workers)
     # Silver plates have no paper border in their existing observer.

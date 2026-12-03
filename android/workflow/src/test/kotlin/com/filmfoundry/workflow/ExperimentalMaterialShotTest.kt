@@ -43,7 +43,7 @@ class ExperimentalMaterialShotTest {
         for (choice in ExperimentalMaterialShot.choices) {
             val result = ExperimentalMaterialShot.develop(image, choice.id, seed = 4)
             assertEquals(image.width, result.image.width)
-            assertEquals(choice.id == "peel", result.peelSheet != null)
+            assertEquals(choice.family == com.filmfoundry.kernel.materials.MaterialFamily.PEEL, result.peelSheet != null)
             assertTrue(result.image.values.all { it.isFinite() && it >= 0f }, choice.id)
         }
     }

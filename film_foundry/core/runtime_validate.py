@@ -8,6 +8,7 @@ continue to intercept engine-site lookups.
 from __future__ import annotations
 
 from dataclasses import asdict
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +41,7 @@ from film_foundry.model.config import (
 )
 
 
-def _validate_rgb_image_array(image: np.ndarray, label: str = "input image") -> np.ndarray:
+def _validate_rgb_image_array(image: np.ndarray, label: str = "input image", *, linear_exposure: bool = False) -> np.ndarray:
     array = np.asarray(image)
     if array.ndim != 3 or array.shape[-1] != 3:
         raise ValueError(f"{label} must have shape HxWx3, got {array.shape}.")
@@ -53,6 +54,8 @@ def _validate_rgb_image_array(image: np.ndarray, label: str = "input image") -> 
     maximum = np.max(array)
     if not bool(np.isfinite(minimum)) or not bool(np.isfinite(maximum)):
         raise ValueError(f"{label} must contain only finite numeric values.")
+    if linear_exposure and minimum < 0:
+        raise ValueError("Linear exposure must be nonnegative")
     return array
 
 
@@ -139,7 +142,11 @@ def _validate_numeric_config_group(group: str, values: dict[str, object]) -> Non
             continue
         if isinstance(value, bool) or isinstance(value, str) or value is None:
             continue
-        if not isinstance(value, (int, float, tuple, list, np.ndarray, np.number)):
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            if not isfinite(value):
+                raise ValueError(f"Non-finite {group} setting '{key}' is not allowed.")
+            continue
+        if not isinstance(value, (tuple, list, np.ndarray, np.number)):
             continue
         try:
             array = np.asarray(value, dtype=np.float64)
@@ -301,6 +308,11 @@ def _validate_develop_runtime(
         if identity_seed < 0:
             raise ValueError("develop.light_leak_identity_seed must be non-negative.")
     occlusion_identity = config.chemistry.exposure_occlusion_identity_seed
+    from film_foundry.contracts.insect_silhouette import insect_scale
+    insect_scale(config.chemistry.exposure_occlusion_insect_size)
+    if config.chemistry.exposure_occlusion_insect_shape is not None:
+        from film_foundry.contracts.insect_silhouette import silhouette_pixels
+        silhouette_pixels(config.chemistry.exposure_occlusion_insect_shape)
     if occlusion_identity is not None:
         try:
             occlusion_identity = int(occlusion_identity)

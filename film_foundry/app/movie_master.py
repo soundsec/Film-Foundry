@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import time
 from uuid import uuid4
 
@@ -56,16 +57,31 @@ def _new_master(output: Path, control: WorkflowControl):
                 time.sleep(.025*(attempt+1))
 
 
-def read_master(path: Path) -> tuple[Path,dict]:
+def _read_manifest(path: Path) -> tuple[Path,dict]:
     path = Path(path).resolve()
     if not path.is_dir() and path.name != MANIFEST:
         raise ValueError('Select a material master directory or its master.json.')
     root = path if path.is_dir() else path.parent
-    document = normalize_master(strict_json_load(root/MANIFEST))
+    return root,normalize_master(strict_json_load(root/MANIFEST))
+
+
+def _frame_path(root: Path, frame: dict) -> Path:
+    target = (root/frame['path']).resolve()
+    if target.is_relative_to(root):
+        try:
+            info = target.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        else:
+            if stat.S_ISREG(info.st_mode) and info.st_size:
+                return target
+    raise ValueError('Movie master contains a missing or escaping material frame.')
+
+
+def read_master(path: Path) -> tuple[Path,dict]:
+    root,document = _read_manifest(path)
     for frame in document['frames']:
-        target = (root/frame['path']).resolve()
-        if not target.is_relative_to(root) or not target.is_file() or target.stat().st_size == 0:
-            raise ValueError('Movie master contains a missing or escaping material frame.')
+        _frame_path(root,frame)
     return root,document
 
 
@@ -229,13 +245,13 @@ def develop_movie_master(source: Path, output: Path, config: DarkroomConfig | No
 
 def observe_master_frame(source: Path, index: int, config: DarkroomConfig | None=None):
     """Read one final frame. No directory/NPZ write, no per-frame auto levels."""
-    root,document = read_master(source)
+    root,document = _read_manifest(source)
     if document['stage'] != 'developed_medium':
         raise ValueError('Observation requires a developed optical master.')
     if isinstance(index,bool) or not isinstance(index,int) or not 1 <= index <= len(document['frames']):
         raise ValueError('Movie frame index is out of range.')
     item = document['frames'][index-1]
-    medium = load_developed_medium_for_scan(root/item['path'])
+    medium = load_developed_medium_for_scan(_frame_path(root,item))
     expected = dict(roll_id=document['roll_id'],frame_index=index)
     identity = medium.metadata.get('frame_identity') or {}
     if any(identity.get(key) != value for key,value in expected.items()) or medium.optical_density_rgb.shape[:2] != (document['height'],document['width']):

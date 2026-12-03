@@ -29,7 +29,7 @@ MATERIAL_SECTIONS = {
               ('药浴与金层', 'Baths & gold layer', ('fixing_seconds','gilding_seconds','gold_capacity','gold_adhesion'))),
 }
 NEXT = {
-    'peel': {None:'expose', 'exposed':'spread', 'contact':'advance', 'separated':'clear_negative', 'cleared':'handling'},
+    'peel': {None:'expose', 'exposed':'spread', 'contact':'advance', 'separated':'handling', 'cleared':'handling'},
     'integral': {None:'expose', 'exposed':'eject', 'ejected':'spread', 'reacting':'advance', 'stable':'handling','finished':'handling'},
     'plate': {None:'prepare', 'blank':'polish', 'polished':'sensitize', 'sensitized':'expose',
               'exposed':'develop', 'developed':'fix', 'fixing':'fix', 'gilding':'gild', 'fixed':'gild', 'gilded':'weather','finished':'weather'},
@@ -88,6 +88,9 @@ class MaterialWorkflow:
         owner.material_sections = QtWidgets.QToolBox();material_layout.addWidget(owner.material_sections)
         used = set()
         sections=list(MATERIAL_SECTIONS[owner.kind])
+        if owner.kind in ('peel','integral'):
+            from film_foundry.core.transfer_inventory import DYE_CHANNEL_LIMITS
+            sections.append(('染料通道响应','Dye channel response', tuple(DYE_CHANNEL_LIMITS)))
         if owner.kind!='plate':sections.append(('药剂与中和层','Reagent & neutralization',
             ('developer_capacity','alkali_capacity','neutralizer_capacity','neutralization_delay_seconds','neutralization_seconds')))
         sections.append(('材料尺度','Material scale',('structure_model','material_long_edge_mm','texture_scale_mm','process_scale_mm')))
@@ -100,6 +103,10 @@ class MaterialWorkflow:
                 if key in owner.material_controls:
                     move_row(owner.material_controls[key], form);used.add(key)
             if en == 'Batch & identity':move_row(owner.seed, form)
+            if en == 'Dye channel response':
+                owner.dye_compare = QtWidgets.QPushButton(text('同图试调…', 'Compare adjustments…'))
+                owner.dye_compare.clicked.connect(owner.compare_dye_channels)
+                form.addRow(owner.dye_compare)
             owner.material_sections.addItem(page, text(zh, en))
         remaining = set(owner.material_controls) - used
         if remaining:

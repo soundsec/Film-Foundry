@@ -117,6 +117,7 @@ class FilmLibrary(
     fun developedResults(): List<DevelopedResult> {
         return results.values.toList()
     }
+    @Synchronized fun developedResult(resultId: String): DevelopedResult? = results[resultId]
 
     @Synchronized fun allRolls(): List<Roll> = rolls.values.toList()
     @Synchronized fun visibleRolls(): List<Roll> = rolls.values.filterNot { it.catalogRemoved }

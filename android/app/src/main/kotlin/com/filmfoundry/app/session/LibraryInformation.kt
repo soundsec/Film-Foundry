@@ -6,7 +6,8 @@ import com.filmfoundry.interchange.StillFrameFormat
 import java.io.File
 
 data class LibraryFacts(val width: Int?=null,val height: Int?=null,val polarity: String?=null,
-    val time: String?=null,val fileTime: Boolean=false,val predicted: Boolean=false,val mixedSizes: Boolean=false)
+    val time: String?=null,val fileTime: Boolean=false,val predicted: Boolean=false,val mixedSizes: Boolean=false,
+    val singleShotMaterial: Boolean=false)
 
 /** Application metadata only. Call reads off the UI thread; no image arrays or chemistry runs. */
 class LibraryInformation(root: File) {
@@ -28,9 +29,12 @@ class LibraryInformation(root: File) {
         return facts
     }
     fun opticalRecord(result: DevelopedResult)=files.read(result.opticalPath).metadata
+    fun savedPhotoFacts(saved: SavedScan, fallbackPolarity: String?=null) =
+        LibraryFacts(saved.displayWidth,saved.displayHeight,saved.sourcePolarity ?: fallbackPolarity,saved.createdAt,
+            singleShotMaterial=saved.materialChoiceId!=null)
     fun photo(saved: SavedScan,source: DevelopedResult?): LibraryFacts {
         val original=if(saved.sourcePolarity==null && source!=null) runCatching { negative(source) }.getOrNull() else null
-        return LibraryFacts(saved.displayWidth,saved.displayHeight,saved.sourcePolarity ?: original?.polarity,saved.createdAt)
+        return savedPhotoFacts(saved,original?.polarity)
     }
     fun roll(roll: Roll): LibraryFacts {
         val sizes=roll.frames.mapNotNull { frame -> frame.capturePath?.let { path -> runCatching {

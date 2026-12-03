@@ -61,8 +61,38 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
         "blocks" -> tracks(batch,frame,seed)
         else -> null
     }
-    val generatedSides = if(generatedCode==null) emptyList() else if(composition==null) listOf("bottom")
+    val generatedSides = if (composition?.free != null) listOf("top" to composition.free.top, "bottom" to composition.free.bottom)
+        .filter { (_, row) -> row.any { it.kind == "barcode" && it.placements(frame).isNotEmpty() } }.map { it.first }
+        else if(generatedCode==null) emptyList() else if(composition==null) listOf("bottom")
         else listOf("top" to composition.top, "bottom" to composition.bottom).filter { (_,row) -> row.any { it.kind=="barcode" } }.map { it.first }
+    private val free = composition?.free?.let { plate ->
+        fun resolve(component: FreeEdgePlate.Component, owner: Int): SlotRaster = when (component.kind) {
+            "text" -> SlotRaster.text(component.option.ifBlank { name }, plate.font)
+            "stencil" -> SlotRaster.pattern(EdgeMarkPattern.decode(component.option))
+            "barcode" -> SlotRaster.pattern(when (component.option) {
+                "code128c" -> FilmEdgeCode.pattern(batch, owner)
+                "legacy" -> FactoryLabelPattern.create("FF", batch).let { original ->
+                    EdgeMarkPattern.fromCells(128, 9, BooleanArray(128 * 9) { i -> original.ink(92 + (i % 128) / 4, i / 128) })
+                }
+                "blocks" -> tracks(batch, owner, seed)
+                else -> motifs(batch, owner, seed, component.option)
+            })
+            "direction" -> directionStencil(component.option, leftward)
+            else -> {
+                val number = if (component.option == "previous_A_arrow") (frame - 1).coerceAtLeast(0) else frame
+                val digits = SlotRaster.text(number.toString() + if ('A' in component.option) "A" else "", plate.font)
+                if ("arrow" !in component.option) digits else {
+                    val arrow = directionStencil("arrow", leftward)
+                    val h = maxOf(4, digits.h / 2)
+                    SlotRaster(digits.w, digits.h + 1 + h) { x, y ->
+                        if (y < digits.h) digits.ink(x, y)
+                        else y > digits.h && arrow.ink(x * arrow.w / digits.w, (y - digits.h - 1) * arrow.h / h)
+                    }
+                }
+            }
+        }
+        FreeBand(plate.top, frame, flipTop, ::resolve) to FreeBand(plate.bottom, frame, flipBottom, ::resolve)
+    }
     private val upperBand: ComposedBand?
     private val lowerBand: ComposedBand?
     private val number=frame.toString()
@@ -98,6 +128,7 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
 
     fun ink(x: Int,y: Int,isTop: Boolean,width: Int,height: Int): Boolean {
         if(y !in 0 until height || x !in 0 until width) return false
+        free?.let { return (if (isTop) it.first else it.second).ink(x, y, width, height) }
         (if(isTop) upperBand else lowerBand)?.let { return it.ink(x,y,width,height) }
         val left=(width*.04).roundToInt()
         val right=(width*.82).roundToInt()
@@ -144,5 +175,66 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
             }
         }
         return EdgeMarkPattern.fromCells(128,12,cells)
+    }
+
+    private fun motifs(batch: Int, frame: Int, seed: Int, style: String): EdgeMarkPattern {
+        val palette = if (style == "staggered_blocks") listOf(
+            listOf(0 to 1, 3 to 2, 7 to 1), listOf(0 to 2, 4 to 1, 7 to 2), listOf(0 to 1, 3 to 1, 6 to 2), listOf(0 to 2, 4 to 2, 8 to 1),
+        ) else listOf(listOf(0 to 1, 3 to 3, 8 to 1), listOf(0 to 3, 5 to 1, 8 to 1), listOf(0 to 1, 3 to 1, 6 to 3), listOf(0 to 2, 4 to 3))
+        var state = 0x9E3779B9.toInt() + seed * 1664525 + batch * 1013904223 + frame * 69069
+        val row = BooleanArray(128)
+        repeat(12) { column ->
+            state = 1664525 * state + 1013904223
+            for ((offset, width) in palette[(state ushr 16) % palette.size]) {
+                val left = 4 + column * 10 + offset
+                row.fill(true, left, left + width)
+            }
+        }
+        return EdgeMarkPattern.fromCells(128, 12, BooleanArray(128 * 12) { row[it % 128] })
+    }
+}
+
+private class FreeBand(components: List<FreeEdgePlate.Component>, frame: Int, private val flip: Boolean,
+                       resolve: (FreeEdgePlate.Component, Int) -> SlotRaster) {
+    private data class Stamp(val x: Int, val y: Int, val right: Int, val bottom: Int, val ink: SlotRaster)
+    private val designs = components.flatMap { component -> component.placements(frame).map { (left, owner) ->
+        Stamp(left, component.y, left + component.width, component.y + component.height, resolve(component, owner))
+    } }
+    private var sized = emptyList<Stamp>()
+    private var lastWidth = 0
+    private var lastHeight = 0
+
+    fun ink(x: Int, y: Int, width: Int, height: Int): Boolean {
+        if (width != lastWidth || height != lastHeight) {
+            sized = designs.mapNotNull { (left, top, right, bottom, mask) ->
+                val a = Math.rint(left * width / 1000.0).toInt()
+                val b = Math.rint(top * height / 1000.0).toInt()
+                val c = Math.rint(right * width / 1000.0).toInt()
+                val d = Math.rint(bottom * height / 1000.0).toInt()
+                if (c <= a || d <= b) null else Stamp(a, b, c, d, mask.fit(c - a, d - b))
+            }
+            lastWidth = width
+            lastHeight = height
+        }
+        for ((left, top, right, bottom, mask) in sized) {
+            if (x !in left until right || y !in top until bottom) continue
+            val gx = (x - left) * mask.w / (right - left)
+            val gy = (y - top) * mask.h / (bottom - top)
+            if (if (flip) mask.ink(mask.w - 1 - gx, mask.h - 1 - gy) else mask.ink(gx, gy)) return true
+        }
+        return false
+    }
+}
+
+private fun directionStencil(style: String, leftward: Boolean): SlotRaster = SlotRaster(64, 64) { x, y ->
+    val px = if (leftward) 63 - x else x
+    val dy = kotlin.math.abs(y - 32)
+    fun chevron(tip: Int, length: Int) = dy <= length && kotlin.math.abs(px + dy - tip) <= 2
+    when (style) {
+        "arrow", "double_arrow" -> (px in 7..54 && dy <= 2) || chevron(55, 21) || (style == "double_arrow" && chevron(38, 21))
+        "chevron" -> chevron(27, 22) || chevron(51, 22)
+        "triangle" -> px >= 10 && dy <= 24 && px <= 55 - dy * 45 / 24
+        "outline_triangle" -> dy <= 24 && ((px in 8..12) || kotlin.math.abs(px - (55 - dy * 45 / 24)) <= 2)
+        else -> (px in 4..8 && dy <= 20) || (px in 6..34 && dy in 18..22) || chevron(57, 20)
     }
 }

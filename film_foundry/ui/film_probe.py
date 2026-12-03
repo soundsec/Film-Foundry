@@ -2,6 +2,7 @@
 import math
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.plot_labels import PlotLabels
 
 
 class ExposurePlot(QtWidgets.QWidget):
@@ -14,24 +15,31 @@ class ExposurePlot(QtWidgets.QWidget):
     def paintEvent(self, event):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        plot = self.rect().adjusted(36,14,-20,-36)
+        labels = PlotLabels(self)
+        # The first tick includes an inequality and needs more than one digit.
+        plot = labels.frame(('≤−6',), last_tick='4', rows=2)
+        p.setFont(labels.font)
         p.setPen(self.palette().text().color())
         p.drawRect(plot)
-        p.drawText(7,plot.top()+8,'1')
-        p.drawText(7,plot.bottom(),'0')
+        labels.beside(p, plot, plot.top(), '1')
+        labels.beside(p, plot, plot.bottom(), '0')
         for i,label in enumerate(('≤−6','-4','-2','0','2','4')):
-            x=plot.left()+i*plot.width()/5
-            p.drawText(round(x)-6,plot.bottom()+16,label)
-        p.drawText(plot.left()+plot.width()//2-16,plot.bottom()+32,'log₁₀ H')
+            labels.below(p, plot, i/5, label)
+        labels.below(p, plot, .5, 'log10 H', row=1)
         probe=self.probe
         if probe is None or probe.bins is None or probe.count!=probe.expected_pixels:
-            p.drawText(plot,QtCore.Qt.AlignmentFlag.AlignCenter,text('等待有完整逐层曝光记录的照片预览','Waiting for measured layer exposures'))
+            p.drawText(plot, QtCore.Qt.AlignmentFlag.AlignCenter | QtCore.Qt.TextFlag.TextWordWrap,
+                       text('等待有完整逐层曝光记录的照片预览','Waiting for measured layer exposures'))
             return
+        legend_step = labels.metrics.horizontalAdvance(f"L{len(probe.bins)}") + 2*labels.gap
         for i,counts in enumerate(probe.bins):
             colour=(QtGui.QColor.fromHsv((i*137+185)%360,155,200) if len(probe.bins)>3 else
                     QtGui.QColor(('#349ba9','#c35c9c','#c29532')[i] if len(probe.bins)>1 else '#888888'))
             p.setPen(colour)
-            p.drawText(plot.right()-32*(len(probe.bins)-i),plot.top()+18, f"L{i+1}")
+            x = plot.right() - legend_step*(len(probe.bins)-i)
+            if x >= plot.left():
+                p.drawText(QtCore.QRectF(x, plot.top()+labels.gap, legend_step, labels.metrics.height()),
+                           QtCore.Qt.AlignmentFlag.AlignCenter, f"L{i+1}")
             p.setPen(QtGui.QPen(colour,1))
             peak=max(1,int(counts.max()))
             for j,n in enumerate(counts):

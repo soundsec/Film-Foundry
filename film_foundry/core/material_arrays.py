@@ -33,6 +33,9 @@ def array_bounds(value):
     from .execution_topology import reference_execution_enabled
     cacheable=not reference_execution_enabled() and _immutable_storage(array)
     if not cacheable:return float(np.min(array)),float(np.max(array))
+    if array.size and not any(array.strides):
+        constant = float(array.flat[0])
+        return constant, constant
     key=id(array)
     signature=(array.dtype.str,array.shape,array.strides,array.__array_interface__['data'][0])
     with _bounds_lock:
@@ -55,3 +58,11 @@ def freeze_array(value):
     array=np.asarray(value,dtype=np.float32)
     if _immutable_storage(array):return array
     return np.frombuffer(array.tobytes(order='C'),dtype=np.float32).reshape(array.shape)
+
+
+def uniform_field(shape, value=0.):
+    """A spatially uniform float32 field backed by its immutable channel values."""
+    from .execution_topology import reference_execution_enabled
+    if reference_execution_enabled():
+        return np.full(shape, value, np.float32)
+    return np.broadcast_to(freeze_array(value), shape)

@@ -3,6 +3,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from film_foundry.app.preview_budget import Priority, preview_budget
+from film_foundry.app.material_selection import peel_preview_roles
 from film_foundry.app.selection_preview import SelectionPreviewSession
 from film_foundry.app.control import CancelFlag, WorkflowCancelled, WorkflowControl
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
@@ -10,7 +11,21 @@ from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 
 
-_POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix='selection-preview')
+selection_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='selection-preview')
+
+PEEL_VIEW_NAMES = {
+    'receiver': ('接收正片 · 反射', 'Receiver print · reflection'),
+    'donor_residue': ('揭膜供体 · 清理前', 'Peeled donor · before clearing'),
+    'silver_negative': ('揭膜负片 · 清理后透射', 'Cleared negative · transmission'),
+}
+
+
+def observation_choice():
+    combo = QtWidgets.QComboBox()
+    combo.setAccessibleName(text('胶卷预览方式', 'Film preview observation'))
+    combo.addItem(text('中性扫描 / 灯台', 'Neutral scan / light table'), True)
+    combo.addItem(text('推荐搭配', 'Recommended pairing'), False)
+    return combo
 
 
 def _release(state,session):
@@ -24,29 +39,47 @@ def _release(state,session):
 
 
 class SelectionPreview(QtWidgets.QWidget):
-    def __init__(self, dialog, choices, record_for_item, *, bank='material', base=None, source=None):
+    def __init__(self, dialog, choices, record_for_item, *, bank='material', base=None, source=None, invert_photo=False, allow_photo_inversion=True):
         super().__init__(dialog)
         self.choices=choices;self.record_for_item=record_for_item
         self.session=SelectionPreviewSession(bank=bank,base=base,source=source)
         self.future=None;self.control=None;self.epoch=0;self.closed=False;self.shown=False;self.reveal_pending=True
+        self.suspended = False
         self._lifetime={}
         self.cache=OrderedDict();self.failed=set();self.active=None;self.pixmap=None
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
-        self.target=QtWidgets.QComboBox();self.target.addItem(text('示例照片','Example photograph'),False)
+        self.target=QtWidgets.QComboBox();self.target.addItem(text('合成色卡','Synthetic colour chart'),'color24')
         if source:self.target.addItem(text('当前照片' if bank!='material' else '来源照片（第一张）','Current photograph' if bank!='material' else 'Source photograph (first)'),True)
-        self.target.addItem(text('合成色卡','Synthetic colour chart'),'color24')
         layout.addWidget(self.target)
+        self.invert_photo = QtWidgets.QCheckBox(text('曝光反相', 'Invert exposure'))
+        self.invert_photo.setToolTip(text('在曝光前反转照片或色卡的 RGB 通道。', 'Invert the photograph or chart RGB channels before exposure.'))
+        font = self.invert_photo.font()
+        font.setBold(True)
+        self.invert_photo.setFont(font)
+        self.invert_photo.setChecked(invert_photo and allow_photo_inversion)
+        self.invert_photo.setVisible(bank == 'material' and allow_photo_inversion)
+        layout.addWidget(self.invert_photo)
+        self.invert_photo.toggled.connect(self.reset)
+        self.observation = observation_choice()
+        layout.addWidget(self.observation)
+        self.observation.setVisible(bank == 'film')
+        self.observation.currentIndexChanged.connect(self.reset)
+        self.peel_view = QtWidgets.QComboBox()
+        self.peel_view.setAccessibleName(text('预览片体', 'Preview body'))
+        self.peel_view.setToolTip(text('切换右侧预览的片体。材料卡始终显示接收正片。', 'Choose the body shown in the large preview. Cards show the receiver print.'))
+        self.peel_view.hide()
+        layout.addWidget(self.peel_view)
+        self.peel_view.currentIndexChanged.connect(self.selection_changed)
         note=QtWidgets.QLabel(text('参考流程示意 · 240 px','Reference process · 240 px'));layout.addWidget(note)
-        note.setToolTip(text('固定比较种子。材料采用标准工序与推荐观察；冲洗和扫描预设与打开窗口时的其他参数组组合。只缩图，不额外简化计算；不是当前工作最终效果或原尺寸颗粒的保证。',
-            'Fixed comparison seed. Materials use standard processing and recommended observation; process/scan presets combine with the other banks captured when opened. Resized input, no extra reduction. Not a promise of the current work or full-size grain.'))
-        scope=QtWidgets.QLabel(text('示例照片用参考负片呈现负感印相材料。来源照片与色卡直接曝光。','The example photograph uses a reference negative for negative-working prints. Source photographs and charts expose the material directly.') if bank=='material' else text('与当前其他参数组组合；采用后以工作预览为准。','Combined with the other current parameter banks; check the work preview after applying.'))
+        note.setToolTip(text('采用固定种子和标准工序。','Fixed seed and reference process.'))
+        scope=QtWidgets.QLabel(text('色卡或首张照片经所选材料曝光、处理后预览。','Preview the chart or first photograph exposed and processed with the selected material.') if bank=='material' else text('与当前其他参数组组合；采用后以工作预览为准。','Combined with the other current parameter banks; check the work preview after applying.'))
         scope.setWordWrap(True);layout.addWidget(scope)
         self.canvas=QtWidgets.QLabel(text('选择材料或预设以预览','Select a material or preset'))
         self.canvas.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter);self.canvas.setMinimumSize(160,100)
         self.canvas.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Expanding)
         layout.addWidget(self.canvas, 1)
         self.canvas.installEventFilter(self)
-        self.status=QtWidgets.QLabel();self.status.setFixedHeight(self.status.fontMetrics().height());layout.addWidget(self.status)
+        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
         for widget in (self.target,note,scope,self.status):
             widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Fixed)
         self.canvas.setMaximumHeight(self.session.long_edge)
@@ -54,7 +87,6 @@ class SelectionPreview(QtWidgets.QWidget):
         choices.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
         choices.setMovement(QtWidgets.QListView.Movement.Static)
         choices.setWordWrap(True)
-        choices.setGridSize(QtCore.QSize(148, 136))
         choices.setIconSize(QtCore.QSize(108,72));choices.setSpacing(3)
         placeholder=QtGui.QPixmap(108,72);placeholder.fill(choices.palette().alternateBase().color())
         self.placeholder=QtGui.QIcon(placeholder)
@@ -79,10 +111,24 @@ class SelectionPreview(QtWidgets.QWidget):
     def prepare_rows(self):
         # Reserving the thumbnail space prevents the list / scroll position
         # from jumping as individual images arrive.
-        height=max(88,self.choices.fontMetrics().height()*3+12)
+        from film_foundry.ui.typography import ui_px
+        text_height = self.choices.fontMetrics().lineSpacing() * 3
+        height = max(136, self.choices.iconSize().height() + text_height + ui_px(14))
+        cell_width = ui_px(148)
+        if self.session.bank == 'material':
+            width = max(1, self.choices.viewport().width())
+            visible = sum(not self.choices.item(i).isHidden() for i in range(self.choices.count()))
+            columns = max(1, min(visible, width // ui_px(134)))
+            # IconMode wraps when a cell ends exactly at the right edge.
+            cell_width = max(1, (width - 1) // columns)
+        grid = QtCore.QSize(cell_width, height)
+        if self.choices.gridSize() != grid:
+            self.choices.setGridSize(grid)
+        card = QtCore.QSize(max(1, min(ui_px(156), cell_width - 4)), height - 4)
         for row in range(self.choices.count()):
             item=self.choices.item(row)
-            item.setSizeHint(QtCore.QSize(144,max(128,height)))
+            if item.sizeHint() != card:
+                item.setSizeHint(card)
             if item.icon().isNull():item.setIcon(self.placeholder)
 
     def selected_row(self):
@@ -90,14 +136,48 @@ class SelectionPreview(QtWidgets.QWidget):
         return self.choices.row(item) if item is not None and not item.isHidden() else -1
 
     def selection_changed(self,*_):
-        row=self.selected_row();self.pixmap=self.cache.get(row)
+        row=self.selected_row()
+        record = self.record_for_item(self.choices.item(row)) if row >= 0 and self.session.bank == 'material' else {}
+        self.observation.setVisible(self.session.bank == 'film' or record.get('family') == 'film')
+        roles = peel_preview_roles(record['material']) if record.get('family') == 'peel' else ()
+        if tuple(self.peel_view.itemData(i) for i in range(self.peel_view.count())) != roles:
+            previous = self.peel_view.currentData()
+            with QtCore.QSignalBlocker(self.peel_view):
+                self.peel_view.clear()
+                for role in roles:
+                    self.peel_view.addItem(text(*PEEL_VIEW_NAMES[role]), role)
+                if previous in roles:
+                    self.peel_view.setCurrentIndex(roles.index(previous))
+            self.peel_view.setVisible(bool(roles))
+        key = self.display_key()
+        self.pixmap=self.cache.get(key)
         if self.pixmap is None:
-            self.canvas.clear();self.canvas.setText(text('等待缩略预览…','Waiting for thumbnail…') if row>=0 else text('没有匹配项','No matching item'))
+            if key in self.failed:
+                message = text('此项暂不能预览','Preview unavailable')
+            elif row >= 0:
+                message = text('等待缩略预览…','Waiting for thumbnail…')
+            else:
+                message = text('没有匹配项','No matching item')
+            self.canvas.setText(message)
         else:self.fit()
         self.schedule()
 
+    def display_key(self):
+        row = self.selected_row()
+        role = self.peel_view.currentData()
+        return (row, role) if row >= 0 and role in ('donor_residue', 'silver_negative') else row
+
     def schedule(self,*_):
-        if not self.closed and self.isVisible():self.timer.start()
+        if not self.closed and not self.suspended and self.isVisible():self.timer.start()
+
+    def set_suspended(self, suspended):
+        self.suspended = suspended
+        if suspended:
+            self.timer.stop()
+            if self.control:
+                self.control.cancel()
+        else:
+            self.schedule()
 
     def visible_rows(self):
         viewport = self.choices.viewport().rect()
@@ -112,41 +192,53 @@ class SelectionPreview(QtWidgets.QWidget):
         return rows
 
     def tick(self):
-        if self.closed:return
+        if self.closed or self.suspended:return
         if self.reveal_pending:
             self.reveal_pending=False
             item=self.choices.currentItem()
             if item is not None and not item.isHidden():self.choices.scrollToItem(item)
         if self.future is not None and not self.future.done():return
         rows = self.visible_rows()
+        display = self.display_key()
+        keys = ([display] + rows)[:24] if isinstance(display, tuple) else rows
         if self.future is not None:
             future=self.future;self.future=None
-            epoch,row=self.active
+            epoch,key=self.active
+            row = key[0] if isinstance(key, tuple) else key
             try:
                 pixels=future.result()
                 if epoch==self.epoch and row<self.choices.count():
                     pixmap=ImageView.rgb_pixmap(pixels)
-                    self.cache[row]=pixmap;self.cache.move_to_end(row)
-                    self.choices.item(row).setIcon(QtGui.QIcon(pixmap))
+                    self.cache[key]=pixmap;self.cache.move_to_end(key)
+                    if isinstance(key, int):
+                        self.choices.item(row).setIcon(QtGui.QIcon(pixmap))
                     while len(self.cache)>24:
-                        old = next(key for key in self.cache if key not in rows)
+                        old = next(k for k in self.cache if k not in keys)
                         del self.cache[old]
-                        self.choices.item(old).setIcon(self.placeholder)
-                    if row==self.selected_row():self.pixmap=pixmap;self.fit()
+                        if isinstance(old, int):
+                            self.choices.item(old).setIcon(self.placeholder)
+                    if key==display:self.pixmap=pixmap;self.fit()
                     self.status.setText(text('缩略预览已更新','Thumbnail updated'))
             except WorkflowCancelled:pass
             except Exception as exc:
                 if epoch==self.epoch:
-                    self.failed.add(row);self.status.setText(text('预览失败（悬停查看）','Preview failed (hover for details)'));self.status.setToolTip(str(exc))
-                    if row==self.selected_row():self.canvas.setText(text('此项暂不能预览','Preview unavailable'))
+                    self.failed.add(key);self.status.setText(text('预览失败（悬停查看）','Preview failed (hover for details)'));self.status.setToolTip(str(exc))
+                    if key==display:self.canvas.setText(text('此项暂不能预览','Preview unavailable'))
         if not self.isVisible():self.timer.stop();return
-        row=next((r for r in rows if r>=0 and r not in self.cache and r not in self.failed),None)
-        if row is None:self.timer.stop();return
+        key=next((k for k in keys if k not in self.cache and k not in self.failed),None)
+        if key is None:self.timer.stop();return
+        row = key[0] if isinstance(key, tuple) else key
         record=deepcopy(self.record_for_item(self.choices.item(row)))
-        self.control=CancelFlag();self.active=(self.epoch,row)
+        if self.session.bank == 'film' or record.get('family') == 'film':
+            record['neutral_scan'] = self.observation.currentData()
+        if isinstance(key, tuple):
+            record['peel_preview_role'] = key[1]
+        if self.invert_photo.isChecked():
+            record['invert_photo'] = True
+        self.control=CancelFlag();self.active=(self.epoch,key)
         self.status.setText(text('后台计算缩略预览…','Rendering thumbnail…'))
         control = WorkflowControl(cancel_requested=self.control.requested)
-        self.future = _POOL.submit(preview_budget.run, Priority.THUMBNAIL, self.session.render, record, self.target.currentData(), control, check=control.check_cancel)
+        self.future = selection_pool.submit(preview_budget.run, Priority.THUMBNAIL, self.session.render, record, self.target.currentData(), control, check=control.check_cancel)
         self._lifetime.update(future=self.future,cancel=self.control)
 
     def fit(self):
@@ -157,8 +249,7 @@ class SelectionPreview(QtWidgets.QWidget):
         # Wrapped descriptions need their actual narrow-column height. Without
         # this, QVBoxLayout can overlap the canvas and status in a small dialog.
         widgets=[self.layout().itemAt(i).widget() for i in range(self.layout().count()) if self.layout().itemAt(i).widget() is not None]
-        preferred = min(240, max(100, self.window().height()-400))
-        if self.canvas.minimumHeight()!=preferred:self.canvas.setMinimumHeight(preferred)
+        widgets = [w for w in widgets if not w.isHidden()]
         height=sum(w.minimumHeight() if w is self.canvas else max(w.minimumSizeHint().height(),w.heightForWidth(self.width()) if w.hasHeightForWidth() else w.sizeHint().height()) for w in widgets)
         height+=self.layout().spacing()*(len(widgets)-1)
         if height!=self.minimumHeight():self.setMinimumHeight(height)
@@ -172,7 +263,11 @@ class SelectionPreview(QtWidgets.QWidget):
         for row in range(self.choices.count()):self.choices.item(row).setIcon(self.placeholder)
 
     def eventFilter(self,obj,event):
-        if obj is self.canvas and event.type()==QtCore.QEvent.Type.Resize:self.fit()
+        if event.type()==QtCore.QEvent.Type.Resize:
+            if obj is self.canvas:
+                self.fit()
+            elif obj is self.choices.viewport() and self.session.bank == 'material':
+                self.prepare_rows()
         if obj is not self.canvas and event.type() in (QtCore.QEvent.Type.Show,QtCore.QEvent.Type.Resize):self.reveal_pending=True
         if obj is self._dialog and event.type()==QtCore.QEvent.Type.Show:self.shown=True
         if obj is self._dialog and self.shown and event.type() in (QtCore.QEvent.Type.Hide,QtCore.QEvent.Type.Close):self.stop()

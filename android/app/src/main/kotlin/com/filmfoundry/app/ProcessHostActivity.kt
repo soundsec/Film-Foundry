@@ -53,6 +53,9 @@ class ProcessHostActivity : ComponentActivity() {
     private lateinit var cameraSounds: com.filmfoundry.app.session.CameraSounds
     private var soundCue: com.filmfoundry.app.session.CameraSoundSynth.Cue? = null
     private val soundLabels = mutableMapOf<com.filmfoundry.app.session.CameraSoundSynth.Cue, () -> Unit>()
+    private val materialCamera = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) rollActions?.materialPhotoSaved()
+    }
     private val pickLanguage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) movieWorker.execute {
             val result=runCatching {
@@ -394,7 +397,7 @@ class ProcessHostActivity : ComponentActivity() {
         shell.settingsEntry("使用指南","Guide","拍摄、冲洗、观片与资源管理","Capture, develop, view and manage",MobileShell.Page.SETTINGS_GUIDE)
         val materialUnlock=com.filmfoundry.app.session.ExperimentalMaterialUnlock(this)
         val experimentalMaterials=shell.settingsShortcut("实验材料","Experimental materials","单张拍摄，选择材料后处理","Take one photo, choose a material, then process") {
-            startActivity(android.content.Intent(this, com.filmfoundry.app.ui.ExperimentalMaterialActivity::class.java))
+            materialCamera.launch(android.content.Intent(this, com.filmfoundry.app.ui.ExperimentalMaterialActivity::class.java))
         }
         val showExperimental={ experimentalMaterials.visibility=View.VISIBLE }
         val developmentPath=(applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0
@@ -437,12 +440,17 @@ class ProcessHostActivity : ComponentActivity() {
                 }
             })
         }
-        shell.action(about,"GitHub · soundsec/Film-Foundry","GitHub · soundsec/Film-Foundry") {
-            runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                android.net.Uri.parse("https://github.com/soundsec/Film-Foundry"))) }.onFailure {
-                android.widget.Toast.makeText(this,copy("无法打开链接，请检查浏览器","Could not open the link. Check your browser."),android.widget.Toast.LENGTH_SHORT).show()
+        fun openContact(action: String, uri: String) {
+            try {
+                startActivity(android.content.Intent(action, android.net.Uri.parse(uri)))
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(this, copy("没有可打开此链接的应用", "No app available to open this link."), android.widget.Toast.LENGTH_SHORT).show()
             }
         }
+        val repository = "https://github.com/soundsec/Film-Foundry"
+        shell.action(about,"项目仓库","Project repository") { openContact(android.content.Intent.ACTION_VIEW, repository) }
+        shell.action(about,"问题反馈 · GitHub Issues","Feedback · GitHub Issues") { openContact(android.content.Intent.ACTION_VIEW, "$repository/issues") }
+        shell.action(about,"反馈邮箱","Feedback email") { openContact(android.content.Intent.ACTION_SENDTO, "mailto:sec1132120330@gmail.com") }
         val tools=shell.card(MobileShell.Page.SETTINGS_TOOLS,"附加工具","Additional tools",
             "视频来源与材料母带独立存放，不占用静照胶卷的格位。","Video sources and material masters are separate from still-photo rolls.")
         tools.addView(TextView(this).apply { this.text=copy(

@@ -76,7 +76,7 @@ def test_stage_endpoints_preserve_navigation_sources_and_busy_task(desktop,tmp_p
     assert panel.pipeline_mode.get()=='full' and bar.endpoints['scan'].isChecked()
     assert panel._config()==original and panel._preview_revision==revision
     assert not panel.legacy_task_row.isVisible()
-    assert panel.develop_source_group.qt.title().endswith('重新冲洗')
+    assert panel.page_notes['develop'].qt.text().endswith('重新冲洗')
     for key,mode in (('film','expose'),('develop','develop'),('scan','full')):
         bar.endpoints[key].click()
         assert panel.pipeline_mode.get()==mode and bar.endpoints[key].isChecked()
@@ -84,7 +84,7 @@ def test_stage_endpoints_preserve_navigation_sources_and_busy_task(desktop,tmp_p
     bar.scan_menu.actions()[1].trigger()
     assert panel.pipeline_mode.get()=='scan' and panel.negative_path.get()==paths[0]
     assert not panel.scan_invert.get() and not panel.scan_remove_base.get()
-    assert bar.states['film']=='skip' and panel.develop_source_group.qt.title().endswith('跳过')
+    assert bar.states['film']=='skip' and panel.page_notes['develop'].qt.text().endswith('跳过')
     bar.endpoints['scan'].click()
     assert panel.pipeline_mode.get()=='full' and panel.input_path.get()==paths[0]
     assert panel.scan_remove_base.get() and panel._selected_photos==paths

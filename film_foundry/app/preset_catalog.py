@@ -8,6 +8,8 @@ from pathlib import Path
 CORE_FILM_PRESETS = frozenset({
     "clear_modern_negative",
     "warm_consumer_negative",
+    "portrait_color_negative",
+    "documentary_bw_negative",
     "vivid_balanced_negative",
     "cyan_shadow_warm_highlight_negative",
     "monochrome_push",
@@ -17,8 +19,25 @@ CORE_FILM_PRESETS = frozenset({
     "color_reversal_amber",
     "color_reversal_cobalt",
     "monochrome_fine_negative",
+    "monochrome_ortho_negative",
+    "monochrome_blue_sensitive_negative",
     "monochrome_reversal_graphic",
 })
+
+# Catalog placement only. The stock keeps its native color process for development.
+SPECIAL_FILM_PRESETS = frozenset({
+    "cyan_shadow_warm_highlight_negative", "blue_highlight_negative", "red_rich_negative",
+    "color_reversal_amber", "color_reversal_cobalt",
+    "monochrome_ortho_negative", "monochrome_blue_sensitive_negative",
+})
+
+FILM_GROUPS = ("color", "monochrome", "special")
+
+
+def film_catalog_sort_key(record):
+    return (record["polarity"] == "positive", FILM_GROUPS.index(record["group"]),
+            record["name"].casefold(), record["key"].casefold())
+
 
 CORE_SCANNER_PRESETS = frozenset({
     "neutral_scan",
@@ -26,6 +45,10 @@ CORE_SCANNER_PRESETS = frozenset({
     "warm_consumer_scan",
     "positive_transparency_scan",
     "chrome_saturated_scan",
+})
+
+# Retain exact lookup for saved sessions and explicit imports.
+ARCHIVED_SCANNER_PRESETS = frozenset({
     "amber_cyan_scan",
     "violet_night_scan",
     "acid_green_scan",
@@ -54,6 +77,8 @@ def is_internal_preset_name(name: str) -> bool:
 
 
 def is_listed_builtin(kind: str, key: str) -> bool:
+    if kind == "scanner" and key in ARCHIVED_SCANNER_PRESETS:
+        return False
     if kind == "develop" and key in CORE_DEVELOP_PRESETS:
         return True
     # high_contrast_push represents this pair in the extended picker.

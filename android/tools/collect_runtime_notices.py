@@ -78,7 +78,7 @@ def main():
             raise RuntimeError(f'Retain original upstream notice first: {name}')
     (dest/'DEPENDENCIES.txt').write_text('\n'.join(coordinates)+'\n', encoding='utf8')
     (dest/'runtime.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2)+'\n', encoding='utf8')
-    lines = ['# Android 0.1.0 runtime dependency inventory', '',
+    lines = ['# Android runtime dependency inventory', '',
              'Resolved from app:releaseRuntimeClasspath; metadata-only components are distinguished from runtime artifacts.',
              'Original POMs, including inherited licenses, are in poms/. Original archive notices are in artifact-notices/.',
              'Source URLs in runtime.json are upstream locations; BOM-only modules may have no source archive.', '',

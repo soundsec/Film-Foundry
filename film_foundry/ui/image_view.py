@@ -15,6 +15,7 @@ class ImageView(QtWidgets.QGraphicsView):
         self.source = None
         self._displayed_key = None
         self._fit_mode = True
+        self._display_ratio = self.devicePixelRatioF()
         self.setMinimumSize(180, 160)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Expanding)
         scene = QtWidgets.QGraphicsScene(self)
@@ -48,7 +49,20 @@ class ImageView(QtWidgets.QGraphicsView):
 
     @staticmethod
     def display_pixels(array):
-        return np.ascontiguousarray(np.clip(array, 0, 1)*255, dtype=np.uint8)
+        array = np.asarray(array)
+        pixels = np.empty(array.shape, dtype=np.uint8)
+        # Keep the working float buffer small even for a full-resolution exposure.
+        row_bytes = max(1, array[0:1].size * array.itemsize)
+        rows = max(1, (1024 * 1024) // row_bytes)
+        for start in range(0, len(array), rows):
+            block = array[start:start + rows]
+            clipped = np.clip(block, 0, 1)
+            if clipped.dtype.kind == 'f':
+                np.multiply(clipped, 255, out=clipped)
+                pixels[start:start + rows] = clipped
+            else:
+                pixels[start:start + rows] = clipped * 255
+        return pixels
 
     @staticmethod
     def rgb_pixmap(pixels):
@@ -60,15 +74,16 @@ class ImageView(QtWidgets.QGraphicsView):
     def pixmap(cls, array):
         return cls.rgb_pixmap(cls.display_pixels(array))
 
-    def show_array(self, array):
+    def show_array(self, array, *, preserve_view=False):
         pixels = self.display_pixels(array)
         pixmap = self.rgb_pixmap(pixels)
         preserve = self.source is not None and self.source.size() == pixmap.size() and not self._fit_mode
+        region = self._view_region() if preserve_view and not preserve else None
         self.source = pixmap
         self.pixels_changed.emit(pixels)
         self._sync_source()
         if not preserve:
-            self.fit()
+            self._restore_view_region(region)
 
     def clear_image(self, message=''):
         self.source = None
@@ -79,19 +94,30 @@ class ImageView(QtWidgets.QGraphicsView):
 
     def show_image(self,image,*,preserve_view=False):
         """Upgrade a preview without changing the inspected region or fitted view."""
-        previous=self.source
-        keep=preserve_view and previous is not None and not self._fit_mode
-        if keep:
-            center=self.mapToScene(self.viewport().rect().center())
-            relative=QtCore.QPointF(center.x()/previous.width(),center.y()/previous.height())
-            scale=self.transform().m11()*previous.width()/image.width()
+        region=self._view_region() if preserve_view else None
         self.source=QtGui.QPixmap.fromImage(image)
         self._sync_source()
-        if keep:
-            self.setTransform(QtGui.QTransform.fromScale(scale,scale))
-            self.centerOn(relative.x()*image.width(),relative.y()*image.height())
-            self.zoom_changed.emit(self.zoom_percent)
-        else:self.fit()
+        self._restore_view_region(region)
+
+    def _view_region(self):
+        if self.source is None or self.source.isNull() or self._fit_mode:
+            return None
+        # centerOn uses the viewport midpoint even when it lies between pixels.
+        viewport = self.viewport()
+        midpoint = QtCore.QPointF(viewport.width() * .5, viewport.height() * .5)
+        center = self.viewportTransform().inverted()[0].map(midpoint)
+        width, height = self.source.width(), self.source.height()
+        return center.x() / width, center.y() / height, self.transform().m11() * width
+
+    def _restore_view_region(self, region):
+        if region is None or self.source is None or self.source.isNull():
+            self.fit()
+            return
+        x, y, display_width = region
+        scale = display_width / self.source.width()
+        self.setTransform(QtGui.QTransform.fromScale(scale, scale))
+        self.centerOn(x * self.source.width(), y * self.source.height())
+        self.zoom_changed.emit(self.zoom_percent)
 
     def _sync_source(self):
         present = self.source is not None
@@ -154,6 +180,23 @@ class ImageView(QtWidgets.QGraphicsView):
             event.accept()
         else:
             super().mouseDoubleClickEvent(event)
+
+    def event(self, event):
+        changed = event.type() == QtCore.QEvent.Type.DevicePixelRatioChange
+        handled = super().event(event)
+        if changed and hasattr(self,"_display_ratio"):
+            ratio = self.viewport().devicePixelRatioF()
+            previous = self._display_ratio
+            self._display_ratio = ratio
+            if self.source is not None and previous != ratio:
+                if self._fit_mode:
+                    self.fit()
+                else:
+                    center = self.mapToScene(self.viewport().rect().center())
+                    self.scale(previous/ratio,previous/ratio)
+                    self.centerOn(center)
+                    self.zoom_changed.emit(self.zoom_percent)
+        return handled
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

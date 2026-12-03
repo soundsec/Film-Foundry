@@ -4,8 +4,6 @@
 
 This guide covers desktop installation, the gallery and single-window workbench, presets, test strips and density probes, export and hardware compute, CLI batch processing, and material movie masters. See the [Technical Reference](REFERENCE.en.md) for the formation model and complete parameter dictionary, and [Examples & Recipes](SHOWCASE.en.md) for visual comparisons.
 
-> **Version note**: This guide reflects the current desktop development source. The published 0.4.0 Alpha portable binary predates several newer interactions (such as the gallery-first workflow, 2D test strips, DNG decoding, and experimental material workspaces). See the [Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md) for exact differences.
-
 ## Table of Contents
 
 - [Installation and Launch](#start)
@@ -55,19 +53,24 @@ Download the portable package from GitHub Releases, extract it, and **keep the e
 
 ## Workbench and Daily Workflow
 
-### 1. Gallery entry, onboarding, and contextual help
+### 1. Gallery entry, onboarding, and specialty workflows
 
 - **Start in the gallery**: Import individual files or register source folders (indexed in place without moving originals). Double-click any item for read-only high-resolution viewing, ratings, favorites, and related-artifact inspection; select one or more images and click **Choose material, create work…** to open a workspace. All workspaces and full editors switch inside one main window while preserving drafts.
 - **First darkroom walkthrough**: On first launch, click **Start walkthrough** in the gallery to step through selection, exposure, development, scanning, and saving on a bundled sample photo. Confirmed parameter edits refresh the sample automatically (or click **Update sample**). Reopen anytime via **Tools → First Darkroom Workflow…**.
 - **Drag-and-drop & filters**: An empty gallery offers direct buttons for **Import photos… / Open negative or latent… / Electronic roll darkroom…**, or drop local photos, NPZ files, result records, or folders directly (folders index recursively in the background; open `.fffilm` / `.ffworkspace` directory bundles via *Open existing work…*). Detailed type, family, origin, and rating filters collapse under **Filters**, and batch actions appear once items are selected.
-- **Contextual guide (`? Page guide` / `F1`)**: Opens a context-aware help card with a read-only snapshot summarizing your active source, editable stages, output settings, or completed material steps. Navigation buttons inside the guide jump to controls without triggering computation or altering drafts.
+- **Shared toolbar & contextual guide**: Work, File, Materials & presets, FFC2 share codes, and Tools sit on the left; **Settings** and **? Page guide** (`F1`) stay pinned on the right to summarize your source, editable stages, output settings, or completed steps with direct jump buttons.
+- **Half-frame darkroom**: Choose **Work → Half-frame darkroom…** and pick frames in film order (two portraits join side by side, two landscapes join top to bottom, or pick **Independent half-frames** for mixed orientations).
+  - **Native pair**: Scales two photos into adjacent `18×24 mm` gates (`18 mm` gate on a `19 mm` pitch, leaving ~1 mm in the center and ~0.5 mm at each end) and exposes/develops them together as one negative sharing a single date imprint.
+  - **Post pair**: Develops and scans two frames separately before saving a single diptych, or pairs two existing optical NPZ files (preserving existing imprints). In the roll darkroom, select a developed frame and click **Scan pair…** to bring in its adjacent half-frame (1–2, 3–4, and so on).
+- **Continue a phone roll on desktop**: After sealing a roll on Android, export its latents from Rolls, keep the `.ffroll.json` manifest beside the exported latent NPZ files, and open it via **Electronic roll darkroom → Import roll…** to inspect frozen stock/reverse-loading flags and choose a desktop bath. Negatives or slides already developed on Android can be opened directly via **Open negative or latent…** in the gallery for read-only scanning.
 
-### 2. Material chooser, reference thumbnails, and favorites
+### 2. Material chooser, three-scene A/B comparison, and favorites
 
-Click **Choose material, create work…** or **Current material → Change…** on the film page to choose a family and stock/type with search and color/polarity/origin filters. Selecting a film stock automatically pairs its recommended development and scanner presets. The film material editor's **Build material…** also provides panchromatic, orthochromatic, and blue-sensitive B&W emulsion templates.
+Click **Choose material, create work…** or **Current material → Change…** on the film page to pick a family and preset (spanning 16 daily film stocks and 32 presets across seven experimental material families; see the [Material, Development, and Scanner Catalog](#presets)), with search and filters for polarity, category (Color, B&W, Special), and origin. Selecting a film stock pairs its recommended development and scanner presets automatically, and the material editor's **Build material…** provides panchromatic, orthochromatic, and blue-sensitive B&W templates.
 
-- **Reference-workflow thumbnails**: Material, development, and scanner choosers display 240 px reference thumbnails computed with a fixed comparison seed against the built-in **sample photo**, **synthetic color chart**, or your **current source image**. Built-in default pairings ship with precomputed reference thumbnails; custom combinations render in the background for visible items (they illustrate directional behavior rather than full-scale grain and never alter your active recipe).
-- **Disk thumbnail cache**: Chooser and gallery thumbnails cache locally (up to 128 MiB / 2048 entries, LRU eviction) across restarts. Clear anytime under **Settings → Cache & Info → Clear disk thumbnails** without touching originals, media, or saved work.
+- **Reference previews & exposure inversion**: Compare presets on either the **synthetic color chart** or your **first source photograph** (240 px long edge, fixed seed; default combinations hit the **94 bundled factory previews** immediately while custom combinations render in the background). **Invert exposure** above the preview starts off; enabling it inverts RGB channels prior to material exposure—useful for contact-printing positive digital photos onto negative-working paper, cyanotype, or Pt/Pd—and carries into the created workspace. On peel-apart stocks, switch the preview among **receiver print**, **peeled donor**, and (for silver positive/negative pairs) **cleared negative**.
+- **Pinned A/B & three-scene view**: Select a stock and click **Pin as A**, then pick another and click **Compare A/B…** to render matched 640 px references (film defaults to neutral scan or neutral light table, with a toggle for **Recommended pairing**). Click **Three-scene view** to compare **portrait, landscape, and architecture** scenes simultaneously (each row accepts a custom photo), open any pair for synchronized zoom/pan/region inspection, and click **Select B** to return and apply.
+- **Disk thumbnail cache**: Chooser and gallery thumbnails cache locally in SQLite (up to 128 MiB / 2048 entries, LRU eviction) across restarts. Clear anytime under **Settings → Cache & Info → Clear disk thumbnails** without touching originals, media, or saved work.
 - **Favorites & recent**: Filter choosers by **All / Favorites / Recent** (up to 512 favorites and 40 recent confirmations, stored by stable ID independent of UI language).
 
 ### 3. Tasks, stage bar, and recalculation scope
@@ -95,23 +98,13 @@ Select `.dng` files directly from the gallery. Desktop decodes black/white level
 - **Verified layouts**: Uncompressed and lossless-JPEG Bayer DNG, 3-channel Linear DNG, and single-channel monochrome DNG; other compressions and camera models depend on the installed LibRaw version.
 - **Keeping manufacturer color**: To retain a camera's RAW filter, film simulation, or vendor software look, apply it in the vendor's tool and export a 16-bit sRGB TIFF before importing. A dismissible notice appears on first RAW import/processing (with a *Don't show again* option).
 
-### 5. Lens filters and three-color separation
+### 5. Reverse loading, lens filters, gate insects, and three-color separation
 
-Under **Material & Exposure → Single / Batch Exposure → Lens filter and exposure**, set **Film orientation** to **Base toward lens**. On mobile, choose **Reverse loading** in **Load new film → More loading settings**. Compare a color negative at 0, +1 and +2 EV with fixed baths, a fixed scanner, and scan normalization off. The CLI accepts `--film-side base` and defaults to `emulsion`.
-
-Base-first loading mirrors the scene horizontally by default. Choose **Camera orientation** to keep the composition, or mirror vertically for a different flip axis. **Automatically compensate focus shift** starts off and tracks support thickness and refractive index when enabled. A positive manual correction moves focus toward the emulsion. The taking aperture changes defocus at equal integrated exposure.
-
-For custom stocks, select **Generic** reverse response. A support of optical density D transmits 10⁻ᴰ in each RGB band. Zero density gives full transmission, and equal densities attenuate all three bands equally. In a color negative, `clear_support_density_rgb` specifies the permanent support, capped per channel by the total base density. The remainder belongs to the processed mask. Silver monochrome and reversal stocks use their full `film_base_density_rgb` as permanent support. Tint affects the light reaching the emulsion during reverse exposure. Thickness and refractive index determine refocus.
-
-Load the [matched RED 125 reference recipe](../film_foundry/presets/harman_red_125_reference.json) for the calibrated carrier, standard negative process and fixed scan. Selecting **HARMAN RED 125 wedge reference** in the loading controls retains the current material and bath. The CLI accepts `--film-side base --rear-profile harman_red_125 --rear-mirror horizontal` and optionally `--rear-auto-refocus`.
-
-**Model scope**
-
-The generic path uses the unprocessed support, carbon backing and stock sensitivity. The matched recipe fits neutral RGB density to the HARMAN RED 125 (135) standard C41 wedge. Relative exposure places 18% gray at approximately 0.50 D net red density. The published red trace ends near log H 3.86 and the fitted table holds its last reading above that point. Blue cross-sensitivity and grain appearance are estimates. Absolute EI, other baths and chromatic patches require physical-film measurements. [Manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf)
-
-The geometry assumes a fixed lens-side rail and a paraxial residual of support thickness divided by refractive index. The manufacturer's 135 support is 125 µm thick. The estimated default index of 1.48 gives 84.46 µm of refocus. The blur uses physical pixel pitch and a separable approximation with the variance of a circular pupil. Scene mirroring is relative to factory marks in film coordinates.
-
-- **Lens filters**: Under **Material & Exposure → Single / Batch Exposure**, click **Lens filter & exposure conditions…** below the Exposure EV slider to pick Yellow, Orange, Red, Green, Blue, or Skylight. Enabling **neutral-light compensation** restores neutral total exposure while preserving color shifts or monochrome tonal separation; disabling it retains the filter's true light loss (disable scanner auto-normalization when comparing exposure loss). Selected filters freeze into the latent image.
+- **Reverse loading (base toward lens)**: Under **Material & Exposure → Single / Batch Exposure → Lens filter & exposure conditions…**, set **Film orientation** to **Base toward lens** (on mobile, enable **Reverse loading** under **Load new film → More loading settings**; CLI: `--film-side base`).
+  - **Mirroring & focus shift**: Base-first loading mirrors horizontally by default (or choose **Camera orientation** / **Vertical**; factory edge marks keep film coordinates). **Automatically compensate focus shift** starts off and tracks paraxial residual $d / n$ from support thickness and refractive index (e.g., `125 µm` at `n = 1.48` yields `84.46 µm`, or enter a manual µm shift; defocus scales with taking aperture at equal exposure).
+  - **Support transmission & HARMAN RED 125**: Generic reverse exposure attenuates incident light through the unprocessed permanent support ($10^{-D}$ per RGB band, using `clear_support_density_rgb` capped by total base on color negatives and full `film_base_density_rgb` on silver B&W/reversals) plus initial carbon backing. Load the [matched RED 125 reference recipe](../film_foundry/presets/harman_red_125_reference.json) for calibrated stock, standard C41, and fixed scan, or pick **HARMAN RED 125 wedge reference** inside loading controls (CLI: `--film-side base --rear-profile harman_red_125 --rear-mirror horizontal`, optional `--rear-auto-refocus`).
+- **Visible-light lens filters**: In the same **Lens filter & exposure conditions…** dialog, pick Yellow, Orange, Red, Green, Blue, Skylight, or custom RGB transmittance percentages. Enabling **neutral-light compensation** restores neutral total exposure while preserving color shifts or B&W tonal separation; disabling it retains true filter light loss (turn off scanner auto-normalization when comparing exposure loss). Selected filters freeze into the latent image.
+- **Gate insect silhouette library**: Expand **Gate dirt → Insect library** in the film workspace (or process editor) to hand-draw silhouettes or import transparent PNGs / high-contrast shapes (`user_presets/insects`), previewing **Small gnat**, **Normal**, and **Large moth** sizes on the full scene and a fixed loupe crop. Click **Use selected shape** and enable **Insects** for exposure; resetting gate identity changes placement and angle, and workspaces/FFC2 codes embed the chosen silhouette.
 - **Three-color separation & registration**: Open **Work → Three-Color Separation & Composite** to expose one photo into three R/G/B monochrome negatives, or load three already-developed B&W media in R, G, B order. Switch to **Composite** to adjust per-channel pixel offsets and exposure, then export a 16-bit color PNG, parameter record, and three independently rescannable NPZ files.
 
 ```bash
@@ -120,17 +113,17 @@ python -m film_foundry.app.cli separations scene.jpg --seed 19 --output Tricolou
 python -m film_foundry.app.cli separations red.darkroom_negative.npz green.darkroom_negative.npz blue.darkroom_negative.npz --red-offset 2 0 --output Registered
 ```
 
-> **Model scope**: Lens filters use visible-light linear RGB transmittances, with Skylight providing gentle visible warming; they do not model measured vendor filter spectra, UV, or infrared imaging.
+> **Model scope**: The matched RED 125 recipe fits neutral RGB density to the published 135 C41 wedge ([manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf), 18% gray at ~0.50 D net red density, holding the final reading above $\log_{10} H \approx 3.86$), with estimated blue cross-sensitivity and grain. Lens filters use visible-light linear RGB transmittances and do not model vendor filter spectra, UV, or IR.
 
 <a id="coatings"></a>
 
 #### Emulsion layers, spectral response and grain
 
-In **Material & format**, select **Layered response** to expose each emulsion separately. It starts enabled for stocks with distinct layer data. Clear it to use the stock’s effective records. Hover over a disabled control to see which data or processing stage it requires. The same switches are available under **Job model**.
+New film workspaces start with the stock’s effective response. For stocks with distinct layer data, select **Layered response** under **Material & format** to expose each emulsion separately. Hover over a disabled control to see which data or processing stage it requires. Set **Independent grain per coating** under **Development → Grain & halation**. Both switches are available under **Job model**.
 
-![Desktop layer controls in the Chinese interface. Layered response is on and independent grain is off.](images/coating-workspace.png)
+![Film coatings editor with the layer stack and color chart](images/desktop-0.5.0/coatings.en.png)
 
-1. Load **Clear Modern Negative**, open **Material editor → Edit 7 coatings…**, and select an emulsion. Its speed shifts exposure in EV, its amount sets the initial halide load, and its development rate controls how it responds to the bath. A filter row attenuates light reaching subsequent layers. A support row places the base between emulsions for a double-sided stock.
+1. Load **Clear Modern Negative**, open **Material and format → Coatings…**, and select an emulsion. The preview shows the current photograph or a diagnostic target at 240 or 480 px. Edit the selected layer’s R, G and B values individually. Choose **Edit spectrum…** to drag a point or type its coordinates. Release to update the preview, double-click to add a point, or right-click an interior point to remove it. Return to **Coatings** or apply directly. Cancel discards the entire draft. Its speed shifts exposure in EV, its amount sets the initial halide load, and its development rate controls how it responds to the bath. A filter row attenuates light reaching subsequent layers. A support row places the base between emulsions for a double-sided stock.
 2. To compare RGB and spectral exposure, keep the baths, scan and seed fixed. The Spectrum menu can build a response from the current stock’s RGB sensitivities or load a measured profile. With spectral lift enabled, custom emulsion sensitivities and filter transmission curves operate over 380–780 nm. RGB exposure uses the RGB weights and filter densities. Both choices retain the authored layer curves.
 3. Enable grain during development, then compare **Independent grain per coating** off and on. By default, color film combines a shared texture with fluctuations per color record. Independent grain forms a texture from each emulsion’s retained dye or silver and costs more as layer count increases. A saved layered latent can be developed again with either grain setting. Its exposure records stay fixed.
 
@@ -148,12 +141,15 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
   - **Materials & Presets**: Preset Manager, full resource editors, and recipe sharing;
   - **Tools**: Light table, video movie masters, density/exposure probe, full-scale local preview, shortcuts, and onboarding.
 - **Adaptive layout & memory**: Single- and dual-sidebar layouts keep extra space for the preview as windows widen. Splitter widths and histogram/viewing heights persist per layout and can be reset anytime via **Settings → Appearance & Layout → Reset window & panel layout**. Unfocused sliders, spinboxes, and closed combo boxes ignore scroll wheels to prevent accidental edits.
+- **Interface size**. Choose Standard or Large under **Global settings → Appearance & layout → Interface size**. The setting applies at the next launch. Text, common controls, and chart labels use shared desktop measurements, with Windows display scaling applied per monitor. Actual-pixel preview zoom has its own control.
 - **Control tiers & units**: Development offers **Common / Expected effect / By bath** tiers (each retaining its draft); scanning offers an independent **Show advanced controls** toggle (`F8` toggles the active tier on Develop or Scan). Numeric inputs display unit suffixes (`min`, `°C`, `EV`, `×`) inline with per-control reset buttons.
 - **Themes & language packs**: Choose Black & amber, Ivory, Slate, Silver, or custom colors and import community language packs under **Settings → Appearance & Layout** (see [Desktop Translation Guide](TRANSLATING.en.md)).
 - **Experimental material workspaces**:
   - Loading a source before formation shows a **Source preview · Not exposed** badge. The single-row adaptive step bar underlines the inspected step and marks currently executable steps with **●**; clicking a step inspects parameters without executing.
-  - **Peel-apart, integral instant, and daguerreotype** offer **Run standard steps with current parameters** before formation begins, while optional clean-up, gilding, and accident actions live under **Optional interventions**.
-  - **Photographic paper, cyanotype, and platinum/palladium** are negative-working by default and alert you without silently inverting positive photos; pick direct-positive paper or load an existing negative via *Optical source* for positive prints.
+  - **Peel-apart, integral instant, and daguerreotype** offer **Run standard steps with current parameters** before formation begins (built-in peel-apart stocks default to 180 s transfer), while optional clean-up, gilding, and accident actions live under **Optional interventions**.
+  - **Peel-apart negative recovery & brushing**: After separating either of the two silver positive/negative peel-apart stocks, click **Recover negative…** to brush-clean (adjusting radius, strength, hardness, wheel sizing, and holding `Shift` to inspect residual gel/silver loss) or quick-clear the donor on a light table, previewing contact prints via **Paper proof…** before sending the recovered negative directly into photographic paper, cyanotype, or Pt/Pd.
+  - **Dye-channel response & live comparison**: In color peel-apart and integral instant studios, open **Material → Dye channel response** to tune R / G / B sensitivity (+1 EV halves required exposure) and post-spread transfer rates; click **Compare adjustments…** to pin the starting material as A while tuning all six parameters live on B, then **Apply B channel settings**.
+  - Bright areas of a photograph usually print dark on negative-working paper, cyanotype, and platinum/palladium. Choose **Invert exposure** in the material selector or load an existing negative via **Optical source** to contact-print it. Direct-positive paper uses its own material response.
   - **Save state/medium** and **Export image** remain pinned at the bottom of the preview panel and operate independently.
 
 ### 7. Pinned controls, scan framing, and optical dodge/burn
@@ -166,6 +162,7 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
 
 ### 8. Previews, histograms, probes, and characteristic curves
 
+- **Preview processing** offers Quick preview and Job settings preview. Quick preview lists omitted incidents and spatial responses from the current recipe. Job settings preview uses the selected job algorithm and quality at preview dimensions.
 - **Responsive previews**: Auto-refresh is enabled by default. Dragging film sliders produces a fast 320 px draft and refines to the target long edge on release (default 900 px; configurable 480–1600 px and 100–800 ms delay under **Settings → Preview & Recovery**). Queue priority is strictly *interactive preview > test strips > thumbnails*. Right-click the canvas to change viewing backdrop color.
 - **Comparison & zoom**: Switch **Single / Side-by-side / Split (drag)**; in Single mode, hold the mouse button or `Space` to inspect the original. `100%` reflects preview pixels—use **Full-Scale Local Preview** to inspect output-resolution grain.
 - **Histogram & display clipping**: Supports **Sidebar · Compact** and **Below preview · Wide** layouts with Curve/Bar, Linear/Log, and Outline/Translucent/Solid modes plus any R/G/B/L combination (saved immediately). Corner triangles flag RGB channels hitting display `0 / 255`; click to toggle blue shadow / red highlight overlays (display clipping only, not RAW headroom).
@@ -219,17 +216,21 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
 
 ### Preset Manager and selective FFC2 sharing
 
-Open **Materials & Presets → Preset Manager** to filter, duplicate-edit (built-ins stay read-only), and selectively share materials, bath solutions, development processes, scanners, and exposure/edge presets:
+Choose **FFC2 share codes** at the top of the library or workbench to enter a code, share the current film recipe, or share selected presets from the preset library. You can save a received recipe before opening a film job.
 
-- **Share current / Share selected**: Generate a multi-item **FFC2 collection** or a legacy single-item-per-category code (for Android and CLI). External light-leak mask images are not embedded in parameter codes.
+Under **Materials & presets → Preset library**, you can search and filter materials, bath solutions, development processes, scanners, and exposure/edge presets. You can also edit a copy of a built-in preset.
+
+- **Share current / Share selected.** Generate a multi-item **FFC2 collection** or a legacy single-item-per-category code for older Android builds and the CLI. Current Android development builds accept collections in Settings. Coating stacks travel with materials, and `FFPL2:` plates can also be exchanged independently. [Phone workflow and execution scope](MOBILE_GUIDE.en.md#baths-and-recipes)
 - **Selective import**: Independently check **Keep in my presets** and **Apply to current work** per item (default Keep only; duplicates auto-number; frozen stages allow Keep only). Processes embed their bath solutions and do not rely on matching local filenames.
 
+<a id="preset-screens"></a>
+
 <details>
-<summary>Historical 0.4.0 observation and material-editor screenshots</summary>
+<summary>View the preset library and import controls</summary>
 
-![Observation and curves](images/desktop-0.4.0/observe-light.png)
+![Preset library](images/desktop-0.5.0/presets.en.png)
 
-![Material editor component](images/desktop-0.4.0/material-component.png)
+![Keep and Apply controls for each imported item](images/desktop-0.5.0/receive.en.png)
 
 </details>
 
@@ -239,14 +240,28 @@ Open **Materials & Presets → Preset Manager** to filter, duplicate-edit (built
 
 ## Material, Development, and Scanner Catalog
 
-The daily desktop catalog offers **12 film stocks, 5 development programs, and 9 scanner/interpreter presets**. Enable **Show more film variants / style variants / bath recipes** for additional stocks, scanner-channel compensation, and specialty baths. User presets and the current selection remain visible.
+Desktop and mobile share the same daily film catalog: **16 daily film stocks** (24 with the seasonal collection unlocked), **5 daily development programs**, **5 daily scanner/interpreter presets**, and **32 presets** across seven non-film experimental material families. Enable **Show more film variants / style variants / bath recipes** for all 21 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
 
-| Material family | Daily stocks |
+| Film category | Daily stocks (16) |
 | --- | --- |
-| Color negative | Clear Modern, Warm Consumer, Vivid Balanced, Cyan Shadow Warm Highlight |
-| B&W negative | High Contrast (CLI key `monochrome_push`), Monochrome Fine |
-| Color reversal | Standard Reversal, Vivid, Amber Warm, Cobalt Cool |
-| B&W reversal | Neutral Fine, Hard Coarse |
+| Negative · Color | Clear Modern, Warm Consumer, Vivid Balanced, Soft Shoulder Portrait |
+| Negative · B&W | Fine Grain, Documentary Midtone, High Contrast (CLI key `monochrome_push`) |
+| Negative · Special | Cyan Shadow Warm Highlight, B&W negative · Orthochromatic response, B&W negative · Blue-sensitive response |
+| Reversal · Color | Standard Reversal, Vivid |
+| Reversal · B&W | Neutral Fine, Hard Coarse |
+| Reversal · Special | Amber Warm, Cobalt Cool |
+
+**Soft Shoulder Portrait** gives cheeks and foreheads a warm blush with a broad highlight shoulder for smooth roll-off on skin and pale clothing. **Documentary Midtone** sits between Fine Grain and High Contrast in contrast and silver grain strength for everyday street work, while **Orthochromatic** and **Blue-sensitive** reproduce red-blind and blue-only monochrome spectral separation.
+
+| Experimental family | Built-in presets (32 total) |
+| --- | --- |
+| Peel-apart (6) | Colour peel-apart, Soft colour, Warm daylight, Cool shade, B&W positive / negative, Dense silver positive / negative |
+| Integral instant (6) | Colour instant, Rich colour, Cream colour, Cool colour, B&W instant, Soft monochrome |
+| Daguerreotype (3) | Daguerreotype, Mirror-polished plate, Satin-grain plate |
+| Photographic paper (8) | Variable-contrast B&W, Graded B&W, Warm matte fibre, Hard glossy RC, Direct-positive, Chromogenic colour, Soft matte colour, Rich glossy colour |
+| Wet plate (3) | Glass negative, Ambrotype, Tintype |
+| Cyanotype (3) | Cyanotype paper, Deep blue contrast, Soft brush-coated |
+| Platinum / palladium (3) | Platinum / palladium paper, Platinum-rich neutral, Palladium-rich warm |
 
 | Development catalog | Included processes |
 | --- | --- |
@@ -261,9 +276,9 @@ The daily desktop catalog offers **12 film stocks, 5 development programs, and 9
 | Negative · Color · Channel Compensation (more style variants) | Explicit scanner-side blue/green compensation |
 | Negative · B&W · Neutral Scan | Monochrome negative interpretation |
 | Positive · Neutral Light Table | Standard slide viewing baseline |
-| Vivid Positive / Amber Cyan / Violet Night / Acid Green / Cobalt Red | Five stylized observation looks |
+| Chrome Vivid | Higher saturation and contrast |
 
-**Reference Soft** and **Reference Deep** in the tone editor replace the output tone curve on any scanner preset. The daily mobile catalog offers 14 stocks, including orthochromatic and blue-sensitive B&W. For a newly loaded roll, choose **Standard · match this film** to use its native process. The standalone recipe editor also offers fixed programs for use across rolls. On a silver B&W roll, **No image on this roll** groups processes that bleach away the silver image. Select one to inspect the processed base.
+**Reference Soft** and **Reference Deep** in the tone editor replace only the output tone curve on any scanner preset. On mobile, choose **Standard · match this film** on a sealed roll to run its native process (the standalone recipe editor also offers fixed programs across rolls); processes that bleach away silver on a dye-free B&W roll are grouped under **No image on this roll** for base-inspection experiments.
 
 ---
 
@@ -339,6 +354,8 @@ See [Performance & Compute Strategy](REFERENCE.en.md#performance) for architectu
 
 Configure backend (`CPU` / `Auto` / `CUDA` / `OpenCL`) and CPU thread cap (default CPU, Auto up to 4 threads) under **Settings → Compute**, restarting the workbench to apply.
 
+For NVIDIA acceleration in the Windows portable release, close Film Foundry and copy the matching `FilmFoundry-CUDA` folder beside `FilmFoundry.exe`. Select CUDA in Compute settings and restart. The GUI and CLI share the component. Close the app and move the folder out to uninstall it.
+
 - **CLI launcher & diagnostics**:
   ```bash
   python -m film_foundry.tools.run_compute_desktop --compute auto --diagnose
@@ -362,7 +379,92 @@ Configure backend (`CPU` / `Auto` / `CUDA` / `OpenCL`) and CPU thread cap (defau
 
 ## Command Line and Batch Processing
 
-Run from the repository root in the same Python environment (after `python -m pip install -e .`, you may also invoke `film-foundry` directly, or `python film_foundry/tools/run_foundry_cli.py`).
+The Windows portable build includes `FilmFoundryCLI.exe` alongside `_internal`. In a source environment, use `python -m film_foundry.app.cli`, `python film_foundry/tools/run_foundry_cli.py`, or `film-foundry` after installing the project. For the portable build, replace `python -m film_foundry.app.cli` in the examples below with the path to `FilmFoundryCLI.exe`.
+
+<a id="external-api"></a>
+
+### Call the desktop engine from another application
+
+Double-clicking `FilmFoundry.exe` starts only the desktop app. An external application starts its own `FilmFoundryCLI.exe` process on demand and exchanges JSON over standard input and output. A request can use `config_share` to supply an imaging recipe as an FFC2 code.
+
+From PowerShell in the portable folder, list the terminal commands and query the JSON API version.
+
+```powershell
+.\FilmFoundryCLI.exe --help
+.\FilmFoundryCLI.exe api info
+.\FilmFoundryCLI.exe api run --request .\request.json --progress
+```
+
+Example `request.json` (UTF-8). Relative paths resolve from the caller's working directory.
+
+```json
+{
+  "api_version": 1,
+  "command": "full",
+  "input_path": "input_images/photo.jpg",
+  "output_path": "outputs/scan.png",
+  "config_path": "recipe.json"
+}
+```
+
+An application can start a subprocess, write the same object as UTF-8 JSON to stdin, and close the input stream when done.
+
+```python
+import json
+import subprocess
+
+request = {
+    "api_version": 1,
+    "command": "full",
+    "input_path": r"C:\Photos\input.jpg",
+    "output_path": r"C:\Photos\output\scan.png",
+}
+process = subprocess.run(
+    [r"C:\FilmFoundry\FilmFoundryCLI.exe", "api", "run"],
+    input=json.dumps(request).encode("utf-8"),
+    capture_output=True,
+)
+response = json.loads(process.stdout)
+if process.returncode != 0:
+    raise RuntimeError(response["error"])
+print(response["result"]["output_path"])
+```
+
+- `api info` returns `api_version`, `app_version`, and `commands`. `api run` writes one JSON response to stdout. `--progress` writes stage reports to stderr.
+- Supply at most one of `config` (inline full recipe), `config_path` (full recipe file), or `config_share` (single-recipe `FFC2:` code). Omit all three for engine defaults.
+- On success, `ok` is `true` and `result` includes the actual `output_path`, `medium_path` when available, and an `artifacts` map of paths. On error, `ok` is `false` and `error` contains a stable `code`, a human-readable `message`, and `path` when available. Exit status is 0 for success, 2 for invalid requests, 1 for workflow or file errors, and 130 for cancellation.
+
+**Scope.** JSON API v1 handles one source file per call. `full` develops and scans a photo and writes the optical master. `expose` writes a latent archive, `develop` forms a medium from a photo, `develop_latent` develops a saved latent archive, `scan` observes a medium and writes an image, and `reexpose` exposes a new latent archive from a finished medium. Use an image filename for `full` and `scan`, an `.npz` file or destination directory for `expose`, `develop`, and `develop_latent`, and a `.darkroom_latent.npz` filename for `reexpose`. Use the CLI commands below for folder batches and material recipe replay.
+
+Exposure and development requests can also supply `frame_identity` (`roll_id` with `frame_id` or `frame_index`), `scaled_override` (allow scaling as configured), and `path_seed_offset` (unsigned 32-bit source seed offset). `reexpose` accepts `optical_relay` (optical transfer settings) and `source_body_id` (the source body within the medium).
+
+<a id="api-session"></a>
+
+#### Persistent calls and stage reuse
+
+Start `FilmFoundryCLI.exe api serve` and send one UTF-8 JSON object per line (JSON Lines). Each request includes `api_version`, a caller-supplied nonempty `request_id`, and `command`, followed by a newline. Requests run in order. Stdout contains one JSON response per request with the same `request_id`, `ok`, and either `result` or `error`. If the ID cannot be read, it is `null`. For example:
+
+```jsonl
+{"api_version":1,"request_id":"1","command":"info"}
+{"api_version":1,"request_id":"2","command":"load_photo","input_path":"input_images/photo.jpg","config":{"output":{"render_long_edge":640}}}
+```
+
+`api info` lists the file commands and `session` capabilities. The `info` command in `api serve` returns the same information inside `result`. File commands also work over the stream with their usual paths and a `request_id`. Session-specific commands are listed below.
+
+| `command` | Request fields and results |
+| --- | --- |
+| `validate_config` | Supply a recipe source. The engine reads and returns the normalized `config` using its existing rules. |
+| `measure_curve` | Forms and measures a neutral step wedge with the current recipe. Returns `log_h`, `densities_rgb`, `unexposed_rgb`, a `positive` polarity flag, and `thresholds` (`toe`, `shoulder`, `slope`) when available. |
+| `load_photo` | Supply `input_path`. Reads the photo with the recipe's input color and size settings and returns a `handle`, width, and height. |
+| `load_latent` / `load_medium` | Supply `input_path` for a film latent archive or optical-medium NPZ. Returns the corresponding handle. |
+| `expose` | Supply the photo's `input_handle`. Returns a new latent `handle`. Reuse the photo for other materials or exposure settings. |
+| `develop_latent` | Supply a latent `input_handle`. Returns a new medium `handle`, `polarity`, and `resolved_seed`. Reuse a latent for independent development branches. |
+| `scan` | Supply a medium `input_handle`. Returns `image_png_base64` (8- or 16-bit sRGB PNG), width, height, `bit_depth`, medium polarity, and the scan interpreter. Submit new scanner settings to observe the same medium again. |
+| `release` | Supply `input_handle` to release an object. A released handle returns `unknown_handle` when referenced. |
+
+Session recipes accept `config`, `config_path`, or `config_share`. Use matching input ICC and size settings for `load_photo` and subsequent `expose` calls on that handle. Exposure freezes the material fields. Each development branch takes its bath settings from its own recipe, and path-based randomness uses the source path recorded for the latent handle. Session scans observe the medium itself and apply output orientation and bit depth. Close stdin to end the session and release its resources. `--progress` sends progress to stderr; `Ctrl+C` while work is running requests cancellation and ends the session.
+
+**Scope.** Handles are local to the running subprocess. The input limit is 8 MiB per line. The session retains up to 64 handles and 256 MiB of stage arrays. On `session_capacity`, release an object and retry. Temporary computation memory depends on recipe and image size. The CLI below covers existing experimental-material file batching and replay.
 
 ### Single image with a saved recipe
 

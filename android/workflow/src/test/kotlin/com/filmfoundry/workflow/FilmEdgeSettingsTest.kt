@@ -120,7 +120,7 @@ class FilmEdgeSettingsTest {
         val custom=FilmEdgeSettings.create("half",true,"STOCK","  my roll  ")
         assertEquals("MY ROLL",custom["stock_label"]);assertEquals("half_frame",custom["format_key"])
         val plan=FormedFilmBorder.prepare(PhoneReducedKernel(),mapOf("film_border" to custom,"frame_identity" to mapOf("frame_index" to 12)),240,160)!!
-        assertEquals("MY ROLL 12",plan.record()["label"])
+        assertEquals("MY ROLL 06",plan.record()["label"])
         val next=FilmEdgeSettings.create("6x6",true,"STOCK",marks=false)
         assertEquals("120",next["format_key"]);assertEquals("STOCK",next["stock_label"]);assertEquals(false,next["factory_marks"])
         assertEquals("MY ROLL",custom["stock_label"])
@@ -166,7 +166,7 @@ class FilmEdgeSettingsTest {
     }
 
     @Test fun laserMarkResponseDependsOnTheStockBeforeObservation() {
-        val w=180;val h=120;val k=PhoneReducedKernel()
+        val w=480;val h=320;val k=PhoneReducedKernel()
         val pattern=EdgeMarkPattern.fromCells(32,8,BooleanArray(256) { it%32 in 8..10 && it/32 in 2..5 }).encode()
         val border=FilmEdgeSettings.create("135",true,"TEST",patternSettings=mapOf("factory_pattern_top" to pattern,"factory_mark_type" to "laser"))
         val recipe=mapOf<String,Any?>("film_border" to border,"film" to mapOf("halation_strength" to 0.0,"emulsion_mtf_strength" to 0.0))

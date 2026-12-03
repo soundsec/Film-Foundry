@@ -31,8 +31,15 @@ class SeparationDialog(QtWidgets.QDialog):
         layout = QtWidgets.QHBoxLayout(self)
         self.viewer = ImageView()
         layout.addWidget(self.viewer, 1)
-        side = QtWidgets.QVBoxLayout()
-        layout.addLayout(side)
+        sidebar = QtWidgets.QScrollArea()
+        sidebar.setWidgetResizable(True)
+        sidebar.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        sidebar.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel = QtWidgets.QWidget()
+        side = QtWidgets.QVBoxLayout(panel)
+        side.setContentsMargins(0, 0, 0, 0)
+        sidebar.setWidget(panel)
+        layout.addWidget(sidebar)
         self.settings = QtWidgets.QWidget()
         self.settings.setMaximumWidth(325)
         side.addWidget(self.settings)
@@ -49,7 +56,13 @@ class SeparationDialog(QtWidgets.QDialog):
         photo_page = QtWidgets.QWidget()
         photo_box = QtWidgets.QVBoxLayout(photo_page)
         photo_box.setContentsMargins(0, 0, 0, 0)
-        photo_box.addWidget(self.photo_button)
+        photo_row = QtWidgets.QHBoxLayout()
+        self.photo_name = QtWidgets.QLabel()
+        self.photo_name.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.photo_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        photo_row.addWidget(self.photo_name, 1)
+        photo_row.addWidget(self.photo_button)
+        photo_box.addLayout(photo_row)
         stock = QtWidgets.QLabel(text("感光材料 · ", "Stock · ") + self.config.film.name)
         stock.setWordWrap(True)
         photo_box.addWidget(stock)
@@ -121,6 +134,8 @@ class SeparationDialog(QtWidgets.QDialog):
         self.stop.clicked.connect(lambda: self.flag.cancel())
         side.addWidget(self.stop)
         self.stop.hide()
+        sidebar.setFixedWidth(max(panel.minimumSizeHint().width(), self.settings.maximumWidth()) +
+                              sidebar.verticalScrollBar().sizeHint().width())
         self.finished.connect(self._shutdown)
         QtWidgets.QApplication.instance().aboutToQuit.connect(self._shutdown)
         self._invalidate()
@@ -136,6 +151,12 @@ class SeparationDialog(QtWidgets.QDialog):
                 self.photo = Path(path)
             self._invalidate()
 
+    def use_photo(self, path):
+        if self.photo != path:
+            self.photo = path
+            if self.mode.currentIndex() == 0:
+                self._invalidate()
+
     def _inputs(self):
         return tuple(self.paths) if self.mode.currentIndex() else (self.photo,)
 
@@ -143,13 +164,17 @@ class SeparationDialog(QtWidgets.QDialog):
         self.plates = None
         for i in range(1, 4):
             self.view.button(i).setIcon(QtGui.QIcon())
-        self.viewer.clear_image(text("选择来源，生成预览", "Choose a source and generate a preview"))
-        for path, button, label in [(self.photo, self.photo_button, text("选择照片", "Choose photograph")),
-                                   *zip(self.paths, self.file_buttons, ("R", "G", "B"))]:
+        ready = all(self._inputs())
+        self.viewer.clear_image(text("点击「生成预览」查看分色效果", "Generate a preview to see the separations") if ready else
+                                text("选择来源，生成预览", "Choose a source and generate a preview"))
+        name = self.photo.name if self.photo else text("未选择照片", "No photograph selected")
+        self.photo_name.setText(self.fontMetrics().elidedText(name, QtCore.Qt.TextElideMode.ElideMiddle, 180))
+        self.photo_name.setToolTip(str(self.photo) if self.photo else name)
+        self.photo_button.setText(text("更换照片…", "Change photograph…") if self.photo else text("选择照片…", "Choose photograph…"))
+        for path, button, label in zip(self.paths, self.file_buttons, ("R", "G", "B")):
             button.setText(label if path is None else label + " · " + self.fontMetrics().elidedText(
                 path.name, QtCore.Qt.TextElideMode.ElideMiddle, 135))
             button.setToolTip(str(path) if path else label)
-        ready = all(self._inputs())
         self.preview.setEnabled(ready)
         self.save.setEnabled(ready)
         self.status.clear()

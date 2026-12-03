@@ -47,11 +47,7 @@ def snapshot_document(session,draft,*,title='',batch_paths=None):
     current=copy(session)
     current.source_info=deepcopy(session.source_info)
     current.scan_adjustments=deepcopy(session.scan_adjustments)
-    current.optical_reference=deepcopy(session.optical_reference)
-    if session.optical_source is not None:
-        from film_foundry.app.optical_cascade import source_reference
-        current.optical_reference=source_reference(session.optical_source,session.optical_relay,
-            body_id=session.optical_body_id,source_name=session.source_name)
+    current.optical_reference=session.optical_source_reference()
     # The projected linear source is already in image. Upstream material pools
     # are unnecessary to resume this document and are not silently re-read.
     current.optical_source=None
@@ -146,10 +142,7 @@ def save_material_workspace(path,documents,*,active=0,formation_precision=None):
             if formation is not None:material_families.save(directory/'formation.npz',formation,precision=formation_precision or session.storage_precision)
             if session.image is not None:
                 atomic_savez(directory/'exposure.npz',compression_level=1,parallel_compression=thread_count()>1,durable=True,image=session.image)
-            reference=session.optical_reference
-            if session.optical_source is not None:
-                from film_foundry.app.optical_cascade import source_reference
-                reference=source_reference(session.optical_source,session.optical_relay,body_id=session.optical_body_id,source_name=session.source_name)
+            reference=session.optical_source_reference()
             manifest['documents'].append({'family':session.kind,'title':document.title,'draft':draft,
                 'batch_paths':batch_paths,'sources':sources,
                 'formation':formation is not None,'exposure':session.image is not None,

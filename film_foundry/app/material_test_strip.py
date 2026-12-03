@@ -28,28 +28,29 @@ class MaterialStripSession:
             return self._cancel is not None and self._cancel.requested()
         control=WorkflowControl(cancel_requested=cancelled)
         control.check_cancel()
-        session=MaterialLabSession(self.kind);restore(session,self.snapshot)
-        fresh=session.state is None and session.group is None
+        session=MaterialLabSession(self.kind)
+        fresh=self.snapshot['state'] is None and self.snapshot['group'] is None
         operation=config['operation']
         # A single bounded formed result. Observation choices never own chemistry;
         # changes to any formation input invalidate it before allocating another.
         key=(config['material'],config['seed'],config['operations']) if fresh else (operation,config['operations'].get(operation))
-        if self.reuse and self._formed is not None and key==self._formed_key:
-            restore(session,self._formed)
-        elif fresh:
+        hit=self.reuse and self._formed is not None and key==self._formed_key
+        restore(session,self._formed if hit else self.snapshot)
+        if not hit:
             self._formed=None;self._formed_key=None
-            if session.image is None:raise ValueError('Load a source before making material trials')
-            if self.long_edge is not None:
-                if self._source is None:self._source=resize_to_long_edge(session.image,self.long_edge).copy()
-                session.image=self._source
-            session.source_info=deepcopy(session.source_info)
-            session.source_info['working_size']=list(session.image.shape[1::-1])
-            session.run_standard(config['material'],config['seed'],config['operations'],control=control)
-        elif operation is not None:
-            self._formed=None;self._formed_key=None
-            session.process(operation,config['operations'][operation])
+            if fresh:
+                if session.image is None:raise ValueError('Load a source before making material trials')
+                if self.long_edge is not None:
+                    if self._source is None:
+                        resized=resize_to_long_edge(session.image,self.long_edge)
+                        self._source=resized.copy() if resized is session.image else resized
+                    session.image=self._source
+                session.source_info['working_size']=list(session.image.shape[1::-1])
+                session.run_standard(config['material'],config['seed'],config['operations'],control=control)
+            elif operation is not None:
+                session.process(operation,config['operations'][operation])
         control.check_cancel()
-        if self.reuse and key!=self._formed_key:
+        if self.reuse and not hit:
             self._formed=capture(session);self._formed_key=deepcopy(key)
         session.scan_adjustments=deepcopy(config['scan'])
         image=session.preview(ViewingConditions(**config['view']),config['body'])

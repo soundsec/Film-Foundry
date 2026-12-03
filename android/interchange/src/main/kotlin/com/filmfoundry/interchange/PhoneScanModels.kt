@@ -9,11 +9,21 @@ object PhoneScanModels {
     const val CURRENT="phone_range_first_lamp_color_v4"
     const val NEUTRAL="phone_desktop_neutral_print_v5"
 
+    const val TRANSPARENCY="phone_desktop_transparency_v6"
+
+    fun transparency(recipe: Map<String,Any?>): Boolean {
+        val model=recipe[OPTION]
+        if(model!=null) return model==TRANSPARENCY
+        val scanner=recipe["scanner"] as? Map<*,*> ?: recipe
+        return desktopPrint(recipe) && scanner["invert_transmission"]==false &&
+            (scanner.containsKey("projection_black_adaptation") || scanner.containsKey("projection_white_softness"))
+    }
+
     fun desktopPrint(recipe: Map<String,Any?>): Boolean {
         val mapping=(recipe["scanner"] as? Map<*,*>)?.get("print_mapping_mode") ?: recipe["print_mapping_mode"]
         return when (recipe[OPTION]) {
             null -> mapping == "printlike"
-            NEUTRAL -> true
+            NEUTRAL,TRANSPARENCY -> true
             else -> false
         }
     }

@@ -256,8 +256,13 @@ def test_registered_perforations_show_actual_lamp_before_crop():
         cfg.scanner.transmission_light_temperature_k = kelvin
         lamp = linear_to_srgb(capture_optical_density(np.zeros((1,1,3), np.float32),
                  cfg.scanner, illuminant_rgb=transmission_illuminant_rgb(cfg.scanner)))[0,0]
+        np.testing.assert_allclose(scan_medium_output(film,cfg,'direct').output_srgb[y,x],lamp,atol=1e-6)
+        air = film.optical_density_rgb.copy()
+        centre = air.shape[0]//2, air.shape[1]//2
+        air[centre] = 0
+        inverted = scan_medium_output(replace(film,optical_density_rgb=air),cfg).output_srgb
+        np.testing.assert_allclose(inverted[y,x],inverted[centre],atol=1e-6)
         scan = scan_negative(film,cfg)
-        np.testing.assert_allclose(scan.output_srgb[y,x],lamp,atol=1e-6)
         optimized = scan_medium_output(film,cfg).output_srgb
         np.testing.assert_allclose(optimized,scan.output_srgb,atol=2e-6)
         np.testing.assert_allclose(scan_medium_output(replace(film,metadata=old),cfg).output_srgb,optimized,atol=2e-6)
@@ -302,7 +307,7 @@ def test_whole_strip_transport_keeps_gate_holes_and_frozen_orientation(mode):
     c.scanner.transmission_light_ev=-1.5
     lamp = linear_to_srgb(capture_optical_density(np.zeros((1,1,3),np.float32),c.scanner,
                          illuminant_rgb=transmission_illuminant_rgb(c.scanner)))[0,0]
-    scan = scan_medium_output(frozen,c).output_srgb
+    scan = scan_medium_output(frozen,c,'direct').output_srgb
     for x0,y0,x1,y1 in frozen.metadata["formed_film_rebate"]["perforation_windows_v1"]:
         x=int((x0+x1)*w/2)
         y=int(((.5*(y0+y1)+.14)%1)*h)

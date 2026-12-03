@@ -29,8 +29,14 @@ def border_snapshot(config, edge_rgb=None):
             del record[key]
     if record.get('factory_composition') is None:
         record.pop('factory_composition', None)
+    if not record['rebate_glow'] or record['rebate_glow_model']=='edge_scatter_v1':
+        del record['rebate_glow_model']
     if not record['rebate_glow']:
         del record['rebate_glow']
+    if not record['sprocket_wear']:
+        del record['sprocket_wear']
+    if record['rebate_pattern_seed'] is None:
+        del record['rebate_pattern_seed']
     if record['factory_mark_type'] != 'ink':
         del record['factory_ink_transmission_rgb']
     if edge_rgb is not None and np.any(edge_rgb):
@@ -62,6 +68,7 @@ def _border_config(record):
         raise ValueError('Unsupported film rebate exposure model')
     values.setdefault("lettering_size", "legacy" if "formation_mode" not in values else "format_mm")
     values.setdefault("factory_repeat", "per_gate")
+    values.setdefault("rebate_glow_model","edge_scatter_v1")
     values.setdefault("transport_axis", "horizontal")
     values.setdefault("strip_layout", "frame_layout_v1")
     return validate_film_border_config(FilmBorderConfig(**values))
@@ -109,6 +116,52 @@ def ink_density(coverage, transmission):
     return -np.log10(np.maximum(1e-6,1-np.clip(coverage,0,1)[...,None]*absorbed))
 
 
+def _edge_variation(config, width, side, effect, *, shifted=False):
+    """Interpolate a handful of strengths in strip coordinates, independently of render size."""
+    if config.rebate_pattern_seed is None:
+        return 1.
+    slot=_strip_number(config) or 1
+    phase=(np.arange(width,dtype=np.float32)+.5)/width
+    if shifted:
+        phase-=config.loading_offset
+    half=half_frame_plate(config)
+    if half:
+        slot,offset=half
+        phase=(phase+offset)*.5
+    count=max(4,min(64,(config.sprocket_count or 8)*(2 if half and config.sprocket_count else 1)))
+    knots=np.linspace(0,1,count+1)
+    strength=np.empty(width,np.float32)
+    for delta in (-1,0,1):
+        selected=(phase>=delta)&(phase<delta+1)
+        if selected.any():
+            seed=[config.rebate_pattern_seed,config.factory_batch,max(0,slot+delta),side,effect]
+            values=np.random.default_rng(seed).uniform(.55,1.18,len(knots))
+            strength[selected]=np.interp(phase[selected]-delta,knots,values)
+    return strength
+
+
+def sprocket_wear_field(config, holes):
+    """Pressure from transport teeth strips emulsion on one lip of each aperture."""
+    if not config.sprocket_wear or not holes.any():
+        return None
+    rows, width = holes.shape
+    reach = max(1, round(rows * .018))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*reach+1, 2*reach+1))
+    anchor = (2*reach if config.advance_direction == 'right' else 0, reach)
+    wear = np.zeros_like(holes)
+    x = np.arange(width, dtype=np.float32) / max(1,rows//2)
+    phase = float(_strip_number(config) or 1)
+    for side, aperture in enumerate(np.split(holes,2)):
+        shoulder = cv2.dilate(aperture,kernel,anchor=anchor,borderType=cv2.BORDER_REPLICATE)
+        shoulder = cv2.GaussianBlur(shoulder,(0,0),max(.45,reach*.42),borderType=cv2.BORDER_REPLICATE)
+        y = np.arange(len(aperture),dtype=np.float32)[:,None]/len(aperture)
+        pressure = .65 + .35*np.sin(6*y + np.sin(2.7*x + phase + side*1.8))
+        pressure=np.minimum(1.,pressure*_edge_variation(config,width,side,0,shifted=True))
+        lip = np.maximum(shoulder-aperture,0) * pressure * config.sprocket_wear
+        wear[side*(rows//2):(side+1)*(rows//2)] = lip
+    return wear
+
+
 def _glow_field(config, dose, holes, rows):
     """Two narrow strips; box integration is independent of the filter radius."""
     glow = np.empty_like(dose)
@@ -121,8 +174,15 @@ def _glow_field(config, dose, holes, rows):
     for start in (0,rows):
         band = slice(start,start+rows)
         aperture = holes[band]
-        rim = scatter(aperture, radius)*(1-aperture)*1.6
-        field = rim + .55*(edge if start==0 else edge[::-1])[:,None]
+        if config.rebate_glow_model=='edge_scatter_v1':
+            rim = scatter(aperture,radius)*(1-aperture)*1.6
+            edge_gain = .55
+        else:
+            rim = (1-aperture)*(1.85*scatter(aperture,radius) + .32*scatter(aperture,2*radius))
+            edge_gain = .78
+        field = rim + edge_gain*(edge if start==0 else edge[::-1])[:,None]
+        if config.rebate_pattern_seed is not None:
+            field *= _edge_variation(config,field.shape[1],int(start!=0),1)
         if laser and beam:
             marks = dose[band]
             skirt = scatter(marks,max(1,round(radius*config.factory_mark_spread)))
@@ -360,7 +420,10 @@ def form_film_border(medium, config, snapshot, program_kind):
     if ink:
         optical_strip += pigment
     coverage = 1 - np.clip(dose, 0, 1) if etched else None
-    if etched:
+    wear = sprocket_wear_field(border, holes)
+    if wear is not None:
+        coverage = (1-wear) if coverage is None else coverage*(1-wear)
+    if coverage is not None:
         from film_foundry.core.emulsion_integrity import mix_density
         final = response.process_result.final_medium
         support = np.asarray(final.clear_support_density_rgb if final.clear_support_density_rgb is not None
@@ -372,7 +435,7 @@ def form_film_border(medium, config, snapshot, program_kind):
     if layers is None:
         layers = response.density_rgb
     layer_strip = lookup(layers) * (1-holes[..., None])
-    if etched:
+    if coverage is not None:
         layer_strip *= coverage[..., None]
     kwargs = {name: surround(getattr(medium, name), layer_strip)
               for name in ('density_cmy', 'density_grain')}
@@ -400,15 +463,15 @@ def form_film_border(medium, config, snapshot, program_kind):
         strip_components = lookup(components) * (1-holes[..., None])
         zeros = np.zeros(dose.shape+(3,), dtype=np.float32)
         gate_coverage = spectrum.emulsion_coverage
-        if etched and gate_coverage is None:
+        if coverage is not None and gate_coverage is None:
             gate_coverage = np.ones(medium.frame_shape[:2], dtype=np.float32)
         surface = spectrum.post_process_density_rgb
         if ink and surface is None:
             surface = np.zeros(medium.frame_shape, dtype=np.float32)
         kwargs['spectral_medium'] = replace(
             spectrum, component_amounts=surround(spectrum.component_amounts, strip_components),
-            post_process_density_rgb=surround(surface, pigment*(1-holes[...,None]) if ink else zeros),
-            emulsion_coverage=surround(gate_coverage, coverage if etched else np.ones_like(dose)),
+            post_process_density_rgb=surround(surface, pigment*(1-holes[...,None])*(1-wear[...,None] if wear is not None else 1.) if ink else zeros),
+            emulsion_coverage=surround(gate_coverage, coverage if coverage is not None else np.ones_like(dose)),
             covered_density_rgb=surround(spectrum.covered_density_rgb, zeros))
     return record_strip(replace(medium, **kwargs), border, layout, label, snapshot)
 
@@ -429,7 +492,32 @@ def record_strip(medium, border, layout, label, snapshot):
                      'code_text': {'top'}, 'text_only': set(), 'roll_markings': set()}.get(border.factory_layout, {'top','bottom'})
     generated_sides = [spec.side for spec in layout.factory_edges
                        if spec.side in barcode_sides and not spec.pattern_code and border.factory_barcode != 'none']
-    if border.factory_composition is not None:
+    half = half_frame_plate(border)
+    factory_number = half[0] if half else _strip_number(border)
+    styles={border.factory_barcode}
+    payloads=None
+    if border.factory_composition and border.factory_composition.get("version")==2:
+        from film_foundry.contracts.edge_composition import barcode_occurrences
+        gate=500 if half else 1000
+        start=(half[1]*gate if half else 0)-round(border.loading_offset*gate)
+        end=start+gate
+        codes=[]
+        payloads=[]
+        for tile in range(start//1000,(end-1)//1000+1):
+            index=_adjacent_number(factory_number,tile)
+            a,b=max(0,start-1000*tile),min(1000,end-1000*tile)
+            for spec in layout.factory_edges:
+                for slot in border.factory_composition[spec.side]:
+                    if slot[0]!="barcode":
+                        continue
+                    for _,owner in barcode_occurrences(slot,index,a,b):
+                        codes.append((spec.side,slot[5]))
+                        if slot[5]=="code128c":
+                            payloads.append(f'{border.factory_batch:04d}{owner or 0:04d}')
+        payloads=list(dict.fromkeys(payloads))
+        generated_sides=list(dict.fromkeys(side for side,_ in codes))
+        styles={style for _,style in codes}
+    elif border.factory_composition is not None:
         generated_sides = [spec.side for spec in layout.factory_edges
                            if border.factory_barcode != "none" and
                            any(slot[0] == "barcode" for slot in border.factory_composition[spec.side])]
@@ -440,8 +528,9 @@ def record_strip(medium, border, layout, label, snapshot):
     if vertical:
         windows = [clockwise_window(rect) for rect in windows]
         rect = (rows, 0, rect[3], rect[2])
-    half = half_frame_plate(border)
-    factory_number = half[0] if half else _strip_number(border)
+    payload=f'{border.factory_batch:04d}{factory_number or 0:04d}' if 'code128c' in styles and generated_sides else None
+    if payloads is not None:
+        payload=payloads[0] if len(payloads)==1 else None
     metadata[FORMED_FILM_REBATE_KEY] = {
         **({'factory_window': {'frame': half[0], 'half': half[1]+1}} if half else {}),
         'transport_axis': border.transport_axis,
@@ -457,10 +546,11 @@ def record_strip(medium, border, layout, label, snapshot):
         'factory_light_color_rgb': list(border.factory_light_color_rgb),
         'factory_exposure_variation': border.factory_exposure_variation,
         'placement_model': 'strip_loading_offset_v1',
-        'block_pattern_model': 'fixed_motif_sequence_v1' if border.factory_barcode in {'blocks','staggered_blocks','paired_blocks'} else None,
+        'block_pattern_model': 'fixed_motif_sequence_v1' if styles & {'blocks','staggered_blocks','paired_blocks'} else None,
         'loading': {'offset_frames':border.loading_offset,
                     'adjacent_frame_number': _adjacent_number(_strip_number(border),-1 if border.loading_offset>0 else 1) if border.loading_offset else None},
-        'barcode': {'symbology':border.factory_barcode,'payload':f'{border.factory_batch:04d}{factory_number or 0:04d}' if border.factory_barcode=='code128c' and generated_sides else None,
+        'barcode': {'symbology':next(iter(styles)) if len(styles)==1 else 'mixed' if styles else 'none',
+                    'payload':payload, **({'payloads':payloads} if payloads is not None else {}),
                     'generated_sides':generated_sides,
                     'identifier_namespace':'film_foundry_batch_frame',
                     'custom_stencils_override':border.factory_composition is None and bool(border.factory_pattern_top or border.factory_pattern_bottom)},

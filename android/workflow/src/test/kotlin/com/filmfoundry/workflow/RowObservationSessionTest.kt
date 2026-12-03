@@ -10,6 +10,35 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 class RowObservationSessionTest {
+    @Test fun negativePerforationsFollowInversionAndDirectPerforationsShowLamp() {
+        val w=32; val h=24
+        val kernel=PhoneReducedKernel()
+        val source=RgbVolume(w,h,linearRgb=FloatArray(w*h*3) { .25f })
+        val formed=kernel.develop(kernel.expose(source,emptyMap()),emptyMap())
+        val hole=3*w+8; val reference=12*w+16
+        val density=formed.opticalDensityRgb.values.copyOf()
+        for (pixel in listOf(hole,reference)) density.fill(0f,pixel*3,pixel*3+3)
+        val rebate=mapOf("model" to FilmRebateGeometry.MODEL,"holes_per_row" to 1,"image_height" to 12,"rebate_rows" to 6,
+            "perforation_windows_v1" to listOf(listOf(.125,.04,.375,.23)))
+        val metadata=formed.metadata+(FilmRebateGeometry.KEY to rebate)
+        val optical=OpticalMaster(FloatNd(intArrayOf(h,w,3),density),metadata,formed.clearBaseOpticalDensityRgb)
+        val archive=DevelopedOpticalArchive(optical.opticalDensityRgb,metadata,optical.clearBaseOpticalDensityRgb)
+        root.resolve("gate.npz").toFile().writeBytes(NpzMediumArchive().writeDevelopedOptical(archive))
+        for (invert in listOf(true,false)) {
+            val recipe=mapOf("scanner" to mapOf("invert_transmission" to invert,"remove_base_mask" to false,
+                "scan_normalize" to false,"transmission_light_temperature_k" to 3200,"transmission_light_ev" to -1.5))
+            val preview=kernel.observe(optical,recipe).outputRgb.values
+            val rows=FloatArray(preview.size)
+            RowObservationSession.scan(io,"gate.npz",recipe,object: RowObservationSession.Output {
+                override fun begin(width: Int,height: Int) { assertEquals(w,width);assertEquals(h,height) }
+                override fun rows(start: Int,count: Int,rgb: FloatArray) { rgb.copyInto(rows,start*w*3) }
+            })
+            val expected=if(invert) preview.copyOfRange(reference*3,reference*3+3) else ScanPerforations.lamp(recipe)
+            assertArrayEquals(expected,preview.copyOfRange(hole*3,hole*3+3),1e-6f)
+            assertArrayEquals(expected,rows.copyOfRange(hole*3,hole*3+3),1e-6f)
+        }
+    }
+
     @Test fun unmeteredScanStreamsThroughOutputBackendWithoutRgbScratch() {
         val kernel=PhoneReducedKernel();val w=31;val h=23
         val master=kernel.develop(kernel.expose(RgbVolume(w,h,linearRgb=FloatArray(w*h*3) { (it%103)/70f }),emptyMap()),emptyMap())

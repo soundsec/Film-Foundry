@@ -20,6 +20,18 @@ def test_core_catalog_keeps_user_variants_and_old_lookup(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, "USER_FILM_PRESET_DIR", film_dir)
     monkeypatch.setattr(workflow, "USER_SCANNER_PRESET_DIR", scan_dir)
     assert set(workflow.film_preset_names(include_variants=False)) == CORE_FILM_PRESETS
+    groups = [(r["polarity"], r["group"]) for r in workflow.film_preset_catalog(include_variants=False)]
+    order = [(p, g) for p in ("negative", "positive") for g in ("color", "monochrome", "special")]
+    assert list(dict.fromkeys(groups)) == order
+    assert groups == sorted(groups, key=order.index)
+    assert workflow.film_preset_record("cyan_shadow_warm_highlight_negative")["color"] == "color"
+    shadow = film_dir / "cyan_shadow_warm_highlight_negative.json"
+    shadow.write_bytes(workflow.film_preset_path("monochrome_push").read_bytes())
+    assert workflow.film_preset_record(shadow.stem)["group"] == "monochrome"
+    chromogenic = film_dir / "chromogenic.json"
+    chromogenic.write_text('{"film":{"color_process":"chromogenic_monochrome"}}', encoding="utf-8")
+    record = workflow.film_preset_record(chromogenic.stem)
+    assert (record["group"], record["color"]) == ("special", "color")
     assert set(workflow.scanner_preset_names(include_variants=False)) == CORE_SCANNER_PRESETS
     assert set(workflow.develop_preset_names()) == CORE_DEVELOP_PRESETS
     assert "high_acutance_bw" in workflow.develop_preset_names(include_variants=True)

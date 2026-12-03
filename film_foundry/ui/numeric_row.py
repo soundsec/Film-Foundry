@@ -1,5 +1,6 @@
 """Presentation-only slider and precise input pairing for native Qt forms."""
 from film_foundry.ui.qt import QtCore, QtWidgets, _ScrollSafeSlider, _ScrollSafeNumber
+from film_foundry.ui.typography import ui_px
 
 
 class ParameterNumber(_ScrollSafeNumber):
@@ -8,8 +9,8 @@ class ParameterNumber(_ScrollSafeNumber):
         self.setKeyboardTracking(False)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         self.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
-        self.setMinimumWidth(108)
-        self.setMaximumWidth(132)
+        self.setMinimumWidth(ui_px(108))
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, self.sizePolicy().verticalPolicy())
 
     def textFromValue(self, value):
         text = super().textFromValue(value)
@@ -27,8 +28,8 @@ class NumericRow(QtWidgets.QWidget):
         self.slider.setRange(0, 10000)
         self.slider.setMinimumWidth(120)
         number.setKeyboardTracking(False)
-        number.setMinimumWidth(108)
-        number.setMaximumWidth(132)
+        number.setMinimumWidth(ui_px(108))
+        number.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, number.sizePolicy().verticalPolicy())
         number.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
         layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

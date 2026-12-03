@@ -124,12 +124,22 @@ class MediumStore(
 
     fun scanPng(relative: String,recipe: Map<String,Any?>,output: java.io.OutputStream,
         control: WorkflowControl=WorkflowControl(),memoryBudgetBytes: Long?=null,compute: DeferredPixelCompute?=null,bitDepth: Int=8,
-        rowIo: RowMediumIo?=null,handoff: RowMediumHandoff?=null): Pair<Int,Int> =
+        rowIo: RowMediumIo?=null,handoff: RowMediumHandoff?=null, pairedPath: String?=null): Pair<Int,Int> =
         RgbPngRows(output,control::checkCancel,bitDepth).use { png ->
             val angle=OutputOrientation.read(recipe)
-            if(angle==0) scanRows(relative,recipe,png,control,memoryBudgetBytes,outputBytesPerPixel=0,compute=compute,rowIo=rowIo,handoff=handoff)
+            fun render(sink: PackedRgbRows) {
+                if (pairedPath == null) {
+                    scanRows(relative,recipe,sink,control,memoryBudgetBytes,0,compute,rowIo,handoff)
+                } else {
+                    val io = rowIo ?: rowExecutionIo() ?: error("Paired scanning requires temporary file storage")
+                    writeHalfPair(io.scratchRoot,sink,bitDepth,control::checkCancel) { index, part ->
+                        scanRows(if(index==0) relative else pairedPath,recipe,part,control,memoryBudgetBytes,0,compute,io)
+                    }
+                }
+            }
+            if(angle==0) render(png)
             else RotatingPngRows(rowExecutionIo()?.scratchRoot ?: error("Rotation requires temporary file storage"),png,angle,control::checkCancel,bitDepth).use { rotated ->
-                scanRows(relative,recipe,rotated,control,memoryBudgetBytes,outputBytesPerPixel=0,compute=compute,rowIo=rowIo,handoff=handoff)
+                render(rotated)
                 control.measured("scan","output_rotation") { rotated.finish() }
             }
             png.finish();png.width to png.height

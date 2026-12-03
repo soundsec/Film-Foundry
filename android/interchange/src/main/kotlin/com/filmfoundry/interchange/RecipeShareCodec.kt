@@ -29,13 +29,19 @@ object RecipeShareCodec {
             "kind" to DataKernel.CONFIG_SHARE_KIND,
             "version" to DataKernel.CONFIG_SHARE_VERSION,
         )
+        return encodeDocument(envelope)
+    }
+
+    internal fun encodeDocument(envelope: Map<String, Any?>): String {
         val raw = canonicalJson(envelope).toByteArray(StandardCharsets.UTF_8)
         if(raw.size>MAX_DECODED_BYTES) throw ConfigShareException("config share payload is too large.")
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(zlibCompress(raw))
         return DataKernel.CONFIG_SHARE_PREFIX + token
     }
 
-    fun decode(text: Any?): Map<String, Any?> {
+    fun decode(text: Any?): Map<String, Any?> = configFromDocument(decodeDocument(text))
+
+    internal fun decodeDocument(text: Any?): Map<String, Any?> {
         val input=text?.toString() ?: ""
         if(input.length>MAX_INPUT_CHARS) throw ConfigShareException("config share payload is too large.")
         var raw = input.replace(Regex("\\s+"), "")
@@ -79,20 +85,25 @@ object RecipeShareCodec {
         } catch (exc: Exception) {
             throw ConfigShareException("config share payload is not valid JSON.")
         }
-        if (envelope.opt("kind") != DataKernel.CONFIG_SHARE_KIND) {
+        @Suppress("UNCHECKED_CAST")
+        return jsonToValue(envelope) as Map<String, Any?>
+    }
+
+    internal fun configFromDocument(envelope: Map<String, Any?>): Map<String, Any?> {
+        if (envelope["kind"] != DataKernel.CONFIG_SHARE_KIND) {
             throw ConfigShareException("config share kind is not film_foundry_config_share.")
         }
-        val version = (envelope.opt("version") as? Number)?.toInt()
-        if (version != DataKernel.CONFIG_SHARE_VERSION || (envelope.opt("version") as? Number)?.toDouble()!=version.toDouble()) {
+        val version = (envelope["version"] as? Number)?.toDouble()
+        if (version != DataKernel.CONFIG_SHARE_VERSION.toDouble()) {
             throw ConfigShareException(
-                "unsupported config share version ${envelope.opt("version")}.",
+                "unsupported config share version ${envelope["version"]}.",
             )
         }
-        val config = envelope.opt("config")
-        if (config !is JSONObject) {
+        val config = envelope["config"]
+        if (config !is Map<*, *>) {
             throw ConfigShareException("config share payload must be an object.")
         }
-        return normalizePayload(jsonToValue(config) as Map<*, *>)
+        return normalizePayload(config)
     }
 
     internal fun canonicalJson(value: Any?): String {

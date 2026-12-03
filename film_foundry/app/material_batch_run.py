@@ -15,7 +15,8 @@ from film_foundry.app.control import WorkflowCancelled
 MODEL='material_batch_v1'
 
 
-def create_batch(kind,paths,output,material,steps,view,long_edge=0,seed=0,*,on_run=None,material_version=None,scan_adjustments=None,storage_precision="auto"):
+def create_batch(kind,paths,output,material,steps,view,long_edge=0,seed=0,*,on_run=None,material_version=None,scan_adjustments=None,storage_precision="auto",invert_photo=False):
+    if type(invert_photo) is not bool:raise ValueError('invert_photo must be a boolean')
     if kind not in FAMILIES:raise ValueError('Unknown material family')
     if type(long_edge) is not int or long_edge<0:raise ValueError('Invalid working size')
     if not paths or not steps:raise ValueError('Select batch sources and operations')
@@ -30,6 +31,7 @@ def create_batch(kind,paths,output,material,steps,view,long_edge=0,seed=0,*,on_r
     storage_precision=precision_policy(storage_precision)
     root=Path(output).resolve()/str(uuid4());root.mkdir(parents=True)
     settings={'kind':kind,'material':recipe['material'],'steps':steps,'view':asdict(view),'long_edge':long_edge,'seed':seed,'recipe':recipe,'scan_adjustments':adjustments,'storage_precision':storage_precision}
+    if invert_photo:settings['invert_photo']=True
     atomic_write_json(root/'settings.json',settings)
     plan={'model':MODEL,'run_id':str(uuid4()),'settings':settings,'status':'pending','items':[
         {'source':str(Path(path).resolve()),'directory':f'{index+1:04d}','seed':(seed+index)%2**32,'status':'pending'}
@@ -44,6 +46,7 @@ def load_plan(path):
     if not isinstance(plan,dict) or plan.get('model')!=MODEL:raise ValueError('Not a material batch record')
     settings=plan['settings'];kind,recipe=bind_recipe(settings['recipe'])
     if kind!=settings['kind']:raise ValueError('Batch family does not match its recipe')
+    if type(settings.get('invert_photo',False)) is not bool:raise ValueError('Invalid batch exposure inversion')
     ViewingConditions(**settings['view'])
     from film_foundry.app.material_scan import normalize_adjustments
     normalize_adjustments(settings.get('scan_adjustments'))
@@ -79,6 +82,7 @@ def run_batch(path,*,on_result=None,control=None):
                 report['reused']+=1
             else:
                 session=MaterialLabSession(settings['kind']);session.open_image(item['source'],settings['long_edge'])
+                session.set_photo_inversion(settings.get('invert_photo', False))
                 from film_foundry.app.material_scan import normalize_adjustments
                 session.scan_adjustments=normalize_adjustments(settings.get('scan_adjustments'))
                 session.storage_precision=settings.get('storage_precision','full')

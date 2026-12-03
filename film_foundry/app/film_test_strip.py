@@ -70,6 +70,7 @@ def available_axes(config,mode):
     for bank in ('look','exposure','chemistry','scanner','film','film_border'):
         for key,value in values[bank].items():
             if 'seed' in key or key in ('process_steps','bath_overrides'):continue
+            if bank=='film_border' and key=='imprint_source_orientation':continue
             if bank=='chemistry':
                 if intent and intent.get('enabled',True) and key in intent.get('amounts',{}):continue
                 if principle and key not in {*RAW_CONDITIONS,*RAW_CHEMISTRY,'latent_wait','post_process_light','process_events','frame_long_edge_mm'} and not key.startswith(('light_leak_','exposure_occlusion_')):continue
@@ -205,7 +206,7 @@ class FilmStripSession:
             setattr(config.chemistry,name,getattr(self.config.chemistry,name))
         config.debug_output=False;config.comparison_grid=False;config.save_sidecar=False
         if self.mode=='full':
-            _,result,_=self.preview.render(self.path,config,long_edge=self.long_edge)
+            _,result,_=self.preview.render(self.path,config,long_edge=self.long_edge,include_source=False)
         elif self.mode=='scan':
             scanned,_,_=scan_from_file(self.path,config,retain_stages=False,preview_long_edge=self.long_edge)
             result=scanned.output_srgb
@@ -224,6 +225,8 @@ class FilmStripSession:
                 image,color=load_formation_image(self.path,input_icc_policy=config.input_icc_policy)
                 self.source=resize_to_long_edge(image,self.long_edge);self.encoding=color['encoding']
                 self.source.setflags(write=False)
+            from film_foundry.core.source_image import bind_imprint_source
+            config=bind_imprint_source(config,self.path)
             if self.mode=='expose':
                 expose=expose_linear_to_latent if self.encoding=='linear_rgb' else expose_image_to_latent
                 latent=expose(self.source,config,rng=np.random.default_rng(self.seed))
@@ -265,6 +268,8 @@ class FilmStripSession:
                 runtime=bind_incident_frame(runtime,stored_seed=latent.incident_frame_seed,path=self.path,source_offset=self.path_seed_offset)
                 medium=develop_negative_from_latent(latent,runtime,rng=rng)
             elif self.mode in ('develop','expose'):
+                from film_foundry.core.source_image import bind_imprint_source
+                runtime=bind_imprint_source(runtime,self.path)
                 edge=processing_long_edge(settings,scaled_override=scaled_override)
                 image,info=load_formal_photo(self.path,runtime,axes,edge)
                 if self.mode=='expose':

@@ -1610,6 +1610,15 @@ def scan_medium_output(
     )
     output.metadata["optical_capture"] = spectral_capture_record(runtime.scanner)
     output.metadata["scanner_light_exposure"] = scanner_light_exposure_record(runtime.scanner)
+    if runtime.scanner.crop_rect is None and not runtime.scanner.straighten_degrees:
+        gate = image_gate_rows(medium)
+        if gate is not None:
+            output.metadata['visible_rebate_axis'] = 'horizontal' if gate[0] else 'vertical'
+            if not runtime.scanner.include_clear_base_border:
+                if gate[0]:
+                    output.metadata['visible_gate_rows'] = gate[:2]
+                else:
+                    output.metadata['visible_gate_columns'] = gate[2:]
     _copy_frame_identity(medium, output.metadata)
     return output
 

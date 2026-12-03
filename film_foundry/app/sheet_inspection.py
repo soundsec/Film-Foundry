@@ -3,10 +3,14 @@ import numpy as np
 from film_foundry.core.preview import resize_to_long_edge
 
 
+def field_source(session):
+    if session.state is not None:return session.state
+    return session.group.bodies[0] if session.group is not None else None
+
+
 def fields_for(session):
-    if session.state is not None:return session.state.fields
-    if session.group is not None:return session.group.bodies[0].fields
-    return {}
+    source=field_source(session)
+    return source.fields if source is not None else {}
 
 
 def metrics(session):

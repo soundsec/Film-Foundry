@@ -6,6 +6,8 @@ import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
 import com.filmfoundry.interchange.ProcessSteps
+import com.filmfoundry.interchange.BathSolutionShare
+import com.filmfoundry.interchange.PresetShareCodec
 import com.filmfoundry.workflow.RecipeDrafts
 
 /** Transactional bath workbench. No roll or material is changed until the caller applies its draft. */
@@ -301,6 +303,41 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
         val pages=sections(root,listOf("条件" to "Conditions","药液" to "Chemistry","摇晃" to "Agitation","反应" to "Reaction"),sample)
         val action=Spinner(activity).apply { adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,actionNames);setSelection(ProcessSteps.actions.indexOf(source["action"])) };pages[1].addView(action)
         val label=EditText(activity).apply { setText(source["label"]?.toString().orEmpty()) };shell.field(pages[1],label,c("药浴名称（可选）","Bath name (optional)"))
+        var solution = source["solution"]?.let { BathSolutionShare.read(it) }
+        val solutionNote = TextView(activity)
+        pages[1].addView(solutionNote)
+        fun showSolution() {
+            solutionNote.text = if (solution == null) c("沿用手机药浴。", "Using the phone bath definition.")
+                else c("已附桌面药液定义，随分享码保存。手机仍按该步骤的轻量药浴运行。", "Desktop bath definition attached for sharing. Phone runs this step using its reduced bath.")
+        }
+        showSolution()
+        val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        fun bathAction() = ProcessSteps.actions[action.selectedItemPosition]
+        shell.action(pages[1], "编辑自定义药液…", "Edit custom bath solution…") {
+            val current = solution ?: mapOf("model" to "bath_solution_v1", "action" to bathAction(), "rate_per_minute" to .5)
+            editConfigurationJson(activity, shell, c("自定义药液 JSON", "Custom bath solution JSON"), current) {
+                solution = it?.let { value -> BathSolutionShare.read(value, bathAction()) }
+                showSolution()
+            }
+        }
+        shell.action(pages[1], "粘贴药液 FFC2", "Paste bath FFC2") {
+            runCatching {
+                val code = clipboard.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+                val entry = PresetShareCodec.readCollection(code)?.filter { it.kind == "solution" && it.payload["action"] == bathAction() }?.singleOrNull()
+                    ?: error(c("请复制一份适用于当前步骤的药液码。", "Copy one bath code matching the current action."))
+                solution = BathSolutionShare.read(entry.payload, bathAction())
+                showSolution()
+            }.onFailure { solutionNote.text = it.message }
+        }
+        shell.action(pages[1], "复制药液 FFC2", "Copy bath FFC2") {
+            runCatching {
+                val value = BathSolutionShare.read(solution, bathAction())
+                val name = label.text.toString().ifBlank { bathAction() }
+                val code = PresetShareCodec.encode(listOf(PresetShareCodec.Entry("solution", name, value)))
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2", code))
+                solutionNote.text = c("药液码已复制。", "Bath code copied.")
+            }.onFailure { solutionNote.text = it.message }
+        }
         val chemicals=baths(pages[1],source,true);val fields=linkedMapOf<String,EditText>()
         numericTools(pages[0],parameters.take(3),source,inherit,fields)
         numericTools(pages[2],parameters.slice(3..4),source,inherit,fields);agitation(pages[2],fields,(inherit["time_min"] as? Number)?.toDouble() ?: 8.0)
@@ -311,6 +348,8 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
         candidate={
                 val value=source.toMutableMap();value.putAll(collect(fields).filterValues { it!=null });fields.keys.filter { fields.getValue(it).text.isBlank() }.forEach(value::remove)
                 value["action"]=ProcessSteps.actions[action.selectedItemPosition]
+                if (solution == null) value.remove("solution") else value["solution"] = BathSolutionShare.read(solution, value["action"])
+                if (value["action"] != "destroy_dye") value.remove("dye_destruction_basis")
                 if(label.text.isBlank()) value.remove("label") else value["label"]=label.text.toString().trim()
                 chemical(chemicals.first)?.let { value["developer_type"]=it } ?: value.remove("developer_type")
                 chemical(chemicals.second)?.let { value["fixer_type"]=it } ?: value.remove("fixer_type")

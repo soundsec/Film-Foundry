@@ -124,6 +124,43 @@ def install_material_guide(window, layout):
     button.clicked.connect(lambda:open_material_guide(window));layout.addWidget(button);window.guide_button=button
 
 
+def first_guide_topic(panel,page):
+    if page is None:return None
+    kind=getattr(page,'kind',None)
+    if kind in MATERIAL_GUIDES:return 'material:'+kind
+    if page.property('guideTopic'):return page.property('guideTopic')
+    for attr,key in (('film_workspace','film'),('editor_host','editors'),('roll_view','roll')):
+        if page is getattr(panel,attr,None):return key
+    return None
+
+
+def offer_first_guide(panel,page):
+    if panel.workspace_host.currentWidget() is not page:return
+    topic=first_guide_topic(panel,page)
+    if topic is None:return
+    from film_foundry.ui.preferences import load_preferences, save_preferences
+    if topic in load_preferences().get('seen_guides',()):return
+    modal=QtWidgets.QApplication.activeModalWidget()
+    if modal is not None:
+        if isinstance(modal,QtWidgets.QDialog) and not isinstance(modal,ContextGuide):
+            modal.finished.connect(lambda *_:panel.root.after(0,lambda:offer_first_guide(panel,page)))
+        return
+    if topic=='film':
+        from film_foundry.ui.first_tour import open_tour
+        dialog=show_guide(page,text('第一次胶片工作','Your first film workspace'),
+            text('从一张照片开始，先看预览，再决定要保存哪一步。','Start with a photo, inspect the preview, then choose what to save.'),
+            [(text('准备来源','Choose a source'),text('从图库选一张照片创建胶片工作。有多张照片时，用「总体预览」双击切换当前画面。','Select a photo in the library and create a film workspace. In Overview, double-click a different frame to work on it.')),
+             (text('看一次调整','Try an adjustment'),text('点曝光阶段，改变曝光补偿，观察预览。点冲洗阶段可以比较药浴时间对同一画面的影响。','Open Exposure and change exposure compensation. Open Development to compare bath times on the same frame.')),
+             (text('输出或继续','Save or continue'),text('用「设为终点」选择潜影、底片或扫描成片。底部主按钮打开输出确认；「保存工作」可留待下次继续。','Choose a latent, developed medium or scan with Set endpoint. The bottom action opens output confirmation. Save work lets you resume later.'))],
+            [('tour',text('跟随示例练习','Try the guided example'),lambda:open_tour(panel))])
+    else:
+        dialog=open_desktop_guide(panel)
+    def remember(*_):
+        try:save_preferences(seen_guide=topic)
+        except OSError as exc:panel.status.set(str(exc))
+    dialog.finished.connect(remember)
+
+
 def open_desktop_guide(panel):
     page=panel.workspace_host.currentWidget()
     if getattr(page,'kind',None) in MATERIAL_GUIDES and hasattr(page,'session'):
@@ -171,6 +208,20 @@ def open_desktop_guide(panel):
                 'Test strip compares 2–9 values on one source with a shared random identity. It uses current processing settings at a smaller size. Compare with the current-value reference; bath references share the trials’ solution definition. Adopt explicitly, with Undo available. Stop takes effect after the current trial.')))
             key='scan' if mode=='scan' else 'develop' if mode in ('develop','develop_latent') else 'film'
             actions.append(('controls',text('回到本次参数','Open task controls'),lambda:panel.navigation.setCurrentRow(panel.page_index[key])))
+    elif page.property('guideTopic')=='print':
+        title=text('印刷与制版','Print & plate studio')
+        lead=text('第一次可以用一张照片试做三色叠印。','Try a three-colour overprint with one photograph.')
+        cards=[
+            (text('选择来源','Choose a source'),text('点击「打开图像」，或在图库选中已有成片送入制版。预览区会显示这次使用的来源。','Choose Open image, or send a finished image from the library. The preview shows the source.')),
+            (text('试一次叠印','Try an overprint'),text('右上切到「创意叠印」，点 CMY，选中一张分版，调整墨量、网点间距或角度，再点「更新预览」。','Choose Creative overprint, click CMY, and select a plate. Change its opacity, screen spacing or angle and click Update preview.')),
+            (text('决定交付内容','Choose the output'),text('DPI 决定纸面尺寸。「导出 TIFF」生成图像，「保存分版工程」保留各版，方便继续调整。','DPI sets the physical print size. Export TIFF delivers an image. Save plates keeps the editable project.'))]
+    elif page is getattr(panel,'editor_host',None):
+        title=text('材料与预设','Materials & presets')
+        lead=text('从已有预设开始，改一个参数，再决定怎样使用。','Start from a preset and change one parameter.')
+        cards=[
+            (text('载入','Load'),text('从上方选择基准预设并载入。下方参数与预览用于检查这份配置。','Choose a base preset and load it. Inspect the controls and preview below.')),
+            (text('应用到工作','Apply to work'),text('点击「应用到当前任务」使用编辑后的配置。要在以后复用，可以另存为用户预设。','Use Apply to current task to use the edited configuration. Save a user preset to reuse it later.')),
+            (text('回到原页','Return'),text('用左上「上一页」或鼠标后退侧键回到刚才的工作。','Use Back at the top left or the mouse Back button to resume the preceding page.'))]
     elif page is getattr(panel,'library_view',None) or page.__class__.__name__ in ('LibraryBrowser','ResultStackView'):
         title=text('图库与来源链','Library and sources');lead=text('先浏览，再选择要创建的工作。','Browse first, then choose the work to create.')
         cards=[(text('导入与筛选','Import and filters'),text('空图库可导入照片、打开底片/潜影或进入整卷暗房。拖入本地图片/材料登记来源，拖入文件夹后台索引图片，不搬动原文件或自动处理。详细条件在“筛选”展开；无匹配时可清除。','Start with photos, saved media/latents or whole-roll darkroom. Drop local images/materials to import references, or folders to index images in the background. Files stay in place and no processing starts. Expand Filters for details; clear them when no items match.')),

@@ -13,6 +13,7 @@ import weakref
 from uuid import uuid4
 import numpy as np
 from film_foundry.core.atomic_io import atomic_output_directory,atomic_path_set,atomic_write_json,atomic_savez,strict_json_load
+from film_foundry.app.catalog_assets import result_stack_key
 
 MODEL='material_result_v2'
 
@@ -25,12 +26,9 @@ def save_result(session,target,view,*,settings_path=None,control=None,batch_item
             'storage_precision':session.storage_precision,'model':MODEL,'result_id':str(uuid4()),'group_id':session.group.group_id,'view':asdict(view),'scan_adjustments':deepcopy(session.scan_adjustments),
             'medium':str(target/'products.ffmaterial.npz'),'family':session.kind,
             'artifacts':{'products':str(target/'products.ffmaterial.npz')}}
-    reference=session.optical_reference
-    if session.optical_source is not None:
-        from film_foundry.app.optical_cascade import source_reference
-        reference=source_reference(session.optical_source,session.optical_relay,body_id=session.optical_body_id,source_name=session.source_name)
-    record['input']={'source_info':deepcopy(session.source_info),'optical_reference':deepcopy(reference),
+    record['input']={'source_info':deepcopy(session.source_info),'optical_reference':session.optical_source_reference(),
         'optical_relay':session.optical_relay.as_dict() if session.optical_relay else None,'optical_body_id':session.optical_body_id}
+    record['key']=result_stack_key(record)
     record['bodies']=[{'body_id':b.body_id,'role':b.role,'usable_negative':b.usable_negative} for b in session.group.bodies]
     if getattr(session,'_result_parent',None):record['parent']=deepcopy(session._result_parent)
     if batch_item is not None:record['batch_item']=deepcopy(batch_item)
@@ -122,6 +120,7 @@ def result_record(path):
     # External one-off exports are not package dependencies or write targets.
     record=deepcopy(record);record['artifacts']=artifacts|{'result':str(manifest)}
     record['medium']=artifacts['products']
+    record['key']=result_stack_key(record)
     bodies=record.get('bodies')
     if not record.get('_legacy_bundle') and (not isinstance(bodies,list) or not bodies):raise ValueError('Material result lacks its body relationships')
     record['cover']=artifacts.get(bodies[0]['role']+':image','') if bodies else next((p for role,p in artifacts.items() if role.endswith(':image')),'')
@@ -192,6 +191,10 @@ def observation_result_record(session,path,view,body_index=0):
             'scan_adjustments':deepcopy(session.scan_adjustments),
             'artifacts':{'scan:observation':str(path),'observation':str(path.with_suffix(path.suffix+'.json'))}}
     if session.group:record.update(group_id=session.group.group_id,body_id=session.group.bodies[body_index].body_id)
+    reference=session.optical_source_reference()
+    if reference:
+        record['input']={'optical_reference':reference}
+        record['key']=result_stack_key(record)
     manifest=path.with_name(path.name+'.result.json');record['artifacts']['result']=str(manifest)
     atomic_write_json(manifest,record)
     return record

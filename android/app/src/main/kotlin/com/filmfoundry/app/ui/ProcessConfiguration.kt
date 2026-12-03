@@ -21,9 +21,15 @@ class ProcessConfiguration(private val activity: ComponentActivity,private val s
                         .onFailure { Toast.makeText(activity,it.message,Toast.LENGTH_LONG).show() }
                 } else if(which<=visible.size) {
                     val item=visible[which-1];edit(item.recipe,shell.copy(item.labelZh,item.labelEn))
-                } else AlertDialog.Builder(activity).setTitle(own[which-visible.size-1].label).setItems(arrayOf(shell.copy("复制并编辑","Duplicate & edit"),shell.copy("删除此配置…","Delete configuration…"))) { _,action ->
+                } else AlertDialog.Builder(activity).setTitle(own[which-visible.size-1].label).setItems(arrayOf(shell.copy("复制并编辑","Duplicate & edit"),shell.copy("删除此配置…","Delete configuration…"),shell.copy("复制 FFC2 分享码","Copy FFC2 share code"))) { _,action ->
                     val item=own[which-visible.size-1]
-                    if(action == 0) edit(item.recipe,item.label) else AlertDialog.Builder(activity).setTitle(shell.copy("删除冲洗预设？","Delete process preset?"))
+                    if (action == 2) runCatching {
+                        val code = com.filmfoundry.interchange.PresetShareCodec.encode(listOf(com.filmfoundry.interchange.PresetShareCodec.Entry("develop", item.label, mapOf("develop" to item.recipe))))
+                        val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2", code))
+                        Toast.makeText(activity, shell.copy("药浴方案已复制", "Process code copied"), Toast.LENGTH_SHORT).show()
+                    }.onFailure { Toast.makeText(activity, it.message, Toast.LENGTH_LONG).show() }
+                    else if(action == 0) edit(item.recipe,item.label) else AlertDialog.Builder(activity).setTitle(shell.copy("删除冲洗预设？","Delete process preset?"))
                         .setMessage(shell.copy("已装卷、原冲洗任务和已有结果保留。","Loaded rolls, frozen tasks and saved results stay."))
                         .setNegativeButton(shell.copy("取消","Cancel"),null).setPositiveButton(shell.copy("删除预设","Delete preset")) { _,_->runCatching { catalog.remove(item.id);changed() }.onFailure { Toast.makeText(activity,it.message,Toast.LENGTH_LONG).show() } }.show()
                 }.show()

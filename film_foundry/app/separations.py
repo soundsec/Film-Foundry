@@ -105,6 +105,8 @@ def prepare_separations(paths, config, *, seed, compensate=True, preview_edge=0,
     cfg = deepcopy(config)
     scale, planes = 1., []
     if generated:
+        from film_foundry.core.source_image import bind_imprint_source
+        cfg=bind_imprint_source(cfg,paths[0])
         image, info = load_formation_image(paths[0], input_icc_policy=cfg.input_icc_policy)
         original_edge = max(image.shape[:2])
         if preview_edge and original_edge > preview_edge:

@@ -10,6 +10,24 @@ import kotlin.math.max
 
 class PhoneExperimentalMaterialsTest {
     private val rgb=RgbVolume(24,16,linearRgb=FloatArray(24*16*3) { .005f+(it%71)/80f })
+    @Test fun singleShotPeelMatchesEveryFieldOfSteppedProducts() {
+        val steps = listOf("spread", "advance", "separate").map { it to emptyMap<String, Any?>() }
+        val initial = PhoneMaterialKernel.expose(MaterialFamily.PEEL, rgb, groupId = "peel", seed = 19)
+        val before = initial.fields()
+        val last = steps.fold(initial) { state, (op, params) -> PhoneMaterialKernel.process(state, op, params) }
+        val expected = PhoneMaterialKernel.finish(last)
+        val actual = PhoneMaterialKernel.form(MaterialFamily.PEEL, rgb, emptyMap(), "peel", 19, steps)
+        assertEquals(expected.provenanceJson, actual.provenanceJson)
+        assertEquals(expected.bodies.map { it.role }, actual.bodies.map { it.role })
+        for ((a, b) in expected.bodies.zip(actual.bodies)) {
+            val fields = b.fields()
+            assertEquals(a.fieldNames, fields.keys)
+            a.fields().forEach { (name, field) -> assertArrayEquals(field.values, fields.getValue(name).values, 0f, name) }
+        }
+        val after = initial.fields()
+        before.forEach { (name, field) -> assertArrayEquals(field.values, after.getValue(name).values, 0f, name) }
+    }
+
     private fun formed(family: MaterialFamily,extra: Map<String,Any?> = emptyMap(),arithmetic: String=PhoneMaterialKernel.ARITHMETIC_HALF): PhoneMaterialState {
         var s=PhoneMaterialKernel.expose(family,rgb,extra,groupId="test_${family.name}",seed=19,arithmetic=arithmetic)
         val steps=when(family) {

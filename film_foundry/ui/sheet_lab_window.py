@@ -2,14 +2,14 @@
 from film_foundry.core.material_structure import from_record
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
+from weakref import ref
 import inspect
 import json
-import math
 from film_foundry.app.material_lab_session import MaterialLabSession
 from film_foundry.core import sheet_common
-from film_foundry.core.material_family import ViewingConditions
 from film_foundry.ui.qt import QtCore,QtWidgets,_application
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.i18n import current_language
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.comparison_view import ComparisonView
 from film_foundry.ui.material_lab_window import MaterialLabWindow,_Signals
@@ -146,6 +146,32 @@ RANGES.update(pour_rest_seconds=(0,86400), preflash_dose=(0,2), illumination=(0,
 class _Number(ResetNumber):
     def textFromValue(self,value):return f'{value:.6f}'.rstrip('0').rstrip('.')
 
+    def add_scrubber(self, form, caption):
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(0,0,0,0)
+        self.scrubber = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.scrubber.setRange(0,1000)
+        self.scrubber.setAccessibleName(caption)
+        self.scrubber.setToolTip(f"{caption} · {self.minimum():g}–{self.maximum():g}{self.suffix()}")
+        self.setMinimumWidth(88)
+        self.setMaximumWidth(115)
+        layout.addWidget(self.scrubber,1)
+        layout.addWidget(self)
+        form.addRow(caption,row)
+        span = self.maximum()-self.minimum()
+        def update(value):
+            with QtCore.QSignalBlocker(self.scrubber):
+                self.scrubber.setValue(round(1000*(value-self.minimum())/span))
+        self.scrubber.valueChanged.connect(lambda value:self.setValue(self.minimum()+span*value/1000))
+        self.valueChanged.connect(update)
+        update(self.value())
+
+    def changeEvent(self,event):
+        super().changeEvent(event)
+        if event.type()==QtCore.QEvent.Type.EnabledChange and hasattr(self,"scrubber"):
+            self.scrubber.setEnabled(self.isEnabled())
+
 
 class SheetLabWindow(MaterialLabWindow):
     """Reuse archive/worker/observation chrome without old-family process controls."""
@@ -161,10 +187,10 @@ class SheetLabWindow(MaterialLabWindow):
         title=QtWidgets.QLabel(text(*TITLES[kind])+" · "+text("实验中","Experimental"));title.setObjectName('materialPageTitle');heading.addWidget(title)
         self.install_material_selection(heading)
         heading.addStretch()
-        from film_foundry.ui.context_guide import install_material_guide
-        install_material_guide(self,heading)
         self.layout_button=QtWidgets.QPushButton();heading.addWidget(self.layout_button)
         self.layout_button.clicked.connect(lambda:self.set_workspace_layout('studio' if self._workspace_layout=='compact' else 'compact'))
+        from film_foundry.ui.context_guide import install_material_guide
+        install_material_guide(self,heading)
         self.file_bar=QtWidgets.QWidget();bar=QtWidgets.QHBoxLayout(self.file_bar);bar.setContentsMargins(0,0,0,0);layout.addWidget(self.file_bar)
         for label,callback in [(('打开照片','Open image'),self.open_image_dialog),(('光学来源…','Optical source…'),self.open_medium_dialog),
             (('读取状态 / 介质','Open state / medium'),self.load_dialog),(('重新开始','Restart'),self.restart)]:
@@ -174,8 +200,8 @@ class SheetLabWindow(MaterialLabWindow):
         self.source_polarity_note=QtWidgets.QLabel()
         self.source_polarity_note.setWordWrap(True)
         self.source_polarity_note.setObjectName('sectionNote')
-        self.source_polarity_note.setText(text('负感印相：若输入普通正片，将得到明暗反转的影像。这是材料特性；也可先生成底片，再从「光学来源」接触印相。',
-            'Negative-working print: a normal positive image produces reversed tones. This is the material response. You can also make a negative first, then contact-print it using Optical source.'))
+        self.source_polarity_note.setText(text('普通照片直接曝光时，亮部通常印得较暗。可在选材中开启「曝光反相」，或载入已有底片接触印相。',
+            'Direct exposure usually prints bright areas of a photograph darker. Choose Invert exposure in the material selector or contact-print an existing negative.'))
         layout.addWidget(self.source_polarity_note)
         from film_foundry.ui.material_processing import install_processing_bar
         install_processing_bar(self,layout)
@@ -211,7 +237,7 @@ class SheetLabWindow(MaterialLabWindow):
                 if param.default is inspect.Parameter.empty:continue
                 value=reference_steps.get(operation,{}).get(key,param.default)
                 if value is None:value=definition.humidity
-                controls[key]=self._control(form,key,value)
+                controls[key]=self._control(form,key,value,scrub=True)
             self.operation_controls[operation]=controls;self.operation_pages[operation]=self.operation_stack.addWidget(page)
             if kind=='wet' and operation=='load_enhancer':
                 enabled=QtWidgets.QCheckBox(text('启用供银期望','Silver supply intent'));form.addRow(enabled)
@@ -259,8 +285,8 @@ class SheetLabWindow(MaterialLabWindow):
         if kind in TITLES:
             self.angle_form=QtWidgets.QFormLayout();view_layout.addLayout(self.angle_form)
             self.angle_form.setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
-            self.view_angle=viewing_control(self.angle_form,text('观看倾角 °','View angle °'),15,-80,80)
-            self.light_angle=viewing_control(self.angle_form,text('光源倾角 °','Light angle °'),-30,-80,80)
+            self.view_angle=viewing_control(self.angle_form,text('观看倾角 °','View angle °'),design.VIEW_TILT,-80,80)
+            self.light_angle=viewing_control(self.angle_form,text('光源倾角 °','Light angle °'),design.LIGHT_TILT,-80,80)
             self.view_angle.valueChanged.connect(self.request_preview);self.light_angle.valueChanged.connect(self.request_preview)
         self.view_group.setToolTip(text('只改变观看与导出，不改变材料形成，也不进入下一次光学曝光。','Changes observation/export only, never formation or the next optical exposure.'))
         from film_foundry.ui.material_controls import SaveFooter
@@ -300,7 +326,7 @@ class SheetLabWindow(MaterialLabWindow):
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         return form
 
-    def _control(self,form,key,value):
+    def _control(self,form,key,value,*,scrub=False):
         label=text(*LABELS[key])
         if key in CHOICES:
             control=QtWidgets.QComboBox()
@@ -309,7 +335,12 @@ class SheetLabWindow(MaterialLabWindow):
         else:
             low,high=RANGES.get(key,(0,1));control=_Number();control.setRange(low,high);control.setDecimals(6);control.setValue(value)
             from film_foundry.ui.numeric_units import apply_unit
-            control.set_reset_value(value);control.setSingleStep(.05 if high<=10 else 1);control.setKeyboardTracking(False);form.addRow(apply_unit(control,label),control)
+            control.set_reset_value(value);control.setSingleStep(.05 if high<=10 else 1);control.setKeyboardTracking(False)
+            caption = apply_unit(control,label)
+            if scrub and ((low,high)==(0,1) or key=="temperature_c"):
+                control.add_scrubber(form,caption)
+            else:
+                form.addRow(caption,control)
         control.setToolTip(text(*TIPS[key]) if key in TIPS else label)
         return control
 
@@ -327,6 +358,8 @@ class SheetLabWindow(MaterialLabWindow):
         self.workspace_splitter.setStretchFactor(1,1)
         from film_foundry.ui.stage_button import sync_tab_titles
         sync_tab_titles(self)
+        if self._material_frozen:
+            self._sync_material_selection()
         if hasattr(self,'layout_memory'):self.layout_memory.apply('workspace')
         self.layout_button.setText(text('单侧布局','Compact') if mode=='compact' else text('双侧布局','Studio'))
         self.layout_button.setToolTip(text('切换单侧分页 / 左材料右工艺','Switch compact tabs / materials left, processing right'))
@@ -335,16 +368,15 @@ class SheetLabWindow(MaterialLabWindow):
     def _values(controls):return {key:control.currentData() if isinstance(control,QtWidgets.QComboBox) else control.value() for key,control in controls.items()}
 
     def conditions(self):
-        def direction(control):
-            angle=math.radians(control.value()) if control is not None else 0
-            return (math.sin(angle),0.,math.cos(angle))
-        return self._preserve_saved_view(ViewingConditions(exposure_ev=self.view_ev.value(),view_direction=direction(self.view_angle),light_direction=direction(self.light_angle)))
+        return self._preserve_saved_view(design.sheet_view(self.view_ev.value(),
+            self.view_angle.value() if self.view_angle is not None else 0.,
+            self.light_angle.value() if self.light_angle is not None else 0.))
 
-    def _submit(self,action,label,render=True,body_index=None,restore_controls=False):
+    def _submit(self,action,label,render=True,body_index=None,restore_controls=False,*,display_rotation=None):
         key=self.inspection.currentData()
         view=self.conditions()
         preview=(lambda:sheet_inspection.preview(self.session,key) if key in sheet_inspection.options(self.session) else self.session.preview(view)) if key!='image' else None
-        return super()._submit(action,label,render,body_index,restore_controls,preview=preview)
+        return super()._submit(action,label,render,body_index,restore_controls,preview=preview,display_rotation=display_rotation)
 
     def _operation_changed(self):
         self.operation_stack.setCurrentIndex(self.operation_pages.get(self.operation_choice.currentData(),self.empty_page))
@@ -383,7 +415,7 @@ class SheetLabWindow(MaterialLabWindow):
     def _sync(self):
         session=self.session;state=session.state;group=session.group
         negative_print=self.kind in ('paper','cyanotype','platinum') and not (self.kind=='paper' and self.material_controls['kind'].currentData()=='direct_positive')
-        self.source_polarity_note.setVisible(negative_print and session.image is not None and state is None and group is None
+        self.source_polarity_note.setVisible(negative_print and not session.invert_photo and session.image is not None and state is None and group is None
             and session.optical_source is None and session.optical_reference is None)
         self.processing_bar.sync()
         self._sync_recipe_actions()
@@ -393,18 +425,26 @@ class SheetLabWindow(MaterialLabWindow):
         for control in self.material_controls.values():control.setEnabled(editable)
         self.seed.setEnabled(editable)
         self._sync_workflow()
-        selected=self.operation_choice.currentData();self.operation_choice.blockSignals(True);self.operation_choice.clear()
         # All operation parameter pages remain selectable before starting, for batch/reference planning.
         available=session.operations
         listed=tuple(dict.fromkeys((*self.flow_sequence,*session.module.OPERATION_FUNCTIONS)))
-        for operation in listed:self.operation_choice.addItem(text(*OPS[operation]),operation)
-        index=self.operation_choice.findData(selected)
+        options=(listed,current_language())
+        selected=self.operation_choice.currentData()
         stage=state.stage if state else 'products' if group else None
-        if stage!=getattr(self,'_last_stage',None) or selected not in available:
-            next_op=design.next_step(self.kind,state,available,self.flow_sequence)
-            if next_op:index=self.operation_choice.findData(next_op)
-        self._last_stage=stage
-        self.operation_choice.setCurrentIndex(max(0,index));self.operation_choice.blockSignals(False);self._operation_changed()
+        source=(id(state),id(group),id(session.image))
+        with QtCore.QSignalBlocker(self.operation_choice):
+            if options!=getattr(self,'_operation_options',None):
+                self.operation_choice.clear()
+                for operation in listed:self.operation_choice.addItem(text(*OPS[operation]),operation)
+                self._operation_options=options
+            index=self.operation_choice.findData(selected)
+            if (index<0 or stage!=getattr(self,'_last_stage',None)
+                    or source!=getattr(self,'_operation_source',None) and selected not in available):
+                next_op=design.next_step(self.kind,state,available,self.flow_sequence)
+                if next_op:index=self.operation_choice.findData(next_op)
+            self.operation_choice.setCurrentIndex(max(0,index))
+        self._last_stage=stage;self._operation_source=source
+        self._operation_changed()
         self.execute_button.setEnabled(not self.busy and self.operation_choice.currentData() in available)
         self.standard_button.setEnabled(not self.busy and state is None and group is None and session.image is not None)
         for key,button in self.save_buttons.items():button.setEnabled(not self.busy and (state is not None or group is not None) and (key!='products' or group is not None))
@@ -446,15 +486,31 @@ class SheetLabWindow(MaterialLabWindow):
             self.status.setText(stage+(f' · {shape[1]} × {shape[0]}' if shape else '')+(f' · {state.elapsed_seconds:g} s' if state else '')+' · '+session.source_name)
             self.inspector.sync()
             sync_source_preview(self)
-            selected_map=self.inspection.currentData();self.inspection.blockSignals(True);self.inspection.clear();self.inspection.addItem(text('成像观察','Image'),'image')
-            for key in sheet_inspection.options(session):self.inspection.addItem(text(*design.INSPECT[key]),key)
-            self.inspection.setCurrentIndex(max(0,self.inspection.findData(selected_map)));self.inspection.blockSignals(False)
-            values=sheet_inspection.metrics(session)
-            for i,bar in enumerate(self.metric_bars):
-                bar.setVisible(i<len(values))
-                if i<len(values):
-                    key,value=values[i];bar.setValue(round(min(1,max(0,value))*1000));bar.setFormat(text(*design.METRICS[key])+f'  {value:.0%}')
-                    bar.setToolTip(text('由当前材料场抽样统计；不改变材料或推进工艺。','Sampled from the current material fields; does not change material or advance processing.'))
+            self._sync_inspection()
+
+    def _sync_inspection(self):
+        # Fields belong to an immutable process state or body. A view edit leaves them intact.
+        source=sheet_inspection.field_source(self.session) or self.session
+        language=current_language()
+        previous=getattr(self,'_inspection_source',None)
+        if previous is not None and previous() is source and self._inspection_language==language:return
+        options=sheet_inspection.options(self.session)
+        if (language,options)!=getattr(self,'_inspection_menu',None):
+            selected=self.inspection.currentData()
+            with QtCore.QSignalBlocker(self.inspection):
+                self.inspection.clear()
+                self.inspection.addItem(text('成像观察','Image'),'image')
+                for key in options:self.inspection.addItem(text(*design.INSPECT[key]),key)
+                self.inspection.setCurrentIndex(max(0,self.inspection.findData(selected)))
+            self._inspection_menu=(language,options)
+        values=sheet_inspection.metrics(self.session)
+        for i,bar in enumerate(self.metric_bars):
+            bar.setVisible(i<len(values))
+            if i<len(values):
+                key,value=values[i];bar.setValue(round(min(1,max(0,value))*1000));bar.setFormat(text(*design.METRICS[key])+f'  {value:.0%}')
+                bar.setToolTip(text('由当前材料场抽样统计；不改变材料或推进工艺。','Sampled from the current material fields; does not change material or advance processing.'))
+        self._inspection_source=ref(source)
+        self._inspection_language=language
 
     def _enable_execute(self):
         operation=self.operation_choice.currentData()
@@ -556,8 +612,9 @@ class SheetBatchWindow(SheetLabWindow):
         from film_foundry.app.control import CancelFlag,WorkflowControl
         self._batch_cancel=CancelFlag();control=WorkflowControl(cancel_requested=self._batch_cancel.requested)
         from film_foundry.ui.material_batch_io import capture_report
+        invert_photo = getattr(self, 'batch_invert_photo', self.session.invert_photo)
         adjustments=dict(self.session.scan_adjustments);storage_precision=self.session.storage_precision
-        self._submit(lambda:capture_report(self,lambda:process_material_photos(self.kind,self.paths,output,material,steps,view,size,seed,on_result=self.result_ready.emit,control=control,scan_adjustments=adjustments,storage_precision=storage_precision)),text('批量处理中…','Processing batch…'),render=False)
+        self._submit(lambda:capture_report(self,lambda:process_material_photos(self.kind,self.paths,output,material,steps,view,size,seed,on_result=self.result_ready.emit,control=control,scan_adjustments=adjustments,storage_precision=storage_precision,invert_photo=invert_photo)),text('批量处理中…','Processing batch…'),render=False)
 
     def closeEvent(self,event):
         if self._batch_cancel:self._batch_cancel.cancel()

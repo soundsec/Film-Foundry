@@ -130,10 +130,7 @@ def _as_layer_pool(value: Any, key: str, path: Path, *, layer_count: int) -> np.
         raise ValueError(
             f"{path} 中的 {key} 形状应为 HxWx{layer_count}，实际为 {array.shape}。"
         )
-    minimum = float(np.min(array))
-    maximum = float(np.max(array))
-    if not np.isfinite(minimum) or not np.isfinite(maximum):
-        raise ValueError(f"{path} 中的 {key} 包含 NaN 或 Infinity。")
+    # Numeric ranges and alignment between pools are checked together by state.validate().
     return array
 
 
@@ -216,7 +213,6 @@ def save_exposed_latent(
     path = Path(path)
     if not path.name.lower().endswith(LATENT_SUFFIX):
         raise ValueError(f"Latent archive must use suffix {LATENT_SUFFIX}, got {path.name!r}.")
-    state.validate()
     metadata = latent_medium_metadata(state, identity)
     metadata["consumed"] = bool(consumed)
     arrays: dict[str, np.ndarray] = {
@@ -373,7 +369,10 @@ def load_exposed_latent(
         ),
         material_snapshot=snapshot,
     )
-    state.validate()
+    try:
+        state.validate()
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     if bool(metadata.get("consumed")) and not allow_consumed:
         raise ValueError(
             f"{path} 中的潜影已消耗，不能再作为未冲洗原件使用。请使用保留的未消耗原档。"

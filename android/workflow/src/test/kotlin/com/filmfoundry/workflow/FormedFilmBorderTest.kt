@@ -76,6 +76,12 @@ class FormedFilmBorderTest {
         val archived=codec.readDevelopedOptical(Files.readAllBytes(root.resolve("leak.darkroom_negative.npz")))
         val kernel=PhoneReducedKernel()
         val loaded=codec.readLatent(Files.readAllBytes(root.resolve(source.output.path)))
+        val frozen = loaded.metadata["film_border_snapshot"] as Map<*,*>
+        assertEquals("attached", frozen["formation_mode"])
+        assertEquals("horizontal", frozen["transport_axis"])
+        val edges = frozen["edge_leak_rgb_v1"] as List<*>
+        assertEquals(2, edges.size)
+        assertTrue(edges.all { (it as List<*>).size == w })
         val gate=kernel.develop(LatentState(loaded.arrays,loaded.metadata),r)
         val dry=FormedFilmBorder.prepare(kernel,r,w,h)!!.surround(gate).opticalDensityRgb.values
         val plan=FormedFilmBorder.prepare(kernel,r,w,h,capture)!!
@@ -90,17 +96,24 @@ class FormedFilmBorderTest {
         }
         assertTrue(air>0 && changed>0)
         val master = plan.surround(gate)
+        val record = master.metadata.getValue(FilmRebateGeometry.KEY) as Map<*, *>
+        val unmarked = OpticalMaster(master.opticalDensityRgb,
+            master.metadata + (FilmRebateGeometry.KEY to (record + ("holes_per_row" to 0))),
+            master.clearBaseOpticalDensityRgb, master.spectralComponentAmounts, master.spectralPostProcessDensityRgb)
         val x = w/16
         val y = (plan.layout.rebate*.63).toInt()
+        assertTrue(plan.layout.hole(x,plan.layout.rebate-1-y))
         for (normalize in listOf(true,false)) {
             val scan = mapOf("scanner" to mapOf("transmission_light_ev" to -1.5,
                 "transmission_light_temperature_k" to 3200, "scanner_light_color" to listOf(.9,1.0,.8),
                 "scan_normalize" to normalize))
             val full = kernel.observe(master,scan).outputRgb.values
-            val table = kernel.observe(master,scan+("observe_mode" to "viewer_light_table")).outputRgb.values
+            val interpreted = kernel.observe(unmarked,scan).outputRgb.values
             val i = (y*w+x)*3
-            assertTrue(full[i] in .5f.. .7f && full[i]>full[i+1] && full[i+1]>full[i+2])
-            for(c in 0..2) assertEquals(table[i+c],full[i+c],1e-6f)
+            for(c in 0..2) assertEquals(interpreted[i+c],full[i+c],1e-6f,"Preserve inverted hole readout")
+            val direct = kernel.observe(master,mapOf("scanner" to (scan.getValue("scanner") + ("invert_transmission" to false)))).outputRgb.values
+            val lamp = ScanPerforations.lamp(scan)
+            for(c in 0..2) assertEquals(lamp[c],direct[i+c],1e-6f)
             val rows = FloatArray(full.size)
             RowObservationSession.scan(io,"leak.darkroom_negative.npz",scan,object: RowObservationSession.Output {
                 override fun begin(width: Int,height: Int) = Unit

@@ -29,7 +29,7 @@ ROOT_FILES = (
 PUBLIC_BUILD_FILES = (
     "README.md", "build_windows_exe.ps1", "FilmFoundry.spec",
     "collect_windows_licenses.ps1", "collect_native_notices.py",
-    "PORTABLE_README.txt", "prepare_source_release.py",
+    "PORTABLE_README.txt", "CUDA_README.txt", "cuda_component.py", "prepare_source_release.py",
     "requirements-build.txt", "environment-build.yml",
 )
 
@@ -79,7 +79,8 @@ def copy_public_docs(source: Path, target: Path, *, include_root: bool = True) -
         path=source/name
         if path.is_file():
             (target/name).write_text(public_links(path.read_text(encoding="utf-8-sig")),encoding="utf-8",newline="\n")
-    for image_folder in ("desktop-0.4.0", "mobile-0.1.0", "desktop-dev-2026-11-10"):
+    for image_folder in ("desktop-0.4.0", "mobile-0.1.0", "desktop-dev-2026-11-10",
+                         "desktop-0.5.0", "mobile-0.2.0", "examples-en"):
         image_source=source/"docs"/"images"/image_folder
         if not image_source.is_dir():
             continue
@@ -99,6 +100,18 @@ def copy_public_docs(source: Path, target: Path, *, include_root: bool = True) -
     return count
 
 
+def copy_languages(source: Path, target: Path, *, portable: bool = False) -> int:
+    destination = target / "languages"
+    destination.mkdir(exist_ok=True)
+    guide = public_links((source / "languages/README.md").read_text(encoding="utf-8"))
+    if portable:
+        guide = guide.replace("(../android/TRANSLATING.md)", "(https://github.com/soundsec/Film-Foundry/blob/main/android/TRANSLATING.md)")
+    (destination / "README.md").write_text(guide, encoding="utf-8", newline="\n")
+    for name in ("ja_JP.json", "fr_FR.json"):
+        copy_source_file(source / "languages" / name, destination / name)
+    return 3
+
+
 def copy_android_sources(source: Path, target: Path) -> int:
     android = source / "android"
     files = [android / name for name in (
@@ -116,7 +129,7 @@ def copy_android_sources(source: Path, target: Path) -> int:
                                  for part in path.relative_to(android).parts))
     # Reproducible presets and isolated tests, not local one-off review probes.
     files.extend(android / "tools" / name for name in (
-        "sync_phone_presets.py", "sync_creative_presets.py", "phone_preset_fields.py",
+        "sync_phone_presets.py", "sync_creative_presets.py", "sync_sheet_presets.py", "phone_preset_fields.py",
         "sync_seasonal_collection.py", "run_device_tests.py", "collect_runtime_notices.py", "mobile_language.py",
     ))
     for path in sorted(files):
@@ -141,12 +154,7 @@ def prepare(source: Path, target: Path, *, include_packaging: bool = True,
         path=source/name
         if not path.is_file():raise FileNotFoundError(path)
         copy_source_file(path,target/name);copied+=1
-    # Export installation instructions, not locally installed translation packs.
-    language_guide = Path("languages/README.md")
-    (target/language_guide).parent.mkdir()
-    (target/language_guide).write_text(public_links((source/language_guide).read_text(encoding="utf-8-sig")),
-                                       encoding="utf-8",newline="\n")
-    copied += 1
+    copied += copy_languages(source, target)
     source_folders = [
         ("film_foundry",{".py",".json",".svg",".png",".ico",".npz",".txt",".md"}),
         ("third_party_licenses",{".txt",".md",".json",".pom"}),
@@ -155,8 +163,10 @@ def prepare(source: Path, target: Path, *, include_packaging: bool = True,
         for path in sorted((source/folder).rglob("*")):
             if not path.is_file():continue
             if path.suffix not in suffixes and not (
-                folder == "third_party_licenses" and path.name in
-                {"LICENSE", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT", "METADATA"}
+                folder == "third_party_licenses" and (
+                    path.name in {"LICENSE", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT", "METADATA"}
+                    or path.name.lower().startswith(("license.", "copying.", "notice."))
+                )
             ):continue
             relative=path.relative_to(source)
             if any(part.startswith(".") or part.lower().endswith('.ffworkspace') or part in {"__pycache__","build","dist"} for part in relative.parts):continue
@@ -173,7 +183,7 @@ def prepare(source: Path, target: Path, *, include_packaging: bool = True,
     copied+=copy_public_docs(source,target)
     if include_android:
         copied += copy_android_sources(source, target)
-    for name in ("finder_resources.bin", "selection_examples.sqlite3"):
+    for name in ("finder_resources.bin", "selection_examples.sqlite3", "selection_valley.jpg", "selection_garden.jpg"):
         resource = Path("film_foundry/assets") / name
         copy_source_file(source / resource, target / resource)
         copied += 1
@@ -195,6 +205,8 @@ def main() -> None:
     if args.docs_only or args.portable_docs:
         if not target.is_dir():parser.error("The existing binary/source root is required")
         count=copy_public_docs(source,target,include_root=not args.portable_docs)
+        if args.portable_docs:
+            count += copy_languages(source, target, portable=True)
     else:
         count=prepare(source,target,include_packaging=args.include_packaging,
                       include_android=args.include_android)

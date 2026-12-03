@@ -82,7 +82,8 @@ class PhoneSilverGrainTest {
         assertArrayEquals(kernel.develop(a,r-PhoneMaterialPhenomena.DEVELOPMENT_OPTION).opticalDensityRgb.values,kernel.develop(a,r).opticalDensityRgb.values,0f)
         val active=recipe();val b=latent(active)
         assertArrayEquals(kernel.develop(b,active-PhoneMaterialPhenomena.DEVELOPMENT_OPTION).opticalDensityRgb.values,kernel.develop(b,active+("enable_grain" to false)).opticalDensityRgb.values,0f)
-        assertThrows(IllegalArgumentException::class.java) { kernel.develop(b,active+("film" to mapOf("silver_grain_radius" to -1))) }
+        val invalid = active + ("film" to ((active["film"] as Map<*, *>) + ("silver_grain_radius" to -1)))
+        assertThrows(IllegalArgumentException::class.java) { kernel.develop(latent(invalid),invalid) }
     }
     @Test fun normalizationCancellationDoesNotConsumeBorrowedSources() {
         val r=recipe();val a=latent(r);val before=a.arrays.mapValues { it.value.values.copyOf() };var checks=0

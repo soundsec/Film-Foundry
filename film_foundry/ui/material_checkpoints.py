@@ -11,6 +11,14 @@ from film_foundry.ui.work_dialog import WorkDialog
 _standalone=set()
 
 
+def publish_page(owner,page,title):
+    publish=getattr(owner,'mount_checkpoint',None)
+    if publish:publish(page,title)
+    else:
+        page.setWindowTitle(title);page.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose,True)
+        _standalone.add(page);page.destroyed.connect(lambda *_:_standalone.discard(page));page.show()
+
+
 def branch_page(owner,session,draft,title,*,historical=False):
     from film_foundry.ui.material_lab_window import create_material_window
     page=create_material_window(session.kind)
@@ -25,11 +33,7 @@ def branch_page(owner,session,draft,title,*,historical=False):
                 draft[key]=initial[key]
             if 'inspection' in initial['values']:draft['values']['inspection']=initial['values']['inspection']
         drafts.restore(page,draft)
-        publish=getattr(owner,'mount_checkpoint',None)
-        if publish:publish(page,title)
-        else:
-            page.setWindowTitle(title);page.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose,True)
-            _standalone.add(page);page.destroyed.connect(lambda *_:_standalone.discard(page));page.show()
+        publish_page(owner,page,title)
         drafts.restore_presentation(page,draft)
         page._submit(lambda:None,text('打开检查点…','Opening checkpoint…'),body_index=draft['body_index'])
     except Exception:

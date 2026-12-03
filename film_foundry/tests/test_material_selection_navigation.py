@@ -61,7 +61,10 @@ def test_seven_choices_reach_their_own_process_and_freeze_after_exposure(panel,t
             assert 0<=position.y()<viewport.height()-page.execute_button.height()
     page=panel._material_windows['peel'];page.process('expose');wait(lambda:not page.busy)
     assert page.last_error is None and page.session.state.material.transfer=='silver_compound'
-    assert not page.select_material_button.isEnabled()
+    assert page.select_material_button.isEnabled()
+    page.select_material_button.click()
+    assert page.config_tabs.currentWidget() is page.material_group
+    assert all(not field.isEnabled() for field in page.material_controls.values())
     before=page.session.state
     with pytest.raises(ValueError):
         page.apply_material_definition(material_choices('peel')[0]['material'])

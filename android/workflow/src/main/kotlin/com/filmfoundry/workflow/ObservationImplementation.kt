@@ -15,9 +15,12 @@ object ObservationImplementation {
     const val RANGE_FIRST_DEVICE="phone_scan_range_first_device_v7"
     const val DESKTOP_PRINT="phone_scan_desktop_print_v8"
     const val DESKTOP_PRINT_DEVICE="phone_scan_desktop_print_device_v9"
+    const val TRANSPARENCY="phone_scan_transparency_v10"
+    const val TRANSPARENCY_DEVICE="phone_scan_transparency_device_v11"
     fun forRecipe(recipe: Map<String,Any?>): String {
-        require(recipe[PhoneScanModels.OPTION]==null || recipe[PhoneScanModels.OPTION] in listOf(PhoneScanModels.LEGACY,PhoneScanModels.RESULT_BASE,PhoneScanModels.CALIBRATED,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL)) { "Unknown scan interpretation implementation" }
+        require(recipe[PhoneScanModels.OPTION]==null || recipe[PhoneScanModels.OPTION] in listOf(PhoneScanModels.LEGACY,PhoneScanModels.RESULT_BASE,PhoneScanModels.CALIBRATED,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL,PhoneScanModels.TRANSPARENCY)) { "Unknown scan interpretation implementation" }
         val device=PhoneReducedKernel().usesScannerDeviceResponse(recipe)
+        if(PhoneScanModels.transparency(recipe)) return if(device) TRANSPARENCY_DEVICE else TRANSPARENCY
         if(PhoneScanModels.desktopPrint(recipe)) return if(device) DESKTOP_PRINT_DEVICE else DESKTOP_PRINT
         return when(recipe[PhoneScanModels.OPTION]) {
             PhoneScanModels.LEGACY -> if(device) DEVICE_RESPONSE else LEGACY
@@ -32,6 +35,7 @@ object ObservationImplementation {
             RESULT_DEFAULTS,RESULT_DEVICE -> PhoneScanModels.RESULT_BASE
             CALIBRATED,CALIBRATED_DEVICE -> PhoneScanModels.CALIBRATED
             RANGE_FIRST,RANGE_FIRST_DEVICE -> PhoneScanModels.CURRENT
+            TRANSPARENCY,TRANSPARENCY_DEVICE -> PhoneScanModels.TRANSPARENCY
             DESKTOP_PRINT,DESKTOP_PRINT_DEVICE -> PhoneScanModels.NEUTRAL
             else -> throw IllegalArgumentException("Frozen scanner implementation unavailable")
         }

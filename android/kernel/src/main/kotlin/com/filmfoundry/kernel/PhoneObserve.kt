@@ -31,7 +31,7 @@ internal object PhoneObserve {
     fun capture(optical: OpticalMaster,recipe: Map<String,Any?>,fallbackBase: FloatArray,
         preparedDevice: PhoneScannerCapture?=null,checkCancel: (()->Unit)?=null,transmissionCompute: DensityTransmissionCompute?=null,
         retainTransport: Boolean=false, includeApertures: Boolean=true): Captured {
-        require(recipe[PhoneScanModels.OPTION]==null || recipe[PhoneScanModels.OPTION] in listOf(PhoneScanModels.LEGACY,PhoneScanModels.RESULT_BASE,PhoneScanModels.CALIBRATED,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL)) { "Unknown scan interpretation implementation" }
+        require(recipe[PhoneScanModels.OPTION]==null || recipe[PhoneScanModels.OPTION] in listOf(PhoneScanModels.LEGACY,PhoneScanModels.RESULT_BASE,PhoneScanModels.CALIBRATED,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL,PhoneScanModels.TRANSPARENCY)) { "Unknown scan interpretation implementation" }
         val mode = observeMode(recipe)
         val lightTable = mode == "viewer_light_table"
         val projection = mode == "viewer_projection"
@@ -127,7 +127,7 @@ internal object PhoneObserve {
         val keys=listOf("scan_grid_long_edge","transmission_light_ev","transmission_light_temperature_k","scanner_light_color",
             "scanner_response_matrix","device_response_rgb",SpectralOptics.OBSERVER_KEY)
         val fixed=if(transport) keys-filterLightKeys else keys
-        return fixed.associateWith { freezeKey(field(scanner,recipe,it)) }+mapOf(PhoneScanModels.OPTION to recipe[PhoneScanModels.OPTION],"desktop_print" to PhoneScanModels.desktopPrint(recipe),"observe_mode" to observeMode(recipe),
+        return fixed.associateWith { freezeKey(field(scanner,recipe,it)) }+mapOf(PhoneScanModels.OPTION to recipe[PhoneScanModels.OPTION],"desktop_print" to PhoneScanModels.desktopPrint(recipe),"transparency" to PhoneScanModels.transparency(recipe),"observe_mode" to observeMode(recipe),
             "viewer_illuminant" to recipe["viewer_illuminant"],"scene_illuminant_rgb" to freezeKey(recipe["scene_illuminant_rgb"]),
             "scene_illuminant_rgb_image" to freezeKey(recipe["scene_illuminant_rgb_image"]),"film" to freezeKey(recipe["film"]))
     }
@@ -172,8 +172,10 @@ internal object PhoneObserve {
         val curve = if (viewer) null else parseCurve(field(scanner, recipe, "color_curve_rgb"))
         val tone = if (viewer) null else parseToneCurve(field(scanner, recipe, "tone_curve"))
         if (!linearOnly) {
-            encodeRows(raw,recipe,viewer,invertTransmission=booleanOf(field(scanner,recipe,"invert_transmission"),!isPositive))
-            apertures?.show(raw,0,height,openGateLamp(recipe))
+            val invert = booleanOf(field(scanner,recipe,"invert_transmission"),!isPositive)
+            encodeRows(raw,recipe,viewer,invertTransmission=invert)
+            val invertedOutput = if (viewer) projection && !isPositive else invert
+            if (!invertedOutput) apertures?.show(raw,0,height,openGateLamp(recipe))
         }
         return ScanObservation(
             outputRgb = FloatNd(intArrayOf(height, width, 3), raw),
@@ -277,6 +279,9 @@ internal object PhoneObserve {
         val gamma=if(desktopPrint) numberOf(field(scanner,recipe,"print_gamma"),1f)*numberOf(look?.get("print_contrast"),1f).coerceAtLeast(.01f) else 1f
         val positiveControl=numberOf(field(scanner,recipe,"positive_scan_color_control_strength"),.35f).coerceIn(0f,1f)
         val positiveContrast=1f+(gamma-1f)*positiveControl
+        val transparency=desktopPrint && !invert && PhoneScanModels.transparency(recipe)
+        val lift=if(transparency) numberOf(field(scanner,recipe,"projection_black_adaptation"),0f).coerceIn(0f,.95f) else 0f
+        val softness=if(transparency) numberOf(field(scanner,recipe,"projection_white_softness"),0f).coerceIn(0f,.95f) else 0f
         val saturation=if(desktopPrint && !invert) 1f+(requestedSaturation-1f)*positiveControl else requestedSaturation
         val reference=if(desktopPrint && invert) {
             val density=float3(field(scanner,recipe,"print_reference_density")) ?: floatArrayOf(1.54f,1.54f,1.54f)
@@ -320,6 +325,19 @@ internal object PhoneObserve {
             // Reciprocal negative readings are unbounded; the declared print
             // shoulder makes low/no normalization usable. Positive transmission stays direct.
             if(sigmoid && invert && !rangeFirst) { r/=1f+r;g/=1f+g;b/=1f+b }
+            if(lift > 0f) {
+                val y=.2126f*r+.7152f*g+.0722f*b
+                val scale=if(y>1e-8f) 1f+lift*(1f/kotlin.math.sqrt(y)-1f) else 0f
+                r=(r*scale).coerceIn(0f,1f);g=(g*scale).coerceIn(0f,1f);b=(b*scale).coerceIn(0f,1f)
+            }
+            if(softness>0f) {
+                val y=.2126f*r+.7152f*g+.0722f*b
+                val knee=1f-softness
+                if(y>knee) {
+                    val scale=(knee-softness*kotlin.math.expm1(-(y-knee)/softness))/y
+                    r*=scale;g*=scale;b*=scale
+                }
+            }
             val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
             raw[i * 3] = luma + (r - luma) * saturation
             raw[i * 3 + 1] = luma + (g - luma) * saturation
@@ -421,7 +439,7 @@ internal object PhoneObserve {
     private fun calibratedExposure(recipe: Map<String,Any?>,viewer: Boolean)=!viewer &&
         (rangeFirstModel(recipe) || recipe[PhoneScanModels.OPTION]==PhoneScanModels.CALIBRATED)
 
-    private fun rangeFirstModel(recipe: Map<String,Any?>)=recipe[PhoneScanModels.OPTION] in listOf(null,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL)
+    private fun rangeFirstModel(recipe: Map<String,Any?>)=!PhoneScanModels.transparency(recipe) && recipe[PhoneScanModels.OPTION] in listOf(null,PhoneScanModels.CURRENT,PhoneScanModels.NEUTRAL)
     internal fun rangeFirstNegative(recipe: Map<String,Any?>,invert: Boolean)=rangeFirstModel(recipe) && invert && field(scannerMap(recipe),recipe,"print_mapping_mode")=="sigmoid"
     internal fun boundNegative(raw: FloatArray) { for(i in raw.indices) raw[i]=ScanNormalization.bounded(raw[i]) }
 
@@ -554,6 +572,7 @@ internal object PhoneObserve {
             },
             "transmission_capture" to DataKernel.PHONE_TRANSMISSION_CAPTURE_ID,
             "negative_interpretation" to when {
+                !viewer && PhoneScanModels.transparency(recipe) -> PhoneScanModels.TRANSPARENCY
                 !viewer && PhoneScanModels.desktopPrint(recipe) -> PhoneScanModels.NEUTRAL
                 !viewer && field(scanner,recipe,"print_mapping_mode")=="sigmoid" -> "phone_bounded_negative_print_v1"
                 !viewer && field(scanner,recipe,"print_mapping_mode")=="printlike" -> "phone_negative_print_v1"
@@ -592,7 +611,7 @@ internal object PhoneObserve {
                 "lamp_ev" to ev,"effective_ev" to if(calibrated && invert) -ev else ev,
                 "calibration_ev" to if(calibrated) 0f else ev)
         }
-        if(!viewer) payload["interpretation_defaults"]=mapOf("model" to (recipe[PhoneScanModels.OPTION] ?: if(PhoneScanModels.desktopPrint(recipe)) PhoneScanModels.NEUTRAL else PhoneScanModels.CURRENT),
+        if(!viewer) payload["interpretation_defaults"]=mapOf("model" to (recipe[PhoneScanModels.OPTION] ?: when { PhoneScanModels.transparency(recipe) -> PhoneScanModels.TRANSPARENCY; PhoneScanModels.desktopPrint(recipe) -> PhoneScanModels.NEUTRAL; else -> PhoneScanModels.CURRENT }),
             "remove_base_mask" to removeBaseDefault,"invert_transmission" to !positive,"basis" to "final_medium_polarity_and_base_v1")
         if(!viewer && rangeFirstModel(recipe)) payload["scanner_lamp_color"]=mapOf("model" to "relative_cct_rgb_calibration_v1",
             "temperature_k" to numberOf(field(scanner,recipe,"transmission_light_temperature_k"),5500f),

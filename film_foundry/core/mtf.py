@@ -6,6 +6,8 @@ import cv2
 import numpy as np
 
 from film_foundry.core.color import luminance
+from film_foundry.core.computation_control import checkpoint
+from film_foundry.core.material_parallel import CHUNK_PIXELS
 from film_foundry.core.execution_topology import reference_execution_enabled
 from film_foundry.core.halation import radius_to_sigma
 from film_foundry.model.config import FilmStockConfig
@@ -212,58 +214,40 @@ def apply_emulsion_mtf(
         not reference_execution_enabled()
         and int(image.shape[0]) * int(image.shape[1]) >= 524288
     ):
-        # Gaussian filtering is channel-separable. On large frames, keeping
-        # both three-channel blur results beside the source is the dominant
-        # whole-pipeline peak. Compute the same two OpenCV blurs per channel,
-        # with concurrency bounded by the caller's resource policy, and finish
-        # each channel only after both source-dependent filters complete.
-        # The public path still writes an independent
-        # RGB result; the engine's private input may be consumed after its
-        # channel has had its final read.
+        # Each worker keeps a contiguous source plane. This permits in-place
+        # writes to the RGB destination without contaminating a later stripe.
+        # OpenCV's automatic float Gaussian kernel extends at most 4 sigma.
         out = image if can_consume else np.empty_like(image, dtype=np.float32)
+        height, width = image.shape[:2]
+        halo = int(np.ceil(4 * sigma * 1.8)) + 1
+        rows = max(1, CHUNK_PIXELS // width, halo)
         def process_channel(channel):
-            emulsion_channel = np.empty(image.shape[:2], dtype=np.float32)
-            stronger_channel = np.empty(image.shape[:2], dtype=np.float32)
-            blend = np.empty(image.shape[:2], dtype=np.float32)
-            source_channel = image[..., channel]
-            cv2.GaussianBlur(
-                source_channel,
-                (0, 0),
-                sigmaX=sigma,
-                sigmaY=sigma,
-                dst=emulsion_channel,
-            )
-            cv2.GaussianBlur(
-                source_channel,
-                (0, 0),
-                sigmaX=sigma * 1.8,
-                sigmaY=sigma * 1.8,
-                dst=stronger_channel,
-            )
+            # A caller can also supply a planar, contiguous channel view.
+            plane = image[..., channel].copy(order='C') if can_consume else np.ascontiguousarray(image[..., channel])
+            for start in range(0, height, rows):
+                checkpoint()
+                stop = min(start + rows, height)
+                read_start = max(0, start - halo)
+                source = plane[read_start:min(stop + halo, height)]
+                center = slice(start - read_start, stop - read_start)
+                mask = frequency_mask[start:stop]
+                target = out[start:stop, :, channel]
+                blur = cv2.GaussianBlur(source, (0, 0), sigma)[center]
+                blend = np.multiply(mask, np.float32(strength))
+                np.clip(blend, 0.0, 1.0, out=blend)
+                blur *= blend
+                np.subtract(1.0, blend, out=blend)
+                np.multiply(plane[start:stop], blend, out=target)
+                target += blur
 
-            np.multiply(
-                frequency_mask,
-                np.float32(strength),
-                out=blend,
-            )
-            np.clip(blend, 0.0, 1.0, out=blend)
-            emulsion_channel *= blend
-            np.subtract(1.0, blend, out=blend)
-            output_channel = out[..., channel]
-            np.multiply(source_channel, blend, out=output_channel)
-            output_channel += emulsion_channel
-
-            np.multiply(
-                frequency_mask,
-                np.float32(artifact_strength),
-                out=blend,
-            )
-            blend *= np.float32(0.55)
-            np.clip(blend, 0.0, 1.0, out=blend)
-            stronger_channel *= blend
-            np.subtract(1.0, blend, out=blend)
-            output_channel *= blend
-            output_channel += stronger_channel
+                blur = cv2.GaussianBlur(source, (0, 0), sigma * 1.8)[center]
+                np.multiply(mask, np.float32(artifact_strength), out=blend)
+                blend *= np.float32(0.55)
+                np.clip(blend, 0.0, 1.0, out=blend)
+                blur *= blend
+                np.subtract(1.0, blend, out=blend)
+                target *= blend
+                target += blur
         from .material_parallel import ordered_results
         with ordered_results(range(3), process_channel, workers=min(workers,3)) as (_,results):
             for _ in results:pass

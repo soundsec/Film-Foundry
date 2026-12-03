@@ -3,10 +3,12 @@ package com.filmfoundry.interchange
 import org.json.JSONObject
 import org.json.JSONArray
 
-data class BuiltinRecipe(val id: String,val labelZh: String,val labelEn: String,val source: String,val recipe: Map<String,Any?>)
-data class BuiltinRecipeCatalog(val materials: List<BuiltinRecipe>,val scanners: List<BuiltinRecipe>,val dailyMaterialIds: Set<String>?=null) {
+data class BuiltinRecipe(val id: String,val labelZh: String,val labelEn: String,val source: String,val recipe: Map<String,Any?>,val special: Boolean=false)
+data class BuiltinRecipeCatalog(val materials: List<BuiltinRecipe>,val scanners: List<BuiltinRecipe>,val dailyMaterialIds: Set<String>?=null,
+    val archivedScannerIds: Set<String> = emptySet()) {
     fun dailyMaterials(selected: String?=null)=materials.filter { dailyMaterialIds==null || it.id in dailyMaterialIds || it.id==selected }
-    fun dailyScanners(selected: String?=null)=scanners.filter { it.id !in setOf("reference_soft_tone_scan","reference_deep_tone_scan") || it.id==selected }
+    fun dailyScanners(selected: String?=null)=scanners.filter { it.id==selected || (it.id !in archivedScannerIds && it.id !in setOf("reference_soft_tone_scan","reference_deep_tone_scan",
+        "amber_cyan_scan","violet_night_scan","acid_green_scan","red_cobalt_scan")) }
     companion object {
         fun read(bytes: ByteArray): BuiltinRecipeCatalog {
             require(bytes.size <= 512*1024)
@@ -24,7 +26,7 @@ data class BuiltinRecipeCatalog(val materials: List<BuiltinRecipe>,val scanners:
                     @Suppress("UNCHECKED_CAST") val recipe=values(entry.getJSONObject("recipe")) as Map<String,Any?>
                     require(recipe.keys == setOf(section) && recipe[section] is Map<*,*>)
                     BuiltinRecipe(entry.getString("id").also { require(it.matches(Regex("[a-z0-9_]{1,80}"))) },
-                        entry.getString("label_zh"),entry.getString("label_en"),entry.getString("source"),MovieMasterCodec.snapshot(recipe))
+                        entry.getString("label_zh"),entry.getString("label_en"),entry.getString("source"),MovieMasterCodec.snapshot(recipe),entry.optBoolean("special",false))
                 }.also { require(it.map { e -> e.id }.distinct().size == it.size) }
             }
             val materials=group("materials","film")

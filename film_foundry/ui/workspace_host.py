@@ -4,6 +4,8 @@ from film_foundry.ui.curve_editor import text
 
 
 class WorkspaceHost(QtWidgets.QTabWidget):
+    backAvailable = QtCore.Signal(bool)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('workspaceDocuments')
@@ -16,13 +18,50 @@ class WorkspaceHost(QtWidgets.QTabWidget):
         self.tabBar().setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabBar().customContextMenuRequested.connect(self._tab_menu)
         self._pages = {}
+        self._history = []
+        self._last_page = None
+        self._going_back = False
+        self.currentChanged.connect(self._remember_page)
+        self.currentChanged.connect(lambda _: self.refresh_activity(current_only=True))
+        self.currentChanged.connect(self.updateGeometry)
         self.tabCloseRequested.connect(self.close_page)
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(400)
-        self.timer.timeout.connect(self.refresh_activity)
+        self.timer.timeout.connect(lambda: self.refresh_activity(current_only=self.tabBar().isHidden()))
         self.timer.start()
 
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        page = self.currentWidget()
+        if page is not None and self.tabBar().isHidden():
+            # QTabWidget otherwise reserves the tallest open document even after switching away.
+            option = QtWidgets.QStyleOptionTabWidgetFrame()
+            self.initStyleOption(option)
+            content = self.style().subElementRect(QtWidgets.QStyle.SubElement.SE_TabWidgetTabContents, option, self)
+            frame_height = max(0, self.height() - content.height())
+            hint.setHeight(max(page.minimumHeight(), page.minimumSizeHint().height(), 0) + frame_height)
+        return hint
+
+    def _remember_page(self, index):
+        page = self.widget(index)
+        if page is not self._last_page and self._last_page in self._pages and not self._going_back:
+            self._history.append(self._last_page)
+            self._history = self._history[-64:]
+        self._last_page = page
+        while self._history and (self._history[-1] is page or self._history[-1] not in self._pages):
+            self._history.pop()
+        self.backAvailable.emit(bool(self._history))
+
+    def go_back(self):
+        if self._history:
+            self._going_back = True
+            try:
+                self.setCurrentWidget(self._history.pop())
+            finally:
+                self._going_back = False
+
     def _tab_menu(self, position):
+        self.refresh_activity()
         menu = QtWidgets.QMenu(self)
         for index in range(self.count()):
             page = self.widget(index)
@@ -83,7 +122,9 @@ class WorkspaceHost(QtWidgets.QTabWidget):
         if page not in self._pages:
             return
         self._pages.pop(page)
+        self._history = [item for item in self._history if item is not page]
         self.removeTab(self.indexOf(page))
+        self._remember_page(self.currentIndex())
         page.hide()
         page.deleteLater()
 
@@ -101,9 +142,12 @@ class WorkspaceHost(QtWidgets.QTabWidget):
             page.hide()
         return saved
 
-    def refresh_activity(self):
+    def refresh_activity(self, *, current_only=False):
+        if current_only and self.currentIndex() < 0:
+            return
         shortcut_hint=text('\nCtrl+Tab 切换；右键查看全部页面。切换保留草稿。','\nCtrl+Tab to switch; right-click lists all pages. Switching preserves drafts.')
-        for index in range(self.count()):
+        indices = (self.currentIndex(),) if current_only else range(self.count())
+        for index in indices:
             page=self.widget(index)
             title=self._pages[page][0]
             busy = bool(getattr(page, 'busy', False) or getattr(page, 'exporting', False) or page.property('workspaceBusy'))

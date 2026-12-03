@@ -17,7 +17,8 @@ def roll(tmp_path):
     cfg.output.save_scanner_raw=False;cfg.output.export_transparent_plate=False
     image=tmp_path/'source.png';Image.fromarray(np.full((6,8,3),128,np.uint8)).save(image)
     latent=tmp_path/'frame.darkroom_latent.npz'
-    run_request(WorkflowRequest('expose',image,latent,cfg,frame_identity={'roll_id':'test-roll','frame_index':2}))
+    cfg.exposure.film_side = 'base'
+    run_request(WorkflowRequest('expose',image,latent,cfg,frame_identity={'roll_id':'test-roll','frame_index':2,'frame_id':'camera-frame'}))
     session=import_roll(latent,tmp_path/'rolls',paths=[latent],capacity=8,confirmed_complete=True)
     return session,cfg,latent,image
 
@@ -27,7 +28,11 @@ def test_roll_roundtrip_blank_processing_and_readonly_scanning(roll,tmp_path):
     session.export(tmp_path/'private.ffroll')
     restored=import_roll(tmp_path/'private.ffroll',tmp_path/'restored')
     assert restored.data['roll']==session.data['roll']
+    assert restored.data['base_forward_frames'] == [2]
     restored.develop(cfg,tmp_path/'output')
+    from film_foundry.core.negative_io import load_developed_medium_for_scan
+    frame = load_developed_medium_for_scan(restored.data['frames']['2']['medium'])
+    assert frame.metadata['frame_identity']['frame_id'] == 'camera-frame'
     assert restored.data['phase']=='developed' and len(restored.data['frames'])==8
     blank=load_exposed_latent(restored.path.parent/'blank-1.darkroom_latent.npz')[0]
     assert np.count_nonzero(blank.developability)==0 and np.any(blank.halide)

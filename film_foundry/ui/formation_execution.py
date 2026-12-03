@@ -4,6 +4,43 @@ from film_foundry.ui.qt import QtWidgets
 from film_foundry.ui.curve_editor import text
 
 
+def preview_omissions(config, mode):
+    if mode not in ('full', 'develop', 'develop_latent'):
+        return ""
+    inactive = describe_formation_execution(config)['inactive_fields']
+    if not inactive:
+        return ""
+    from film_foundry.ui.process_operations_editor import KINDS
+    from film_foundry.ui.i18n import tr
+    recipe = config.chemistry
+    labels = []
+    if 'chemistry.process_events' in inactive:
+        for event in (recipe.process_events or {}).get('events', ()):
+            kind = event['kind']
+            labels.append(text(*KINDS[kind]) if kind in KINDS else kind)
+    baths = tuple(recipe.process_steps or ()) + tuple(recipe.bath_overrides or ())
+    if 'chemistry.process_events' in inactive and any((row.get('solution') or {}).get('secondary') for row in baths):
+        labels.append(text('同浴次反应', 'Secondary bath reactions'))
+    intent = (recipe.effect_intent or {})
+    for field in ('uneven_development', 'silver_plating', 'silver_retention', 'dye_damage_strength', 'reticulation_strength'):
+        amount = getattr(recipe, field)
+        if field in intent.get('amounts', {}):
+            amount = intent.get('enabled', True) and intent['amounts'][field]
+        if 'chemistry.' + field in inactive and (amount or any(row.get(field) for row in baths)):
+            labels.append(tr('label.' + field))
+    if 'chemistry.development_adjacency_strength' in inactive and recipe.development_adjacency_strength:
+        labels.append(text('显影邻接', 'Development adjacency'))
+    if ('film.dir_material_response_matrix' in inactive and mode != 'develop_latent'
+            and config.film.effective_record_count == 3 and recipe.dir_process_effectiveness != 0
+            and any(max(row) > 0 for row in config.film.dir_material_response_matrix)):
+        from film_foundry.core.film_process.recipe import resolve_program_key
+        from film_foundry.core.media import config_medium_process
+        program = resolve_program_key(recipe, mode=config.mode, material_process=config_medium_process(config))
+        if program in ('color_negative','color_negative_bleach_bypass') or (program == 'color_reversal' and recipe.dir_process_effectiveness):
+            labels.append(text('材料 DIR 响应', 'Material DIR response'))
+    return ' · '.join(dict.fromkeys(labels))
+
+
 class FormationExecutionBadge(QtWidgets.QToolButton):
     def __init__(self, parent=None, *, formal_job=False):
         super().__init__(parent)

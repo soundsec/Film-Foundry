@@ -48,7 +48,9 @@ $Notices = $Notices.Replace("third_party_licenses/", "third_party/")
 $Notices = $Notices.Replace("[third_party/runtime](third_party/runtime/)", "[bundled package notices](dependencies/)")
 $Notices = $Notices.Replace("[third_party/README.md](third_party/README.md)", "[license index](README.txt)")
 $Notices = $Notices.Replace("(third_party/android/README.md)", "(https://github.com/soundsec/Film-Foundry/blob/main/third_party_licenses/android/README.md)")
+$Notices = $Notices.Replace("(third_party/gradle/)", "(https://github.com/soundsec/Film-Foundry/tree/main/third_party_licenses/gradle)")
 $Notices = $Notices.Replace("(third_party/windows-native/)", "(windows-native/)")
+$Notices = $Notices.Replace("(third_party/windows-cuda-native/)", "(https://github.com/soundsec/Film-Foundry/tree/main/third_party_licenses/windows-cuda-native)")
 [System.IO.File]::WriteAllText($NoticesPath, $Notices, (New-Object System.Text.UTF8Encoding($false)))
 
 # Use metadata from the actual portable folder, not unrelated installed packages.

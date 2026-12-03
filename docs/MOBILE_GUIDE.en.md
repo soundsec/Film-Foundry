@@ -2,13 +2,11 @@
 
 [中文](MOBILE_GUIDE.md) · [Illustrated overview](MOBILE_SHOWCASE.en.md) · [Project home](../README.en.md)
 
-[Installation](#android-test-version) · [Camera](#camera-controls) · [Development](#baths-and-recipes) · [Scanning](#viewing-and-scanning) · [Library](#rolls-and-library) · [Export](#saving-and-export)
+[Installation](#android-installation) · [Camera](#camera-controls) · [Development](#baths-and-recipes) · [Scanning](#viewing-and-scanning) · [Library](#rolls-and-library) · [Export](#saving-and-export)
 
-> **Version note**: This guide reflects the current Android development source. Several UI and touch refinements (such as the resizable scan drawer, four color themes, and swipeable process categories) are newer than the published 0.1.0 test APK. See the [development snapshot](DEVELOPMENT_SNAPSHOT.en.md) for details.
+## Android installation
 
-## Android test version
-
-The current **Android 0.1.0 test version** requires **Android 8.0 or later**. There is no iOS version. APK filenames end in `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, or `universal` (containing all four ABIs); each package installs independently. Device testing currently focuses on **ARM64 phones**. [Source and build instructions](../android/README.md)
+**Android 0.2.0 (build 37)** runs on Android 8.0 or later. Install `arm64-v8a` on a 64-bit ARM phone or choose `universal` if you are unsure. Packages for `armeabi-v7a`, `x86_64`, and `x86` are also available. Each device needs one APK. [Source and build instructions](../android/README.md)
 
 - **Permissions & backups**: Camera permission is used for capture and live transmission viewing. Background processing uses a foreground service and notifications; older Android versions may request storage permission for system-gallery export. App-private rolls and film are excluded from Android auto-backup, so export important resources before uninstalling or switching devices.
 - **Supported capture formats**:
@@ -39,6 +37,7 @@ The current **Android 0.1.0 test version** requires **Android 8.0 or later**. Th
 ### Home layout & roll loading
 
 - The Camera home screen separates **Loaded roll**, **Camera & capture settings**, and **Next-roll defaults**. The loaded roll displays its frozen stock, format, capacity, and progress. **ISO & shutter** controls subsequent sensor exposures without altering the film material. Next-roll defaults (grain, ageing, MTF softness, halation, sprockets, and factory edge lettering) freeze into a roll only when loaded.
+- The loader shows 16 daily stocks by default. Select **Show more stock variants** for all 21 regular stocks and variants. The seasonal collection adds eight more. Negatives appear first, then reversals, each sorted into Color, B&W and Special.
 - The roll-loading dialog summarizes grain, ageing, and film-edge settings; **Adjust grain / ageing / film edges…** updates that summary without losing your chosen stock, format, or length.
 - Tap **?** in the landscape finder at any time to reopen the interactive control guide highlighting each available button in place.
 
@@ -46,6 +45,8 @@ The current **Android 0.1.0 test version** requires **Android 8.0 or later**. Th
 
 - **Camera effects**: Organized under **Light leaks / Gate dirt / Imprint** tabs with a fixed sample preview and active-effects summary. Combine up to 8 independent light-leak components (each with shape, direction, and strength; setting strength to zero preserves placement). Dust, debris, hair, insects, and imprinting can be combined freely. Saving applies only to future exposures.
 - **Text imprinting**: Accepts up to **24 uppercase/lowercase English letters, digits, spaces, and ASCII punctuation** (full-width ASCII is normalized; CJK and emoji are unsupported; blank disables imprinting). Date-only strings use classic numeric glyphs; adding letters or other punctuation switches the string to a 5×7 dot-matrix font. Brightness spans 0–200% (100% baseline), with four corner presets plus horizontal/vertical sliders.
+- **Gate orientation & half-frame pairs**: New exposures fix the date and text to the film gate by default; turn this off to place the imprint relative to the viewed image. For half-frame rolls, enable **Print on the first frame of each half-frame pair** before shooting to expose one imprint on odd frames (1, 3, 5, …) while leaving even frames clean. Scanning retains imprints already exposed on the film.
+- **Factory edge plate (FFPL2)**: Open **Next-roll defaults → Sprockets & factory marks → Arrange factory marks → Free plate / FFPL2** to arrange text, frame numbers, symbols, barcodes, and stencils on either edge with custom positions, sizes, and repeat pitch. Copy or import `FFPL2:` codes to exchange plates with desktop, or share complete capture and rebate settings inside `FFC2:`.
 - **Grain, MTF, and halation**: Choose strength before loading (*Natural* keeps stock defaults; *Grain Off* disables both dye and silver grain). New rolls generate fine layer texture plus coarser partially correlated dye clouds, still modulated by bath conditions.
 
 ## Baths and recipes
@@ -63,6 +64,10 @@ The current **Android 0.1.0 test version** requires **Android 8.0 or later**. Th
 - **Gyroscope agitation**: Record physical phone agitation with the gyroscope or enter manual values. Each development creates an independent batch so one roll can be processed multiple times.
 - **Incidents & base bleaching**: Managed separately. Uneven development, chemical stains, and reticulation each support **Inherit / Off / Set**, with 24-step in-session undo/redo (continuous slider drags count as one step). *Clean process* disables only those three incidents while keeping grain and material settings.
 - **Recipes & FFC2**: Save material, bath, and scan definitions independently under Settings, and share or import **FFC2 recipe codes**. Loaded rolls and existing tasks keep their frozen recipes.
+- **Desktop preset collections**: Paste an `FFC2:` code under **Settings → Recipes → Import & share recipes** to select film, process, scanner, or exposure/rebate items. Standalone solutions can be copied and pasted into individual baths under **Chemistry** in Free processing; saved process codes carry bath definitions, order, and conditions together.
+- **Custom coating stacks**: Open **Film coating stack** in a material copy to add, reorder, and edit emulsions, filter layers, and the support; saving and exporting `FFC2:` carries the full stack to desktop.
+
+> **Cross-platform execution**: Mobile runs its own effective-record exposure, bath, and observation models while preserving coating stacks, desktop bath kinetics, and extended scanner fields across FFC2 round-trips. Latents captured on mobile freeze effective records (external light-leak mask images must be transferred separately).
 
 ## Viewing and scanning
 
@@ -73,7 +78,7 @@ The current **Android 0.1.0 test version** requires **Android 8.0 or later**. Th
 | Positive projection | Interprets the film directly as a positive image |
 | Scan | Adjusts style, base correction/inversion, light, color, and curves before saving to Library |
 
-> **Read-only guarantee**: Viewing and scanning only observe the developed film and never alter it. Development completion and batch screens provide direct shortcuts to scan a single frame or the entire batch.
+Open a frame or a batch from the development results to start scanning. Each scan creates a photo from the developed film.
 
 ### Scan drawer, tools, and touch controls
 
@@ -89,11 +94,12 @@ The current **Android 0.1.0 test version** requires **Android 8.0 or later**. Th
 - **Transmission reuse & comparison**: Lighting edits reuse the prepared unilluminated transmission of the same frame, and returning from the background preserves completed previews and save receipts. Hold the preview image to compare against the initial preview and histogram from this visit; release to return.
 - **Top bar & sessions**: The top toolbar provides Back, rotation, corner histogram toggle, Undo/Redo, and Save (up to 8 parameter-only sessions × 24 undo steps in memory). From a saved photo's menu, **Continue editing this photo** restores its frozen parameters and original scanner implementation, whereas **Scan from source film** opens a fresh film session.
 - **Saving & gallery export**: Tapping **Save** writes to the app Library and keeps the editor open so you can view, keep tweaking, or jump to the next frame in the batch (identical parameter sets prompt reuse without overwriting earlier versions). Batch scanning and simultaneous system-gallery export live under **Output**.
+- **Half-frame pairs**: The save confirmation can combine adjacent frames (1–2, 3–4, and so on) from the same development batch—joining two portraits side by side or two landscapes top to bottom while saving mixed orientations separately. Output rotation applies to the finished diptych.
 
 ### Compute & GPU assistance
 
 - Enable or disable **GPU assistance (automatic selection)** under **Settings → Processing → Compute & acceleration** (enabled by default for new setups; takes effect on the next job). Eligible linearization, transmission, spectral integration, lightweight continuous-bath development, and combined scan output steps run on OpenGL ES 3.1 when qualification and transfer-inclusive timing pass, falling back to CPU on failure.
-- Latent and optical archives use fast lossless compression. **Recent execution records** summarize cumulative stage timings and actual backends (the hardware self-test measures synthetic blocks only and is not a whole-photo timing guarantee).
+- Latent and optical archives use lossless compression. **Recent execution records** shows the time and compute backend for each stage.
 
 ## Rolls and Library
 
@@ -105,7 +111,8 @@ The four bottom tabs are **Camera / Rolls / Library / Settings**:
 | Developed film | Individual or batch | View, rescan, or export optical NPZ |
 | Scanned photos | Individual or batch | Browse, rate/favorite, export, and trace source |
 
-- **Independent layers**: Deleting one layer never deletes the other two (deleting a roll removes captures/latents while keeping film and photos; deleting film removes rescanning while keeping the roll and photos).
+- **Deleting a source**. Deleting a roll ends redevelopment. Deleting developed film ends rescanning. Photos already in the library are kept in both cases.
+- <a id="sheet-camera"></a>**Single-shot experimental prints**: In release builds, open **Settings → Recipes → Import & share recipes**, enter `FILMFOUNDRY`, and tap **Apply share code**. Open **Settings → Experimental materials**, take a shot, and process it. Tap **Save to app library** to store an 8-bit PNG (up to 1280 px on the long edge; peel the cover first on peel-apart film to save the receiver print) under **Library → Photos**, where **Source** identifies the material and allows system-album export.
 - **Views, filtering, and display cache**: Cycle Library layouts among 3-column grid, 5-column grid, and detailed list; sort by creation time, file size, or roll name; filter by roll, favorites, and rating comparisons; choose paged or continuous scrolling (pan past a zoomed photo's horizontal edge to advance). Zooming into developed film loads high-resolution optical rows asynchronously within memory limits, and rendered light-table/projection views use a separate disk cache clearable under **Processing → Display cache**.
 - **Reset buttons (↺)**: Tap **↺** beside any parameter to restore its preset/inherited value; group resets affect only that group; *Preset curves* restores style curves while channel **↺** resets to linear; light-table lamp resets to `0 EV / 5500 K`.
 

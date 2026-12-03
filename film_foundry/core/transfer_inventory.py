@@ -10,7 +10,7 @@ import math
 import numpy as np
 from film_foundry.core.material_structure import StructureMaterial
 from film_foundry.core import transfer_environment as environment, material_defects as defects
-from film_foundry.core.material_arrays import array_bounds
+from film_foundry.core.material_arrays import array_bounds, uniform_field
 
 FIELDS = {'developer_available', 'developer_used', 'developer_inactive',
           'alkali_remaining', 'alkali_neutralized', 'neutralizer_remaining', 'neutralization_clock'}
@@ -21,10 +21,20 @@ MATERIAL_LIMITS = {'developer_capacity': (1.2, 0., 10.), 'alkali_capacity': (1.,
                    'neutralization_delay_seconds': (120., 0., 86400.),
                    'neutralization_seconds': (60., .1, 86400.)}
 _NODES, _WEIGHTS = np.polynomial.legendre.leggauss(12)
+DYE_CHANNEL_LIMITS = {
+    **{f'sensitivity_ev_{c}': (0., -2., 2.) for c in 'rgb'},
+    **{f'transfer_rate_{c}': (1., .5, 1.5) for c in 'rgb'},
+}
 
 
 @dataclass(frozen=True, kw_only=True)
 class ReagentMaterial(StructureMaterial):
+    sensitivity_ev_r: float = 0.
+    sensitivity_ev_g: float = 0.
+    sensitivity_ev_b: float = 0.
+    transfer_rate_r: float = 1.
+    transfer_rate_g: float = 1.
+    transfer_rate_b: float = 1.
     developer_capacity: float = 1.2
     alkali_capacity: float = 1.
     neutralizer_capacity: float = 0.
@@ -33,14 +43,14 @@ class ReagentMaterial(StructureMaterial):
 
     def __post_init__(self):
         super().__post_init__()
-        for key, (_, low, high) in MATERIAL_LIMITS.items():
+        for key, (_, low, high) in (MATERIAL_LIMITS | DYE_CHANNEL_LIMITS).items():
             value = getattr(self, key)
             if isinstance(value, bool) or not math.isfinite(value) or not low <= value <= high:
                 raise ValueError(f'{key} must be between {low} and {high}')
 
 
 def empty(shape):
-    return {key: np.zeros(shape if key in RGB_FIELDS else shape[:2], np.float32) for key in FIELDS}
+    return {key: uniform_field(shape if key in RGB_FIELDS else shape[:2]) for key in FIELDS}
 
 
 def capacities(fields, material):

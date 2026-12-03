@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from film_foundry.core.media_registry import registered_media_toolkits
+from film_foundry.ui.language_packs import translate_pair
 from film_foundry.ui.qt import ui
 from film_foundry.ui.i18n import current_language, language_from_label, language_label, language_options, set_language, tr
 from film_foundry.tools.paths import resource_root
@@ -74,7 +75,7 @@ class FoundryLauncher:
         header = ui.Frame(outer, padding=(20, 16, 20, 8))
         header.pack(fill="x")
         header.columnconfigure(0, weight=1)
-        ui.Label(header, text=tr("launcher.brand"), font=("", 16, "bold")).grid(row=0, column=0, sticky="w")
+        ui.Label(header, text=tr("launcher.brand"), font="title").grid(row=0, column=0, sticky="w")
         ui.Label(header, text=tr("launcher.subtitle"), wraplength=760).grid(row=1, column=0, sticky="ew", pady=(6, 12))
         language_row = ui.Frame(header)
         language_row.grid(row=2, column=0, sticky="w")
@@ -108,7 +109,7 @@ class FoundryLauncher:
             card.grid(row=row, column=0, sticky="ew", pady=(0, 8))
             row += 1
             card.columnconfigure(0, weight=1)
-            ui.Label(card, text=tr(name_key), font=("", 11, "bold")).grid(row=0, column=0, sticky="w")
+            ui.Label(card, text=tr(name_key), font="label").grid(row=0, column=0, sticky="w")
             note = ui.Label(card, text=tr(description_key), wraplength=640)
             note.qt.setObjectName("launcherNote")
             note.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
@@ -130,7 +131,7 @@ class FoundryLauncher:
             desc_key = f"media.{toolkit.key}.desc"
             localized_name = tr(name_key) if tr(name_key) != name_key else toolkit.label
             localized_desc = tr(desc_key) if tr(desc_key) != desc_key else toolkit.description
-            ui.Label(toolkit_frame, text=localized_name, font=("", 10, "bold")).grid(row=index, column=0, sticky="nw", padx=(0, 12), pady=4)
+            ui.Label(toolkit_frame, text=localized_name, font="label").grid(row=index, column=0, sticky="nw", padx=(0, 12), pady=4)
             note = ui.Label(toolkit_frame, text=localized_desc, wraplength=520)
             note.qt.setObjectName("launcherNote")
             note.grid(row=index, column=1, sticky="ew", pady=4)
@@ -153,7 +154,7 @@ class FoundryLauncher:
         footer.pack(fill="x")
         ui.Label(footer, textvariable=self.status, wraplength=700).pack(side="left",fill="x",expand=True)
         from film_foundry.ui.about import show_about
-        self.about_button=ui.Button(footer,text="关于" if current_language()=="zh_CN" else "About",command=lambda:show_about(self.root.qt))
+        self.about_button=ui.Button(footer,text=translate_pair("关于 Film Foundry", "About Film Foundry"),command=lambda:show_about(self.root.qt))
         self.about_button.qt.setObjectName("aboutLink")
         self.about_button.pack(side="right")
         self.about_button.qt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Fixed)
@@ -186,9 +187,9 @@ class FoundryLauncher:
             command = [sys.executable, "-m", module_name]
         try:
             subprocess.Popen(command, cwd=str(PROJECT_ROOT))
-            self.status.set(f"Opened: {module_name}" if current_language() == "en_US" else f"已打开：{module_name}")
+            self.status.set(tr("launcher.status.opened").format(value=module_name))
         except Exception as exc:
-            self.status.set(f"Failed to open: {exc}" if current_language() == "en_US" else f"打开失败：{exc}")
+            self.status.set(tr("launcher.status.open_failed").format(value=exc))
 
     def _open_folder(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
@@ -199,15 +200,17 @@ class FoundryLauncher:
                 subprocess.Popen(["open", str(path)])
             else:
                 subprocess.Popen(["xdg-open", str(path)])
-            self.status.set(f"Opened folder: {path}" if current_language() == "en_US" else f"已打开文件夹：{path}")
+            self.status.set(tr("launcher.status.folder_opened").format(value=path))
         except Exception as exc:
-            self.status.set(f"Failed to open folder: {exc}" if current_language() == "en_US" else f"打开文件夹失败：{exc}")
+            self.status.set(tr("launcher.status.folder_failed").format(value=exc))
 
     def run(self) -> None:
         self.root.mainloop()
 
 
 def run_tool(tool_id: str) -> None:
+    from film_foundry.ui.first_language import initialize_language
+    if not initialize_language():return
     if tool_id in ("film", "develop", "scanner", "positive_scanner"):
         from film_foundry.app.desktop_settings import initialize_compute
         initialize_compute()
@@ -289,6 +292,10 @@ def release_self_check() -> None:
     from film_foundry.tools.run_scanner_render_editor import ScannerRenderEditor  # noqa: F401
 
     # Exercise native array/image dependencies as well as Python imports.
+    from rawpy import RawPy  # noqa: F401
+    from tifffile import TiffFile  # noqa: F401
+    from imagecodecs._ultrahdr import ultrahdr_decode  # noqa: F401
+    from PIL import ImageCms, _imagingcms  # noqa: F401
     import numpy as np
     from film_foundry.core.engine import process_array
     from film_foundry.model.config import merge_config_presets
@@ -328,7 +335,7 @@ def main() -> None:
     elif len(sys.argv) >= 3 and sys.argv[1] == "--tool":
         run_tool(sys.argv[2])
     elif len(sys.argv) >= 2 and sys.argv[1] == "--launcher":
-        FoundryLauncher().run()
+        run_tool("launcher")
     else:
         run_tool("main")
 

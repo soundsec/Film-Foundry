@@ -11,6 +11,21 @@ def path_key(path):
     return os.path.normcase(str(Path(path).resolve())) if path else ''
 
 
+def result_stack_key(record):
+    inputs=record.get('input')
+    reference=inputs.get('optical_reference') if isinstance(inputs,dict) else None
+    source=reference.get('source') if isinstance(reference,dict) else None
+    if isinstance(source,dict) and source.get('kind')=='body' and source.get('role')=='silver_negative':
+        identity=[source.get(k) for k in ('family','group_id','body_id')]
+        if all(isinstance(value,str) and value for value in identity):
+            return 'donor:'+json.dumps(identity,ensure_ascii=False,separators=(',',':'))
+    key=record['key']
+    if key=='photo:' and not record.get('source'):
+        # An old pathless result with no recorded donor can only identify itself.
+        return 'result:'+str(record.get('group_id') or record.get('result_id') or path_key(record['medium']))
+    return key
+
+
 def family_key(name):
     from film_foundry.app.material_lab_session import FAMILIES
     return next((key for key,(module,_) in FAMILIES.items() if name in (key,module.FAMILY)),name)

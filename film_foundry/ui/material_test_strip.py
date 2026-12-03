@@ -12,7 +12,7 @@ from film_foundry.app.material_reference import reference_operations
 
 
 def material_trial_config(w, fresh, operation):
-    material={k:c.currentData() if isinstance(c,QtWidgets.QComboBox) else c.value() for k,c in w.material_controls.items()}
+    material=w.material_values()
     if fresh:
         steps=reference_operations(w.kind,w.session.module,w.session.material_type(**material))
         # Exactly the same overrides as each window's standard button.
@@ -68,7 +68,9 @@ class MaterialTrials:
         return text('只试当前选中工序，不自动完成后续步骤。','Trials execute only the selected operation, not later steps.')
 
     def check(self):
-        if self.owner.busy or changed(self.snapshot,capture(self.owner.session)) or self.draft['values']!=capture_draft(self.owner)['values']:
+        current=capture_draft(self.owner)
+        fields=('values','operation','body_index','view','pending_optical','batch_invert_photo')
+        if self.owner.busy or changed(self.snapshot,capture(self.owner.session)) or any(self.draft.get(key)!=current.get(key) for key in fields):
             raise ValueError(text('材料或设置已改变，请重新打开试条。','Material or settings changed; reopen the trials.'))
 
     def prepare(self,axis,start,stop,count,edge,*,values=None):

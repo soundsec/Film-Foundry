@@ -21,6 +21,7 @@ import json
 import signal
 import sys
 
+from film_foundry import __version__
 from film_foundry.identity import APP_DISPLAY_NAME
 from film_foundry.core.engine import (
     configure_scan_interpretation,
@@ -475,6 +476,8 @@ def _add_develop_config_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--occlusion-dust", type=float, help="Pre-develop dust occlusion amount in [0, 1].")
     parser.add_argument("--occlusion-hair", type=float, help="Pre-develop hair occlusion amount in [0, 1].")
     parser.add_argument("--occlusion-insect", type=float, help="Pre-develop insect occlusion amount in [0, 1].")
+    from film_foundry.contracts.insect_silhouette import INSECT_SIZES
+    parser.add_argument("--occlusion-insect-size", choices=INSECT_SIZES, help="Film-gate insect size.")
     parser.add_argument("--occlusion-debris", type=float, help="Pre-develop debris occlusion amount in [0, 1].")
     parser.add_argument("--chemical-stain", type=float, help="Dirty chemistry / kelp-like stain accident strength in [0, 1].")
     parser.add_argument("--uneven-development", type=float, help="Uneven development mottling accident strength in [0, 1].")
@@ -733,6 +736,8 @@ def _apply_common_config(args: argparse.Namespace) -> DarkroomConfig:
         config.chemistry.exposure_occlusion_hair = args.occlusion_hair
     if getattr(args, "occlusion_insect", None) is not None:
         config.chemistry.exposure_occlusion_insect = args.occlusion_insect
+    if getattr(args, "occlusion_insect_size", None) is not None:
+        config.chemistry.exposure_occlusion_insect_size = args.occlusion_insect_size
     if getattr(args, "occlusion_debris", None) is not None:
         config.chemistry.exposure_occlusion_debris = args.occlusion_debris
     if getattr(args, "chemical_stain", None) is not None:
@@ -768,10 +773,13 @@ def _apply_common_config(args: argparse.Namespace) -> DarkroomConfig:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="film-foundry",
+        prog=Path(sys.executable).name if getattr(sys, "frozen", False) else "film-foundry",
         description=f"{APP_DISPLAY_NAME} command-line workflow.",
     )
+    parser.add_argument("--version", action="version", version=f"{APP_DISPLAY_NAME} {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    from film_foundry.app.api_cli import add_parser as add_api_parser
+    add_api_parser(subparsers)
     from film_foundry.app.film_workspace_cli import add_parser as add_film_work_parser
     add_film_work_parser(subparsers)
     from film_foundry.app.material_batch_cli import add_parser as add_material_batch_parser
@@ -1356,12 +1364,23 @@ def main(argv: list[str] | None = None) -> int:
         "develop_latent",
         "scan",
         "share-config",
+        "api",
         "movie-expose", "movie-develop", "movie-observe", "movie-export",
         "-h",
         "--help",
+        "--version",
     }:
         argv = ["full", *argv]
     args = parser.parse_args(argv)
+    if args.command == "api":
+        from film_foundry.app.api_cli import execute
+
+        flag, control = _cli_control(args)
+        restore_sigint = _install_sigint_cancel(flag)
+        try:
+            return execute(args, control)
+        finally:
+            restore_sigint()
     if args.command == "separations":
         from film_foundry.app.separations import export_separations, separation_config
         import secrets

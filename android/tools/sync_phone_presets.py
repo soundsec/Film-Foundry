@@ -1,10 +1,13 @@
-"""Export only existing parameters consumed by the independent phone model."""
+"""Export phone formation parameters and interchangeable material definitions."""
 import json
 import sys
 import argparse
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root))
+from film_foundry.app.preset_catalog import CORE_FILM_PRESETS, SPECIAL_FILM_PRESETS
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--scanners-only', action='store_true', help='Update bundled scanner definitions without regenerating materials or spectral resources')
 parser.add_argument('--catalog-only', action='store_true', help='Refresh material names and daily visibility; retain existing numeric definitions and Smits resources')
@@ -17,6 +20,8 @@ definitions = {
         ('clear_modern_negative', '彩色负片 · 清透', 'Color negative · Clear'),
         ('warm_consumer_negative', '彩色负片 · 暖调', 'Color negative · Warm'),
         ('vivid_balanced_negative', '彩色负片 · 浓彩', 'Color negative · Rich'),
+        ('portrait_color_negative', '彩色负片 · 柔肩人像', 'Color negative · Soft Shoulder Portrait'),
+        ('documentary_bw_negative', '黑白负片 · 纪实中调', 'B&W negative · Documentary Midtone'),
         ('monochrome_push', '黑白负片 · 硬调', 'B&W negative · Hard tone'),
         ('color_reversal_transparency', '彩色反转片 · 标准', 'Color reversal · Standard'),
         ('monochrome_reversal_transparency', '黑白反转片 · 细调', 'B&W reversal · Fine tone'),
@@ -29,6 +34,10 @@ definitions = {
         ('color_reversal_amber', '彩色反转片 · 琥珀暖光', 'Color reversal · Amber'),
         ('color_reversal_cobalt', '彩色反转片 · 钴蓝冷光', 'Color reversal · Cobalt'),
         ('monochrome_reversal_graphic', '黑白反转片 · 硬调粗粒', 'B&W reversal · Graphic'),
+        ('monochrome_ortho_negative', '黑白负片 · 正色响应', 'B&W negative · Orthochromatic response'),
+        ('monochrome_blue_sensitive_negative', '黑白负片 · 蓝敏响应', 'B&W negative · Blue-sensitive response'),
+        ('clean_digital_like', '洁净宽容', 'Clean Latitude'),
+        ('color_reversal_soft', '柔和宽容', 'Soft Latitude'),
     ],
     "scanners": [
         ("neutral_scan", "中性扫描", "Neutral scan"),
@@ -40,9 +49,10 @@ definitions = {
         ("violet_night_scan", "紫夜", "Violet night"),
         ("acid_green_scan", "酸绿", "Acid green"),
         ("red_cobalt_scan", "钴蓝红光", "Cobalt & red"),
+        ("positive_transparency_scan", "中性反转片扫描", "Neutral transparency scan"),
     ],
 }
-from phone_preset_fields import allowed
+from phone_preset_fields import allowed, project_scanner
 
 output = json.loads(destination.read_text(encoding='utf-8')) if args.scanners_only or args.catalog_only else {"model": "phone_builtin_recipes_v1"}
 for group, items in definitions.items():
@@ -56,7 +66,7 @@ for group, items in definitions.items():
     for key, zh, en in items:
         source = Path("film_foundry/presets") / section / (key + ".json")
         raw = json.loads((root / source).read_text(encoding="utf-8"))[section]
-        recipe = {section: {k: v for k, v in raw.items() if k in allowed[section]}}
+        recipe = {section: project_scanner(raw) if section == "scanner" else {k: v for k, v in raw.items() if k in allowed[section]}}
         if args.catalog_only and key in previous:
             recipe = previous[key]["recipe"]
         entries.append(dict(id=key, label_zh=zh, label_en=en, source=source.as_posix(), recipe=recipe))
@@ -64,21 +74,17 @@ for group, items in definitions.items():
         entries += [entry for key,entry in previous.items() if key not in {e[0] for e in items}]
     output[group] = entries
 if not args.scanners_only:
-    output['daily_material_ids'] = [item[0] for item in definitions['materials'] if item[0] not in {'blue_highlight_negative', 'red_rich_negative', 'high_contrast_push'}]
+    output['daily_material_ids'] = [item[0] for item in definitions['materials'] if item[0] in CORE_FILM_PRESETS]
 
-# New optional RGB proxies; no claim of measured spectral sensitivity or infrared support.
-if not args.scanners_only and not args.catalog_only:
-    from copy import deepcopy
-    base=next(e for e in output['materials'] if e['id']=='monochrome_fine_negative')
-    for key,zh,en,weights in [
-        ('monochrome_ortho_negative','黑白负片 · 正色响应','B&W negative · Orthochromatic response',[.02,.68,.30]),
-        ('monochrome_blue_sensitive_negative','黑白负片 · 蓝敏响应','B&W negative · Blue-sensitive response',[.01,.09,.90])]:
-        entry=deepcopy(base);entry.update(id=key,label_zh=zh,label_en=en,source='phone_rgb_response_approximation_v1')
-        entry['recipe']['film'].update(name=en,layer_sensitivity_matrix=[weights[:] for _ in range(3)])
-        output['materials'].append(entry);output['daily_material_ids'].append(key)
 if args.catalog_only:
     known={item[0] for item in definitions['materials']}
     output['daily_material_ids'] += [entry['id'] for entry in output['materials'] if entry['id'] not in known]
+if not args.scanners_only:
+    for entry in output['materials']:
+        if entry['id'] in SPECIAL_FILM_PRESETS:
+            entry['special'] = True
+        else:
+            entry.pop('special', None)
 if not args.catalog_only and not args.scanners_only:
     output['revision']='phone_reduced_materials_v4'
 
@@ -89,6 +95,8 @@ if not args.scanners_only and not args.catalog_only and pair_path.exists():
     materials={e['id']:e['recipe']['film'] for e in output['materials']}
     for pair in pairs['entries']:
         pair['recipe']['film']=materials[pair['material_id']]
+        raw_scanner=json.loads((root/pair['source']).read_text(encoding='utf-8'))['scanner']
+        pair['recipe']['scanner']=project_scanner(raw_scanner)
     pair_path.write_text(json.dumps(pairs,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 
 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +106,6 @@ if args.scanners_only or args.catalog_only:
     sys.exit(0)
 
 # Reuse the project's own declared analytic basis; never import an external fitted table.
-sys.path.insert(0, str(root))
 from film_foundry.contracts.spectral_exposure import make_smits_exposure_profile
 smits = {str(layers): make_smits_exposure_profile(layers).as_dict() for layers in (1, 3)}
 (destination.parent / "phone_smits_profiles.json").write_text(

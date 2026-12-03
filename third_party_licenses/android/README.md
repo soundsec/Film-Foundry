@@ -1,4 +1,4 @@
-# Android 0.1.0 runtime dependency inventory
+# Android runtime dependency inventory
 
 Resolved from app:releaseRuntimeClasspath; metadata-only components are distinguished from runtime artifacts.
 Original POMs, including inherited licenses, are in poms/. Original archive notices are in artifact-notices/.

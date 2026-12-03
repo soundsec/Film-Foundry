@@ -359,7 +359,8 @@ class RollDevelopmentSessionTest {
     }
 
     @Test fun legacyTasksKeepOmittedEffectsWhileNewBatchesUseMaterialEffects() = runBlocking {
-        val library=FilmLibrary();library.loadRoll("roll",12,mapOf("grain_strength" to .08))
+        val library=FilmLibrary();library.loadRoll("roll",12,mapOf("grain_strength" to .08,
+            "grain_scales" to listOf(.004,.02,.06),"grain_scale_weights" to listOf(.7,.22,.08)))
         val shoot=capture(library);shoot.capture("roll",camera);shoot.seal("roll")
         val disk=PrivateDevelopmentTaskStore(storage())
         val frame=library.roll("roll").frames.first()

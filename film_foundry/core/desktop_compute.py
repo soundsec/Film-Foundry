@@ -80,10 +80,12 @@ def status():
 def _get_runtime():
     global _runtime, _cuda_device
     if _runtime is None:
+        from film_foundry.portable_cuda import activate
+        activate()
         import cupy as cp
+        name=cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)['name']
         _runtime=(cp,cp.RawKernel(_SOURCE,'dye',options=('--fmad=false',)),
                   cp.cuda.Stream(non_blocking=True),cp.cuda.MemoryPool())
-        name=cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)['name']
         _cuda_device=name.decode() if isinstance(name,bytes) else str(name)
     return _runtime
 

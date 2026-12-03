@@ -314,7 +314,7 @@ def _halation_global_gradient_scale_tiled(
         del y, tile_gradient
     from .material_parallel import run_rows
     run_rows(height, width, gradient_rows, chunk_pixels=tile_rows*width, workers=workers)
-    scale = float(np.percentile(gradient, 96.0))
+    scale = float(np.percentile(gradient, 96.0, overwrite_input=True))
     del gradient
     return scale
 
@@ -554,7 +554,7 @@ def apply_parameterized_warm_return(
     image: np.ndarray,
     spread: np.ndarray,
     film: FilmStockConfig,
-    *, exposure_ceiling: float | None = 4.0,
+    *, exposure_ceiling: float | None = 4.0, consume_input: bool = False,
 ) -> np.ndarray:
     """Apply the legacy RGB exposure return without a full RGB halo buffer.
 
@@ -578,8 +578,8 @@ def apply_parameterized_warm_return(
 
     # Preserve the established float32 multiplication order while replacing
     # one HxWx3 halo plus the expression result with one output and one reusable
-    # HxW scalar buffer.  The caller's exposure image remains immutable.
-    output = image.copy()
+    # HxW scalar buffer. A private exposure can be reused after its final read.
+    output = image if consume_input and image.flags.writeable else image.copy()
     channel_delta = np.empty_like(spread, dtype=np.float32)
     for channel in range(3):
         np.multiply(spread, halo_color[channel], out=channel_delta)
@@ -657,6 +657,7 @@ def apply_halation(
     source_model: str = FULL_HALATION_SOURCE_MODEL,
     source_workers: int = 1,
     exposure_ceiling: float | None = 4.0,
+    *, consume_input: bool = False,
 ) -> np.ndarray:
     """用 PSF 对高光泄漏能量做卷积，再以暖色散射能量加回线性图像。"""
     image = np.asarray(image, dtype=np.float32)
@@ -671,4 +672,5 @@ def apply_halation(
         source_model=source_model,
         source_workers=source_workers,
     )
-    return apply_parameterized_warm_return(image, spread, film, exposure_ceiling=exposure_ceiling)
+    return apply_parameterized_warm_return(image, spread, film, exposure_ceiling=exposure_ceiling,
+                                           consume_input=consume_input)

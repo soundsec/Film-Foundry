@@ -3,6 +3,7 @@ from film_foundry.app.preview_budget import Priority
 from film_foundry.ui.work_dialog import WorkDialog
 from film_foundry.app.characteristic_curve import measure_curve
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.plot_labels import PlotLabels
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 
 
@@ -17,18 +18,21 @@ class CurvePlot(QtWidgets.QWidget):
         curve = self.data
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        frame = self.rect().adjusted(46,12,-20,-38)
         top = max(.25, float(curve.densities.max()),float(curve.unexposed.max())) * 1.05
+        density_labels = [f'{top*i/4:.2f}' for i in range(5)]
+        labels = PlotLabels(self)
+        frame = labels.frame(density_labels, last_tick='2', rows=2)
+        painter.setFont(labels.font)
         painter.setPen(self.palette().text().color())
         painter.drawRect(frame)
-        for i in range(5):
+        for i, label in enumerate(density_labels):
             y = frame.bottom()-i*frame.height()/4
-            painter.drawText(4,round(y),f'{top*i/4:.2f}')
+            labels.beside(painter, frame, y, label)
         def point(x,y):
             return QtCore.QPointF(frame.left()+(x+5)*frame.width()/7,frame.bottom()-y/top*frame.height())
         for x in range(-5,3):
-            painter.drawText(round(point(x,0).x())-5,frame.bottom()+16,str(x))
-        painter.drawText(frame.left()+frame.width()//2-22,frame.bottom()+32,'log₁₀ H')
+            labels.below(painter, frame, (x+5)/7, str(x))
+        labels.below(painter, frame, .5, 'log10 H', row=1)
         if curve.thresholds:
             pen=QtGui.QPen(self.palette().mid().color());pen.setStyle(QtCore.Qt.PenStyle.DashLine);painter.setPen(pen)
             for x in curve.thresholds[:2]:painter.drawLine(point(x,0),point(x,top))

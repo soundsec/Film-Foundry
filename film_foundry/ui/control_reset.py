@@ -26,7 +26,7 @@ def reset_button(parent=None):
     return button
 
 
-def form_reset_buttons(form):
+def form_reset_buttons(form, *, exclude=()):
     """Add per-field restore actions to a small transactional Qt form."""
     for row in range(form.rowCount()):
         role=QtWidgets.QFormLayout.ItemRole.FieldRole
@@ -34,6 +34,7 @@ def form_reset_buttons(form):
         if item is None:
             role=QtWidgets.QFormLayout.ItemRole.SpanningRole;item=form.itemAt(row,role)
         widget=item.widget() if item is not None else None
+        if widget in exclude:continue
         if isinstance(widget,QtWidgets.QComboBox):getter,setter=widget.currentIndex,widget.setCurrentIndex
         elif isinstance(widget,(QtWidgets.QSpinBox,QtWidgets.QDoubleSpinBox)):getter,setter=widget.value,widget.setValue
         elif isinstance(widget,QtWidgets.QLineEdit):getter,setter=widget.text,widget.setText

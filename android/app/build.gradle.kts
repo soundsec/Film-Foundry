@@ -22,8 +22,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Keep a monotonically increasing build code; signature identity also governs upgrades.
-        versionCode = 34
-        versionName = "0.1.0"
+        versionCode = 37
+        versionName = "0.2.0"
         testInstrumentationRunner = "com.filmfoundry.automation.DeviceTestRunner"
     }
     compileOptions {

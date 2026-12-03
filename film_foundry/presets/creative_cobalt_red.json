@@ -123,104 +123,64 @@
     "time_min": 10.0
   },
   "scanner": {
-    "remove_base_mask": true,
+    "interpreter_key": "negative_scan",
+    "target_medium_process": "negative",
+    "input_polarity": "negative",
+    "output_polarity": "positive",
+    "scanner_light_color": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "scanner_response_matrix": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "scan_method": "negative_inversion",
+    "scan_base_percentile": 99.5,
+    "print_reference_density": [
+      1.54,
+      1.54,
+      1.54
+    ],
+    "print_gamma": 1.0,
     "print_mapping_mode": "printlike",
+    "print_color_bias": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "print_color_shift": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "highlight_color_bias": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "highlight_bias_threshold": 0.76,
+    "highlight_bias_softness": 0.18,
+    "scan_saturation": 1.0,
     "scan_normalize": true,
-    "scan_normalize_strength": 1.0,
+    "scan_normalize_strength": 0.65,
     "scan_normalize_mode": "luma",
     "scan_black_percentile": 0.25,
     "scan_white_percentile": 99.7,
-    "scan_saturation": 1.55,
-    "tone_curve": [
-      [
-        0,
-        0
-      ],
-      [
-        0.18,
-        0.1
-      ],
-      [
-        0.5,
-        0.46
-      ],
-      [
-        0.8,
-        0.88
-      ],
-      [
-        1,
-        1
-      ]
-    ],
-    "color_curve_rgb": [
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.14
-        ],
-        [
-          0.5,
-          0.58
-        ],
-        [
-          0.8,
-          0.95
-        ],
-        [
-          1,
-          1
-        ]
-      ],
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.09
-        ],
-        [
-          0.5,
-          0.39
-        ],
-        [
-          0.8,
-          0.76
-        ],
-        [
-          1,
-          1
-        ]
-      ],
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.35
-        ],
-        [
-          0.5,
-          0.51
-        ],
-        [
-          0.8,
-          0.65
-        ],
-        [
-          1,
-          1
-        ]
-      ]
-    ],
     "invert_transmission": true
   }
 }

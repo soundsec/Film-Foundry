@@ -13,6 +13,8 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.values = load_settings()
         root = QtWidgets.QVBoxLayout(self)
         self.tabs=tabs = QtWidgets.QTabWidget();root.addWidget(tabs)
+        tabs.tabBar().setUsesScrollButtons(True)
+        tabs.tabBar().setElideMode(QtCore.Qt.TextElideMode.ElideNone)
         locations = QtWidgets.QWidget();tabs.addTab(locations, text('工作区与图库', 'Workspace & library'))
         layout = QtWidgets.QVBoxLayout(locations)
         form = QtWidgets.QFormLayout();layout.addLayout(form)
@@ -23,6 +25,18 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         form.addRow(text('工作区目录', 'Workspace folder'), row)
         self.workspace.setToolTip(text('会话保存在 sessions，默认结果保存在 outputs/日期。更改目录不搬动已有文件。',
             'Sessions go in sessions; default results go in outputs/date. Existing files are not moved.'))
+        self.import_selection = QtWidgets.QComboBox()
+        for key, zh, en in (('ask', '每次询问', 'Ask each time'),
+                            ('select', '自动选中导入图像', 'Select imported images'),
+                            ('skip', '不自动选中', 'Keep the current selection')):
+            self.import_selection.addItem(text(zh, en), key)
+        self.import_selection.setCurrentIndex(self.import_selection.findData(self.values.get('import_selection', 'ask')))
+        form.addRow(text('导入图像后', 'After importing images'), self.import_selection)
+        self.material_preview_source = QtWidgets.QComboBox()
+        self.material_preview_source.addItem(text('合成色卡', 'Synthetic colour chart'), 'color24')
+        self.material_preview_source.addItem(text('来源照片（第一张）', 'Source photograph (first)'), 'photo')
+        self.material_preview_source.setCurrentIndex(self.material_preview_source.findData(self.values.get('material_preview_source', 'color24')))
+        form.addRow(text('选材预览默认来源', 'Default material preview source'), self.material_preview_source)
         layout.addWidget(QtWidgets.QLabel(text('图库来源文件夹', 'Library source folders')))
         self.folders = QtWidgets.QListWidget();self.folders.addItems(self.values['source_folders']);layout.addWidget(self.folders,1)
         row = QtWidgets.QHBoxLayout();layout.addLayout(row)
@@ -48,14 +62,30 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         defaults.setToolTip(text('形成默认值只用于新建胶片工作；已有会话、其他实验材料与扫描设置保留。',
             'Formation defaults apply only to new film work. Existing sessions, experimental media and scanning retain their settings.'))
         appearance = QtWidgets.QWidget();tabs.addTab(appearance,text('外观与布局','Appearance & layout'))
-        layout = QtWidgets.QVBoxLayout(appearance)
+        appearance_layout = QtWidgets.QVBoxLayout(appearance)
+        appearance_layout.setContentsMargins(0, 0, 0, 0)
+        appearance_scroll = QtWidgets.QScrollArea()
+        appearance_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        appearance_scroll.setWidgetResizable(True)
+        appearance_layout.addWidget(appearance_scroll)
+        appearance_content = QtWidgets.QWidget()
+        appearance_scroll.setWidget(appearance_content)
+        layout = QtWidgets.QVBoxLayout(appearance_content)
         from film_foundry.ui.theme import current_theme, apply_theme, THEME_KEYS, saved_custom_colors, text_on
         from film_foundry.ui.i18n import current_language,language_label,tr,available_languages
-        from film_foundry.ui.preferences import save_preferences
+        from film_foundry.ui.preferences import load_preferences, save_preferences
         form=QtWidgets.QFormLayout();layout.addLayout(form)
+        self.hover_help=QtWidgets.QCheckBox(text('停留后显示操作提示','Show hints after hovering'))
+        self.hover_help.setChecked(self.values['hover_help'])
+        form.addRow(self.hover_help)
         self.theme=QtWidgets.QComboBox()
         for key in THEME_KEYS:self.theme.addItem(tr('theme.'+key),key)
         self.theme.setCurrentIndex(self.theme.findData(current_theme()));form.addRow(text('主题','Theme'),self.theme)
+        self.ui_size = QtWidgets.QComboBox()
+        self.ui_size.addItem(text("标准", "Standard"), "standard")
+        self.ui_size.addItem(text("大字", "Large"), "large")
+        self.ui_size.setCurrentIndex(self.ui_size.findData(load_preferences().get("ui_size", "standard")))
+        form.addRow(text("界面尺寸（重启生效）", "Interface size (after restart)"), self.ui_size)
         custom_row = QtWidgets.QWidget()
         custom_layout = QtWidgets.QHBoxLayout(custom_row)
         custom_layout.setContentsMargins(0, 0, 0, 0)
@@ -105,15 +135,25 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.language.setCurrentIndex(self.language.findData(current_language()))
         self.language.setEnabled(change_language is not None)
         form.addRow(text('语言','Language'),self.language)
-        self.appearance_status=QtWidgets.QLabel(text('外观即时应用并保存。语言更新主工作台；已打开的材料页、编辑器和设置窗口重开后使用新语言。',
-            'Appearance applies and saves immediately. Language updates the main workbench; reopen existing material pages, editors and settings to translate them.'))
+        self.appearance_status=QtWidgets.QLabel(text('主题即时应用并保存。语言更新主工作台；已打开的材料页、编辑器和设置窗口重开后使用新语言。',
+            'Theme changes apply and save immediately. Language updates the main workbench; reopen existing material pages, editors and settings to translate them.'))
         self.appearance_status.setWordWrap(True);layout.addWidget(self.appearance_status)
+        def save_ui_size():
+            try:
+                save_preferences(ui_size=self.ui_size.currentData())
+            except OSError as exc:
+                self.appearance_status.setText(str(exc))
+                with QtCore.QSignalBlocker(self.ui_size):
+                    saved = load_preferences().get("ui_size", "standard")
+                    self.ui_size.setCurrentIndex(self.ui_size.findData(saved))
+        self.ui_size.currentIndexChanged.connect(save_ui_size)
         def apply_language_choice():
             if change_language and not change_language(self.language.currentData()):
                 self.appearance_status.setText(text('请先应用或返回当前编辑页，再切换语言。','Apply or leave the current editor before changing language.'))
                 self.language.blockSignals(True);self.language.setCurrentIndex(self.language.findData(current_language()));self.language.blockSignals(False)
         self.language.currentIndexChanged.connect(apply_language_choice)
-        row=QtWidgets.QHBoxLayout();layout.addLayout(row)
+        from film_foundry.ui.flow_toolbar import FlowToolbar
+        row=FlowToolbar();layout.addLayout(row)
         self.export_language_button=QtWidgets.QPushButton(text('导出翻译模板…','Export translation template…'));row.addWidget(self.export_language_button)
         self.import_language_button=QtWidgets.QPushButton(text('导入语言包…','Import language pack…'));row.addWidget(self.import_language_button)
         folder=QtWidgets.QPushButton(text('打开语言目录','Open languages folder'));row.addWidget(folder)
@@ -231,9 +271,16 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         layout.addWidget(next_launch)
         form = QtWidgets.QFormLayout(next_launch)
         self.compute_backend = QtWidgets.QComboBox()
+        from film_foundry.portable_cuda import component_status
+        cuda_status = component_status()
         for key, zh, en in (('auto', '自动选择', 'Automatic'), ('cpu', '仅 CPU', 'CPU only'),
                             ('cuda', 'CUDA', 'CUDA'), ('opencl', 'OpenCL', 'OpenCL')):
             self.compute_backend.addItem(text(zh, en), key)
+            if key == 'cuda' and cuda_status in ('missing', 'incompatible'):
+                row = self.compute_backend.count() - 1
+                self.compute_backend.setItemText(row, text('CUDA（未加装）', 'CUDA (not installed)') if cuda_status == 'missing'
+                                                 else text('CUDA（组件不匹配）', 'CUDA (component mismatch)'))
+                self.compute_backend.model().item(row).setEnabled(False)
         self.compute_backend.setCurrentIndex(self.compute_backend.findData(self.values['compute_backend']))
         form.addRow(text('硬件加速', 'Hardware acceleration'), self.compute_backend)
 
@@ -245,6 +292,9 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
 
         hint(text('自动选择依次尝试 CUDA、OpenCL 和 CPU。设备计算失败时由 CPU 接手。',
                   'Automatic tries CUDA, OpenCL and CPU in order. A failed GPU step runs on the CPU.'))
+        if cuda_status in ('missing', 'incompatible'):
+            hint(text('将配套的 FilmFoundry-CUDA 文件夹放在 EXE 同级，重启后可选 CUDA。',
+                      'Place the matching FilmFoundry-CUDA folder beside the EXE and restart to enable CUDA.'))
         self.compute_threads = QtWidgets.QSpinBox()
         self.compute_threads.setRange(0, max(1, os.cpu_count() or 1))
         self.compute_threads.setSpecialValueText(text('自动', 'Automatic'))
@@ -299,10 +349,13 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
             path=Path(self.workspace.text()).expanduser()
             if path.exists() and not path.is_dir():raise ValueError(text('工作区必须是目录','Workspace must be a folder'))
             value=load_settings()  # Preserve work history added while this dialog was open.
-            value.update(workspace=str(path),source_folders=[self.folders.item(i).text() for i in range(self.folders.count())],
+            value.update(hover_help=self.hover_help.isChecked(), workspace=str(path),source_folders=[self.folders.item(i).text() for i in range(self.folders.count())],
                 fast_mode=self.fast.isChecked(),quality=self.quality.currentData(),expert=self.mode.currentData()!='normal',expert_mode=self.mode.currentData() if self.mode.currentData()!='normal' else self.values['expert_mode'],
                 resize=self.resize_enabled.isChecked(),long_edge=self.edge.value(),leave_policy=self.policy.currentData(),
+                import_selection=self.import_selection.currentData(), material_preview_source=self.material_preview_source.currentData(),
                 compute_backend=self.compute_backend.currentData(), compute_threads=self.compute_threads.value())
             save_settings(value)
+            QtWidgets.QApplication.instance().setProperty("hoverHelp", value["hover_help"])
+            if not value["hover_help"]:QtWidgets.QToolTip.hideText()
         except (ValueError,OSError) as exc:self.status.setText(str(exc));return
         self.accept()

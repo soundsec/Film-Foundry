@@ -97,7 +97,7 @@ def collection_ids(kind: str) -> frozenset[str]:
 
 def visible_builtin_names(names: set[str], kind: str) -> set[str]:
     hidden=collection_ids(kind)
-    return (names | hidden) if is_unlocked() else names - hidden
+    return (names | hidden) if kind == 'film' and is_unlocked() else names - hidden
 
 
 _materialized = OrderedDict()
@@ -142,13 +142,13 @@ def localized_description(kind: str, key: str, language: str) -> str:
     descriptions = {
         'spring': ('柔和高光、偏粉的细颗粒与较宽的层间光晕。', 'Soft highlights, pink-tinted fine grain and broader layer-selective halation.'),
         'summer': ('暖色高光、较清晰的边缘与紧凑的琥珀色光晕。', 'Warm highlights, clearer edges and compact amber halation.'),
-        'autumn': ('浓烈金黄与火红，橙黄溢彩、绿转橄榄，保留冷色对照；配套扫描进一步增强秋叶色彩。', 'Intense golds and fiery reds, radiant oranges and olive greens with cool colour contrast; the companion scan intensifies autumn foliage colours.'),
+        'autumn': ('浓烈金黄与火红，橙黄溢彩、绿转橄榄，保留冷色对照。', 'Intense golds and fiery reds, radiant oranges and olive greens with cool colour contrast.'),
         'winter': ('冷色层次、较细颗粒与很轻的高光扩散。', 'Cool separation, finer grain and restrained highlight spread.'),
     }
     zh, en = descriptions[season]
     if kind == 'film':
-        zh += ' 材料定义含独立储存响应，只有设置储存历史才会产生老化；开启联动后自动匹配专属扫描，也可独立选择中性扫描。'
-        en += ' Storage response activates only with explicit storage history. Linking selects its companion scan; neutral observation remains available independently.'
+        zh += ' 材料定义含独立储存响应，只有设置储存历史才会产生老化。联动采用中性扫描。'
+        en += ' Storage response activates only with explicit storage history. Linked observation uses a neutral scan.'
     return en if language.startswith('en') else zh
 
 

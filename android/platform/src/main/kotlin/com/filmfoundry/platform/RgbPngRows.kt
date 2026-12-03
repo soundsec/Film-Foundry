@@ -1,6 +1,5 @@
 package com.filmfoundry.platform
 
-import com.filmfoundry.workflow.RowObservationSession
 import java.io.DataOutputStream
 import java.io.OutputStream
 import java.util.zip.CRC32
@@ -8,7 +7,7 @@ import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
 
 /** Lossless RGB8 delivery of the existing encoded scan rows. Never owns the caller's stream. */
-class RgbPngRows(private val target: OutputStream,private val check: ()->Unit={},val bitDepth: Int=8): RowObservationSession.Output,AutoCloseable {
+class RgbPngRows(private val target: OutputStream,private val check: ()->Unit={},val bitDepth: Int=8): PackedRgbRows,AutoCloseable {
     constructor(target: OutputStream,check: ()->Unit): this(target,check,8)
     var width=0; private set
     var height=0; private set
@@ -47,10 +46,7 @@ class RgbPngRows(private val target: OutputStream,private val check: ()->Unit={}
         val stride=width*3
         for(y in 0 until count) {
             check();row[0]=0 // PNG filter None; numeric quantization matches the former ARGB Bitmap path.
-            for(i in 0 until stride) {
-                val v=(rgb[y*stride+i].coerceIn(0f,1f)*(if(bitDepth==16) 65535 else 255)).toInt()
-                if(bitDepth==8) row[i+1]=v.toByte() else { row[1+i*2]=(v ushr 8).toByte();row[2+i*2]=v.toByte() }
-            }
+            packRgb(rgb,y*stride,stride,row,1,bitDepth)
             checkNotNull(compressed).write(row);next++
         }
     }
@@ -58,7 +54,7 @@ class RgbPngRows(private val target: OutputStream,private val check: ()->Unit={}
         check(!closed && !finished && width>0 && next==height);check()
         checkNotNull(compressed).finish();chunks.flushChunk();check();chunk("IEND",ByteArray(0));finished=true
     }
-    fun packedRow(start: Int,rgb: ByteArray) {
+    override fun packedRow(start: Int,rgb: ByteArray) {
         check(!closed && !finished && width>0);require(start==next && next<height && rgb.size==width*3*(bitDepth/8));check()
         row[0]=0;rgb.copyInto(row,1);checkNotNull(compressed).write(row);next++
     }

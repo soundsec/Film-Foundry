@@ -321,6 +321,7 @@ CONFIG_SHARE_FIELDS = (
     "enable_halation",
     "enable_grain",
     "enable_subtractive",
+    "process_control_mode",
 )
 
 

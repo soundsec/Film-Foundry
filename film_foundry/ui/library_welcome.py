@@ -1,6 +1,7 @@
 """Library entry points and local file drops; uses existing catalogue contracts."""
 from pathlib import Path
 from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.typography import ui_font
 from film_foundry.ui.curve_editor import text
 from film_foundry.app.desktop_catalog import IMAGE_SUFFIXES
 
@@ -16,7 +17,7 @@ class LibraryWelcome(QtWidgets.QWidget):
         super().__init__();self.library=library
         root=QtWidgets.QVBoxLayout(self);root.setContentsMargins(24,24,24,24);root.addStretch()
         self.title=QtWidgets.QLabel();self.title.setObjectName('sectionTitle');self.title.setWordWrap(True);root.addWidget(self.title)
-        font=self.title.font();font.setPointSize(17);font.setBold(True);self.title.setFont(font)
+        self.title.setFont(ui_font("title"))
         self.note=QtWidgets.QLabel();self.note.setWordWrap(True);root.addWidget(self.note)
         from film_foundry.ui.flow_toolbar import FlowToolbar
         row=FlowToolbar();root.addLayout(row);self.buttons={}
@@ -77,6 +78,7 @@ class LibraryDropTarget(QtCore.QObject):
                     key=sidebar_key('folder',path)
                     values['hidden_folders']=[p for p in values['hidden_folders'] if p!=key]
                 save_settings(values)
-                self.library.clear_filters();self.library.collection.setCurrentIndex(0)
+                if not files:
+                    self.library.clear_filters(collection=0)
                 self.library.sidebar.refresh();self.library.sidebar.index_folders()
             except (OSError,ValueError) as exc:self.library.status.setText(str(exc))

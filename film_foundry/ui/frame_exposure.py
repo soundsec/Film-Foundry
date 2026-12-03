@@ -5,12 +5,14 @@ from film_foundry.ui.curve_editor import text
 
 
 def source_dialog(owner):
-    paths = tuple(owner._selected_photos)
+    selected = tuple(owner._work_photo_selection())
+    active = owner._work_source_path()
+    paths = selected or ((active,) if owner._is_photo_workflow() and active and Path(active).is_file() else ())
     dialog = QtWidgets.QDialog(owner.film_workspace)
     dialog.setWindowTitle(text('本次来源 / 逐片曝光','Sources / per-frame exposure'))
     layout = QtWidgets.QVBoxLayout(dialog)
     mode = owner.pipeline_mode.get()
-    editable = bool(paths) and mode in ('full','expose','develop') and not owner._processing and owner._active_roll is None
+    editable = bool(selected) and mode in ('full','expose','develop') and not owner._processing and owner._active_roll is None
     layout.addWidget(QtWidgets.QLabel(text('逐片 EV 加到共用曝光上。选择照片可查看或调整该片。',
         'Each frame offset adds to the shared exposure. Select a photo to inspect or edit it.') if editable else owner.source_summary.qt.text()))
     rows = QtWidgets.QTreeWidget()
@@ -27,7 +29,7 @@ def source_dialog(owner):
         key = str(Path(path).resolve())
         row = QtWidgets.QTreeWidgetItem(rows,[Path(path).name,format(offsets.get(key,0.),'+.2f') if editable else '—'])
         row.setData(0,QtCore.Qt.ItemDataRole.UserRole,key);row.setToolTip(0,str(path))
-        if path == owner.input_path.get():rows.setCurrentItem(row)
+        if path == owner._work_source_path():rows.setCurrentItem(row)
     from concurrent.futures import ThreadPoolExecutor
     from statistics import median
     import numpy as np
@@ -92,12 +94,12 @@ def source_dialog(owner):
     buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
     buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
     def apply():
-        if tuple(owner._selected_photos)!=paths or owner._processing or owner.pipeline_mode.get()!=mode:return
+        if tuple(owner._work_photo_selection())!=selected or owner._work_source_path()!=active or owner._processing or owner.pipeline_mode.get()!=mode:return
         if editable and offsets!=owner._frame_exposure_offsets:
             owner.edit_tools.record();owner._frame_exposure_offsets=offsets
             owner.edit_tools.record();owner._preview_edited()
         row=rows.indexOfTopLevelItem(rows.currentItem()) if rows.currentItem() else -1
-        if row>=0:owner._focus_selected_photo(paths[row])
+        if selected and row>=0:owner._focus_selected_photo(paths[row])
     dialog.resize(540,420)
     owner._present_workspace_dialog(dialog,on_accept=apply)
     return dialog

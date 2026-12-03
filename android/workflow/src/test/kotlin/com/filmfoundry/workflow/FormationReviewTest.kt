@@ -42,7 +42,9 @@ class FormationReviewTest {
                 assertTrue(a.opticalDensityRgb.values.all { it.isFinite() && it>=0f })
                 if(column==0) clean=a.opticalDensityRgb.values.copyOf() else assertFalse(clean!!.contentEquals(a.opticalDensityRgb.values),route.first+case.first)
                 val another=kernel.develop(LatentState(latent.arrays,latent.metadata+("frame_identity" to mapOf("roll_id" to "audit-roll","frame_id" to "b","frame_index" to 2))),r-"frame_identity")
-                assertArrayEquals(a.opticalDensityRgb.values,another.opticalDensityRgb.values,0f,"batch incidents must not resample on frame change")
+                if (case.first in listOf("stain","reticulation"))
+                    assertFalse(a.opticalDensityRgb.values.contentEquals(another.opticalDensityRgb.values),case.first)
+                if (case.first in listOf("clean","uneven")) assertArrayEquals(a.opticalDensityRgb.values,another.opticalDensityRgb.values,0f)
                 val before=a.opticalDensityRgb.values.copyOf();val scan=kernel.observe(a,r).outputRgb
                 assertArrayEquals(before,a.opticalDensityRgb.values,0f);original.forEach { (k,v)->assertArrayEquals(v,latent.arrays.getValue(k).values,0f) }
                 val image=BufferedImage(width,height,BufferedImage.TYPE_INT_RGB)

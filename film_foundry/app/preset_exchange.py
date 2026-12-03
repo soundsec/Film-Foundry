@@ -158,7 +158,9 @@ def _require_portable(payload):
 
 def _merge(target, source):
     for key, value in source.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):_merge(target[key], value)
+        if (key not in {'coating_stack', 'factory_composition'}
+                and isinstance(value, dict) and isinstance(target.get(key), dict)):
+            _merge(target[key], value)
         else:target[key] = deepcopy(value)
 
 
@@ -241,13 +243,12 @@ def library_records(*, root=None):
                     records.append({'kind':kind,'name':path.stem,'path':path,'builtin':builtin,'error':str(exc)});continue
                 records.append({**entry, 'path':path, 'builtin':builtin})
     from film_foundry.app.seasonal_collection import collection_ids,preset_path,is_unlocked
-    for kind in ('film','scanner'):
-        for key in sorted(collection_ids(kind)) if is_unlocked() else ():
-            path=preset_path(kind,key)
+    if is_unlocked():
+        for key in sorted(collection_ids('film')):
+            path=preset_path('film',key)
             if path is None:continue
-            try:entry=read_preset(path,kind)
+            try:entry=read_preset(path,'film')
             except (OSError,ValueError,TypeError):continue
-            if kind=='scanner':entry['name']=key
             records.append({**entry,'path':path,'builtin':True,'key':key})
     return records
 

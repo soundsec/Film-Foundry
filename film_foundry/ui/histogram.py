@@ -1,26 +1,32 @@
 """Display-only histogram of the exact preview pixels; never modifies media."""
+import cv2
 import numpy as np
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.theme import colors, text_on
+from film_foundry.ui.typography import ui_font, ui_px
 
 
 def display_bins(pixels):
     rgb = np.asarray(pixels, dtype=np.uint8)
     if rgb.ndim!=3 or rgb.shape[-1]!=3:rgb=rgb.reshape(-1,1,3)
-    # Keep integer Rec.709 rounding exact and bound temporary channel buffers
-    # when the viewer is metering a full-resolution image.
     bins = np.zeros((4, 256), dtype=np.int64)
     weights = np.array([2126, 7152, 722], dtype=np.int32)
-    rows = max(1, 65536 // max(1,rgb.shape[1]))
-    for start in range(0, len(rgb), rows):
-        block = rgb[start:start+rows].reshape(-1, 3)
-        brightness = block @ weights
-        brightness += 5000
-        brightness //= 10000
-        bins[0] += np.bincount(brightness, minlength=256)
-        for channel in range(3):
-            bins[channel+1] += np.bincount(block[:, channel], minlength=256)
+    # OpenCV counts directly from interleaved bytes. Keep every tile small
+    # enough for its float32 bin counts to be exact, then accumulate as int64.
+    limit = 65536
+    rows = max(1, limit // max(1, rgb.shape[1]))
+    for x in range(0, rgb.shape[1], limit):
+        for y in range(0, len(rgb), rows):
+            block = np.ascontiguousarray(rgb[y:y + rows, x:x + limit])
+            brightness = block @ weights
+            brightness += 5000
+            brightness //= 10000
+            luma = brightness.astype(np.uint8)
+            bins[0] += cv2.calcHist([luma], [0], None, [256], [0, 256]).ravel().astype(np.int64)
+            for channel in range(3):
+                counts = cv2.calcHist([block], [channel], None, [256], [0, 256])
+                bins[channel+1] += counts.ravel().astype(np.int64)
     return bins
 
 
@@ -53,6 +59,25 @@ def histogram_area(values,rect,kind):
     return path
 
 
+def _trace_geometry(values, rect, kind, filled):
+    step = rect.width() / len(values)
+    if kind == 'bars':
+        return [QtCore.QRectF(rect.left() + i*step, rect.bottom() - float(v)*rect.height(),
+                             step, float(v)*rect.height()) for i, v in enumerate(values) if v > 0]
+    path = QtGui.QPainterPath()
+    path.moveTo(rect.left(), rect.bottom() - float(values[0])*rect.height())
+    for i, value in enumerate(values):
+        path.lineTo(rect.left() + (i+.5)/len(values)*rect.width(), rect.bottom() - float(value)*rect.height())
+    path.lineTo(rect.right(), rect.bottom() - float(values[-1])*rect.height())
+    area = None
+    if filled:
+        area = QtGui.QPainterPath(path)
+        area.lineTo(rect.right(), rect.bottom())
+        area.lineTo(rect.left(), rect.bottom())
+        area.closeSubpath()
+    return path, area
+
+
 def solid_histogram_layer(areas,size,dpr=1.):
     """Opaque RGB areas add on a transparent layer, independent of paint order.
 
@@ -72,7 +97,7 @@ def solid_histogram_layer(areas,size,dpr=1.):
 class _ClippingButton(QtWidgets.QAbstractButton):
     def __init__(self,histogram,high):
         super().__init__(histogram);self.histogram=histogram;self.high=high
-        self.setCheckable(True);self.setFixedSize(24,24)
+        self.setCheckable(True);self.setFixedSize(ui_px(24),ui_px(24))
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(text('高光裁切提示','Highlight clipping') if high else text('阴影裁切提示','Shadow clipping'))
@@ -101,7 +126,8 @@ class Histogram(QtWidgets.QWidget):
         from film_foundry.ui.histogram_settings import HistogramSettings
         self.settings=HistogramSettings.current()
         self.compact = compact
-        self.setMinimumHeight(112)
+        # Keep room for the header and axis labels on a short workbench.
+        self.setMinimumHeight(ui_px(80))
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Preferred)
         self.setToolTip(text('当前显示预览，非 RAW 曝光余量。左右三角开关裁切标记；右键设置布局、通道与绘制方式。',
                             'Displayed preview, not RAW headroom. Triangles toggle clipping marks; right-click for layout, channels and drawing options.'))
@@ -118,6 +144,7 @@ class Histogram(QtWidgets.QWidget):
     def bins(self,value):
         self._bins=value;self._endpoints=None
         self._solid_cache_key=None;self._solid_cache=None
+        self._trace_cache=None
         if hasattr(self,'shadow_button'):
             self.shadow_button.update();self.highlight_button.update()
 
@@ -135,12 +162,13 @@ class Histogram(QtWidgets.QWidget):
 
     def _settings_changed(self,value):
         if value['fill_style']!='solid':self._solid_cache_key=None;self._solid_cache=None
+        else:self._trace_cache=None
         for button,key in ((self.shadow_button,'shadows'),(self.highlight_button,'highlights')):
             button.blockSignals(True);button.setChecked(value[key]);button.blockSignals(False)
         self.update();self.settings_changed.emit(value)
 
     def sizeHint(self):
-        return QtCore.QSize(340,154 if self.compact else 170)
+        return QtCore.QSize(ui_px(340),ui_px(154 if self.compact else 170))
 
     def set_pixels(self, pixels, *, endpoints=None):
         self.bins = display_bins(pixels)
@@ -153,7 +181,8 @@ class Histogram(QtWidgets.QWidget):
         return self.bins[1:,255 if high else 0]>0
 
     def resizeEvent(self,event):
-        self.shadow_button.move(8,5);self.highlight_button.move(self.width()-32,5)
+        self.shadow_button.move(ui_px(8),ui_px(5))
+        self.highlight_button.move(self.width()-self.highlight_button.width()-ui_px(8),ui_px(5))
         super().resizeEvent(event)
 
     def contextMenuEvent(self,event):
@@ -161,6 +190,28 @@ class Histogram(QtWidgets.QWidget):
         self._menu=settings_menu(self.settings,self)
         self._menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
         self._menu.popup(event.globalPos());event.accept()
+
+    def _plot(self, rect, channels, options):
+        key = (rect.getRect(), tuple(channels), options['kind'], options['scale'], options['fill_style'], options['filled'])
+        solid = options['fill_style'] == 'solid'
+        if solid:
+            key += (self.width(), self.height(), self.devicePixelRatioF())
+            if self._solid_cache_key == key and np.array_equal(self.bins, self._solid_cache[0]):
+                return self._solid_cache[1:]
+        elif self._trace_cache is not None:
+            saved_key, saved_bins, percent, geometry = self._trace_cache
+            if saved_key == key and np.array_equal(self.bins, saved_bins):
+                return percent, geometry
+        heights, percent, _ = histogram_plot(self.bins, channels, rect.width(), self.logarithmic)
+        if solid:
+            areas = {ch: histogram_area(v, rect, options['kind']) for ch, v in zip(channels, heights)}
+            geometry = (areas.get(0), solid_histogram_layer(areas, self.size(), self.devicePixelRatioF()))
+            self._solid_cache_key = key
+            self._solid_cache = (self.bins.copy(), percent, geometry)
+        else:
+            geometry = [_trace_geometry(v, rect, options['kind'], options['filled']) for v in heights]
+            self._trace_cache = (key, self.bins.copy(), percent, geometry)
+        return percent, geometry
 
     def paintEvent(self, event):
         p = QtGui.QPainter(self)
@@ -173,9 +224,17 @@ class Histogram(QtWidgets.QWidget):
         kind=text('曲线','Curve') if options['kind']=='curve' else text('柱状','Bars')
         p.setPen(QtGui.QColor(text_on(t.surface)))
         header=f'{mode}  ·  {scale}  ·  {kind}'
-        p.drawText(QtCore.QRectF(38,5,self.width()-76,24),QtCore.Qt.AlignmentFlag.AlignCenter,
-                   p.fontMetrics().elidedText(header,QtCore.Qt.TextElideMode.ElideRight,self.width()-76))
-        rect = QtCore.QRectF(44,42,max(1,self.width()-60),max(1,self.height()-65))
+        header_inset = self.shadow_button.width() + ui_px(14)
+        header_width = max(0, self.width() - 2 * header_inset)
+        header_height = max(self.shadow_button.height(), p.fontMetrics().height())
+        p.drawText(QtCore.QRectF(header_inset,ui_px(5),header_width,header_height),QtCore.Qt.AlignmentFlag.AlignCenter,
+                   p.fontMetrics().elidedText(header,QtCore.Qt.TextElideMode.ElideRight,header_width))
+        caption = ui_font("caption", self.font())
+        caption_metrics = QtGui.QFontMetrics(caption, self)
+        left = max(ui_px(44), caption_metrics.horizontalAdvance("100.0%") + ui_px(8))
+        top = ui_px(5) + header_height + ui_px(13)
+        footer = caption_metrics.height() + ui_px(7)
+        rect = QtCore.QRectF(left,top,max(1,self.width()-left-ui_px(16)),max(1,self.height()-top-footer))
         plot_bg = '#17191b' if options['fill_style']=='solid' else t.input
         p.fillRect(rect,QtGui.QColor(plot_bg))
         grid=QtGui.QColor(t.border);grid.setAlpha(85);p.setPen(grid)
@@ -185,47 +244,38 @@ class Histogram(QtWidgets.QWidget):
             p.drawLine(QtCore.QPointF(rect.left(),y),QtCore.QPointF(rect.right(),y))
         if self.bins is not None and options['channels']:
             channels = [{'L':0,'R':1,'G':2,'B':3}[c] for c in options['channels']]
-            heights,percent,group=histogram_plot(self.bins,channels,rect.width(),self.logarithmic)
-            font=p.font();font.setPointSizeF(max(8,font.pointSizeF()*.82));p.setFont(font)
+            percent, geometry = self._plot(rect, channels, options)
+            p.setFont(caption)
             p.setPen(QtGui.QColor(text_on(t.surface)))
-            p.drawText(QtCore.QRectF(2,rect.top()-6,38,20),QtCore.Qt.AlignmentFlag.AlignRight,f'{percent:.1f}%')
-            p.drawText(24,int(rect.bottom()),'0')
+            p.drawText(QtCore.QRectF(0,rect.top(),left-ui_px(4),caption_metrics.height()),
+                       QtCore.Qt.AlignmentFlag.AlignRight,f'{percent:.1f}%')
+            p.drawText(QtCore.QRectF(0,rect.bottom()-caption_metrics.height(),left-ui_px(4),caption_metrics.height()),
+                       QtCore.Qt.AlignmentFlag.AlignRight,'0')
             if options['fill_style']=='solid':
-                # Cache just one size/options combination, released on new bins.
-                # The 4x256 snapshot also detects in-place changes by old callers.
-                key=(self.width(),self.height(),self.devicePixelRatioF(),tuple(channels),options['kind'],options['scale'])
-                if key!=self._solid_cache_key or not np.array_equal(self.bins,self._solid_cache[0]):
-                    areas={channel:histogram_area(values,rect,options['kind']) for channel,values in zip(channels,heights)}
-                    self._solid_cache=(self.bins.copy(),areas,solid_histogram_layer(areas,self.size(),self.devicePixelRatioF()))
-                    self._solid_cache_key=key
-                _,areas,layer=self._solid_cache
-                if 0 in areas:p.fillPath(areas[0],QtGui.QColor('#a0a0a0'))
+                luma,layer=geometry
+                if luma is not None:p.fillPath(luma,QtGui.QColor('#a0a0a0'))
                 p.drawImage(QtCore.QPointF(0,0),layer)
-            for channel, values in zip(channels, heights):
-                if options['fill_style']=='solid':continue
-                color=QtGui.QColor([t.tone,t.red,t.green,t.blue][channel])
-                fill=QtGui.QColor(color);fill.setAlpha(65)
-                p.setBrush(fill if options['filled'] else QtCore.Qt.BrushStyle.NoBrush);p.setPen(QtGui.QPen(color,1.1))
-                if options['kind']=='bars':
-                    step=rect.width()/len(values)
-                    for i,value in enumerate(values):
-                        if value>0:p.drawRect(QtCore.QRectF(rect.left()+i*step,rect.bottom()-float(value)*rect.height(),step,float(value)*rect.height()))
-                    continue
-                path = QtGui.QPainterPath()
-                for i, value in enumerate(values):
-                    y = rect.bottom()-float(value)*rect.height()
-                    if i==0:path.moveTo(rect.left(),y)
-                    path.lineTo(rect.left()+(i+.5)/len(values)*rect.width(),y)
-                    if i==len(values)-1:path.lineTo(rect.right(),y)
-                if options['filled']:
-                    area=QtGui.QPainterPath(path);area.lineTo(rect.right(),rect.bottom());area.lineTo(rect.left(),rect.bottom());area.closeSubpath()
-                    p.fillPath(area,fill)
-                p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-                p.drawPath(path)
+            else:
+                for channel, trace in zip(channels, geometry):
+                    color=QtGui.QColor([t.tone,t.red,t.green,t.blue][channel])
+                    fill=QtGui.QColor(color);fill.setAlpha(65)
+                    p.setPen(QtGui.QPen(color,1.1))
+                    if options['kind']=='bars':
+                        p.setBrush(fill if options['filled'] else QtCore.Qt.BrushStyle.NoBrush)
+                        if trace:p.drawRects(trace)
+                    else:
+                        path, area = trace
+                        if area is not None:p.fillPath(area,fill)
+                        p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+                        p.drawPath(path)
         else:
             empty=text('等待预览','Awaiting preview') if self.bins is None else text('右键选择显示通道','Right-click to select channels')
-            p.setPen(QtGui.QColor(text_on(plot_bg)));p.drawText(rect,QtCore.Qt.AlignmentFlag.AlignCenter,empty)
+            p.setPen(QtGui.QColor(text_on(plot_bg)))
+            p.drawText(rect,QtCore.Qt.AlignmentFlag.AlignCenter,
+                       p.fontMetrics().elidedText(empty,QtCore.Qt.TextElideMode.ElideRight,int(rect.width())))
         p.setPen(QtGui.QColor(text_on(t.surface)))
-        p.drawText(44,self.height()-7,'0')
-        p.drawText(int(rect.center().x())-9,self.height()-5,'128')
-        p.drawText(self.width()-36,self.height()-7,'255')
+        p.setFont(caption)
+        for position, label in ((rect.left(),'0'), (rect.center().x(),'128'), (rect.right(),'255')):
+            width = caption_metrics.horizontalAdvance(label) + 2
+            p.drawText(QtCore.QRectF(position-width/2, rect.bottom()+ui_px(2), width, caption_metrics.height()),
+                       QtCore.Qt.AlignmentFlag.AlignCenter,label)

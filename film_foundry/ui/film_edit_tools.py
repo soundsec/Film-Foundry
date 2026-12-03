@@ -8,7 +8,7 @@ from film_foundry.ui.comparison_view import comparison_choice
 
 
 class FilmEditTools:
-    def __init__(self,owner,layout):
+    def __init__(self,owner,layout,history_layout=None):
         self.owner=owner;self.restoring=False;self.history=None;self.actions=ActionRegistry()
         self.timer=QtCore.QTimer(owner.root.qt);self.timer.setSingleShot(True);self.timer.setInterval(250);self.timer.timeout.connect(self.record)
         self.buttons={}
@@ -18,7 +18,8 @@ class FilmEditTools:
             self.actions.register(key,callback,lambda k=key:self.available(k))
             button=QtWidgets.QToolButton();button.setText(text(zh,en));button.clicked.connect(lambda _=False,k=key:self.actions.invoke(k))
             button.setToolTip(text('撤回/重做本页参数；旋转作用于成片导出，不改底片或原文件。','Undo/redo page settings; rotation affects exported images, never the material or source file.'))
-            self.buttons[key]=button;layout.addWidget(button)
+            self.buttons[key]=button
+            (history_layout if history_layout is not None and key.startswith("edit.") else layout).addWidget(button)
         self.comparison=comparison_choice(owner.result_view);layout.addWidget(self.comparison)
         self.comparison.currentIndexChanged.connect(lambda:owner.preview_tabs.setCurrentWidget(owner.result_view))
         from film_foundry.ui.work_preview_history import install_film
@@ -30,7 +31,7 @@ class FilmEditTools:
         self.quality_actions=[]
         for quality,zh,en in (('draft','低质量','Low quality'),('standard','中质量','Medium quality'),('high','高质量','High quality')):
             self.quality_actions.append(menu.addAction(text(zh,en),lambda q=quality:self.set_quality(q)))
-        self.quick.setToolTip(text('正式任务的质量等级。交互预览使用屏幕草稿。','Quality level for formal jobs. Interactive previews use the display draft.'))
+        self.quick.setToolTip(text('正式任务的质量等级。「按正式设置预览」也使用此档位。','Quality for formal jobs and the Job settings preview.'))
         self.quick.setMenu(menu);layout.addStretch()
 
     def sync_task(self):

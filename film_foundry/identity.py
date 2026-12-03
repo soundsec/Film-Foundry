@@ -11,6 +11,7 @@ from __future__ import annotations
 APP_DISPLAY_NAME = "Film Foundry"
 AUTHOR_NAME = "soundsec"
 REPOSITORY_URL = "https://github.com/soundsec/Film-Foundry"
+FEEDBACK_EMAIL = "sec1132120330@gmail.com"
 LEGACY_APP_NAME = "Electronic Negative Factory"
 PROJECT_NAME = "Film Foundry / Electronic Negative Factory"
 KNOWN_PROJECT_NAMES = (

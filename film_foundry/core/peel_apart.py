@@ -13,8 +13,8 @@ from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingC
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
 from film_foundry.core.material_family import cached_body_validation
-from film_foundry.core.material_arrays import array_bounds
-from film_foundry.core import transfer_environment as segmented, material_structure as ms, scaled_structure as scaled, peel_separation as separation, layer_ownership as layers
+from film_foundry.core.material_arrays import array_bounds, uniform_field
+from film_foundry.core import transfer_environment as segmented, material_structure as ms, scaled_structure as scaled, peel_separation as separation
 
 FAMILY = "peel_apart_transfer_v1"
 BASE_FIELDS={"exposure_response","immobile","remaining","received","coverage","contact","arrival_seconds"}
@@ -139,23 +139,33 @@ def expose(image_linear, material=PeelMaterial(), *, group_id, seed=0,schema_ver
     sensitivity=np.exp2(variation*rng.uniform(-.65,.65,channels)).astype(np.float32)
     contrast=(1+variation*rng.uniform(-.25,.35,channels)).astype(np.float32)
     activity=np.exp2(variation*rng.uniform(-.8,.8,channels)).astype(np.float32)
+    channel_activity = activity
+    half_exposure = material.half_exposure
+    if material.transfer == 'dye':
+        exposure_ev = (material.sensitivity_ev_r, material.sensitivity_ev_g, material.sensitivity_ev_b)
+        rates = (material.transfer_rate_r, material.transfer_rate_g, material.transfer_rate_b)
+        if any(exposure_ev):
+            half_exposure = half_exposure * np.exp2(-np.asarray(exposure_ev, dtype=np.float32))
+        if rates != (1., 1., 1.):
+            channel_activity = activity * np.asarray(rates, dtype=np.float32)
     if variation:
         power=np.power(image,contrast)
-        response=power/(power+np.power(material.half_exposure*sensitivity,contrast))
-    else:response=image/(image+material.half_exposure)
+        response=power/(power+np.power(half_exposure*sensitivity,contrast))
+    else:response=image/(image+half_exposure)
     h,w=image.shape[:2]
     fields={
-        "exposure_response":response,"immobile":response,"remaining":1-response,"received":np.zeros_like(response),
-        "coverage":np.zeros((h,w),np.float32),"contact":np.zeros((h,w),np.float32),"arrival_seconds":np.zeros((h,w),np.float32),
-        "reagent":np.zeros((h,w),np.float32),"escaped_reagent":np.zeros((h,w),np.float32),"stain_density":np.zeros((h,w,3),np.float32),
-        "channel_activity":np.broadcast_to(activity,image.shape).copy(),"transfer_yield":np.ones_like(image),"developed_donor":np.zeros_like(image),
-        "paper_texture":np.full((h,w),material.paper_reflectance,np.float32),
+        "exposure_response":response,"immobile":response,"remaining":1-response,"received":uniform_field(response.shape),
+        "coverage":uniform_field((h,w)),"contact":uniform_field((h,w)),"arrival_seconds":uniform_field((h,w)),
+        "reagent":uniform_field((h,w)),"escaped_reagent":uniform_field((h,w)),"stain_density":uniform_field((h,w,3)),
+        "channel_activity":uniform_field(image.shape,channel_activity),"transfer_yield":uniform_field(image.shape,1.),"developed_donor":uniform_field(image.shape),
+        "paper_texture":uniform_field((h,w),material.paper_reflectance),
         "backing_texture":(.4*ms.noise((h,w),seed,material,415,material.process_scale_mm)+.6*ms.noise((h,w),seed,material,425,material.texture_scale_mm) if ms.enabled(material) else .4*defects.clouds((h,w),seed,415,cells=9)+.6*defects.clouds((h,w),seed,416,cells=97))}
     snapshot=json.dumps(dict(batch=dict(identity=material.batch_seed,variation=variation,sensitivity=sensitivity.tolist(),contrast=contrast.tolist(),activity=activity.tolist())),sort_keys=True)
     if schema_version>=5:fields.update(inventory.empty(image.shape))
     if schema_version>=3:
-        fields.update(transfer_loss=np.zeros_like(response),inhibitor=inhibitor)
-        fields['stain_density']=inhibitor[...,None]*segmented.RESIDUE_RGB
+        fields.update(transfer_loss=uniform_field(response.shape),inhibitor=inhibitor)
+        if material.initial_contamination:
+            fields['stain_density']=inhibitor[...,None]*segmented.RESIDUE_RGB
     return PeelState(group_id,seed,material,"exposed",0.,fields,snapshot,schema_version=schema_version)
 
 
@@ -195,7 +205,8 @@ def spread(state, *, direction="down", coverage=1., contact=1., spread_seconds=2
         if not np.isfinite(array).all() or (array<0).any() or (array>1).any():raise ValueError("Coverage/contact must lie in [0,1]")
         return array
     covered=field(coverage);touch=field(contact)
-    y,x=np.mgrid[0:h,0:w].astype(np.float32);x=(x+.5)/w;y=(y+.5)/h
+    x,y=np.broadcast_arrays((np.arange(w,dtype=np.float32)[None,:]+.5)/w,
+                            (np.arange(h,dtype=np.float32)[:,None]+.5)/h)
     along=y if direction in ("up","down") else x
     across=x if direction in ("up","down") else y
     if direction in ("up","left"):along=1-along
@@ -204,15 +215,19 @@ def spread(state, *, direction="down", coverage=1., contact=1., spread_seconds=2
         if roller_streaks or reagent_leak or spread_unevenness:
             reagent,escaped,residue,roller=scaled.transfer_flow((h,w),state.seed,state.material,direction,reagent_leak,spread_unevenness)
         else:
-            reagent=np.ones((h,w),np.float32);escaped=np.zeros((h,w),np.float32);residue=escaped;roller=escaped
-        covered*=1-roller_streaks*roller
-        unit=state.material.material_long_edge_mm/max(h,w)
-        distance=np.minimum.reduce([x*w*unit,(1-x)*w*unit,y*h*unit,(1-y)*h*unit])
-        covered*=1-edge_loss*np.exp(-distance/(state.material.process_scale_mm/3))
+            reagent=uniform_field((h,w),1.);escaped=uniform_field((h,w));residue=escaped
+        if roller_streaks:
+            covered*=1-roller_streaks*roller
+        if edge_loss:
+            unit=state.material.material_long_edge_mm/max(h,w)
+            distance=np.minimum.reduce([x*w*unit,(1-x)*w*unit,y*h*unit,(1-y)*h*unit])
+            covered*=1-edge_loss*np.exp(-distance/(state.material.process_scale_mm/3))
     else:
-        phase=np.random.default_rng(state.seed).uniform(0,2*np.pi)
-        covered*=1-roller_streaks*(.5+.5*np.cos(across*18*np.pi+phase))
-        covered*=1-edge_loss*np.exp(-np.minimum.reduce([x,1-x,y,1-y])*30)
+        if roller_streaks:
+            phase=np.random.default_rng(state.seed).uniform(0,2*np.pi)
+            covered*=1-roller_streaks*(.5+.5*np.cos(across*18*np.pi+phase))
+        if edge_loss:
+            covered*=1-edge_loss*np.exp(-np.minimum.reduce([x,1-x,y,1-y])*30)
     inactive_fraction=0.
     if reagent_decay:
         ageing=ms.noise((h,w),state.seed,state.material,201,state.material.process_scale_mm*2) if physical else defects.clouds((h,w),state.seed,201)
@@ -226,25 +241,29 @@ def spread(state, *, direction="down", coverage=1., contact=1., spread_seconds=2
     fields=dict(state.fields);fields.update(coverage=covered,contact=touch,arrival_seconds=along*spread_seconds)
     if state.schema_version>=2:
         if not physical:reagent,escaped,residue=defects.reagent_flow((h,w),state.seed,direction,reagent_leak,spread_unevenness)
-        if state.schema_version>=5:reagent=reagent*reagent_load;escaped=escaped*reagent_load;residue=residue*reagent_load
+        if state.schema_version>=5 and reagent_load!=1.:reagent=reagent*reagent_load;escaped=escaped*reagent_load;residue=residue*reagent_load
         fields["reagent"]=reagent;fields["escaped_reagent"]=escaped
         fields["coverage"]=covered*np.clip(reagent,0,1)
         # Residue density is distinct from missing image dye, and persists in the medium.
         fields["stain_density"]=residue[...,None]*np.array([.25,.65,1.1],np.float32)
-        sheet=ms.noise((h,w),state.seed,state.material,441,state.material.process_scale_mm) if physical else defects.clouds((h,w),state.seed,414,cells=17)
         strength=max(reagent_leak,spread_unevenness,state.material.batch_variation)
-        fields["paper_texture"]=np.full((h,w),state.material.paper_reflectance,np.float32)*(1-strength*.035*sheet)
-        activity=state.fields["channel_activity"]*(1+strength*.12*(sheet[...,None]-.5))
+        activity=state.fields["channel_activity"]
+        if strength:
+            sheet=ms.noise((h,w),state.seed,state.material,441,state.material.process_scale_mm) if physical else defects.clouds((h,w),state.seed,414,cells=17)
+            fields["paper_texture"]=np.float32(state.material.paper_reflectance)*(1-strength*.035*sheet)
+            activity=activity*(1+strength*.12*(sheet[...,None]-.5))
+        else:
+            fields["paper_texture"]=uniform_field((h,w),state.material.paper_reflectance)
         yield_fraction=np.ones(state.fields["received"].shape[-1],np.float32)
         warm=np.clip((temperature_c-28)/12,0,1) if state.schema_version==2 else 0.
         cold=np.clip((13-temperature_c)/13,0,1) if state.schema_version==2 else 0.
-        if yield_fraction.size==3:
+        if yield_fraction.size==3 and (warm or cold):
             activity=activity*np.exp(warm*np.array([-.18,.08,-.10],np.float32)+cold*np.array([.04,.0,-.30],np.float32))
             yield_fraction-=warm*np.array([.12,0,.06],np.float32)+cold*np.array([0,.035,.18],np.float32)
             fields["stain_density"]=fields["stain_density"]+warm*np.array([0,.055,.035],np.float32)+cold*np.array([.025,.005,0],np.float32)
         else:yield_fraction*=1-.2*warm-.1*cold
         fields["channel_activity"]=np.asarray(activity,np.float32)
-        fields["transfer_yield"]=np.broadcast_to(yield_fraction,state.fields["received"].shape).copy()
+        fields["transfer_yield"]=uniform_field(state.fields["received"].shape,yield_fraction)
         if state.schema_version>=3:
             fields['stain_density']=fields['stain_density']+state.fields['stain_density']
             if reagent_decay:
@@ -320,7 +339,29 @@ def clear_negative(state,*,strength=1.,marks=0.,angle_degrees=0.):
     # the removable developer/residual layer; it is not an inverted receiver image.
     defects.fraction(strength,'strength');defects.fraction(marks,'marks')
     if not math.isfinite(angle_degrees):raise ValueError('Invalid brush direction')
+    if not strength:return state
     return replace(state,stage="cleared",process_json=defects.record_event(state.process_json,"clear_negative",strength=strength,marks=marks,angle_degrees=angle_degrees))
+
+
+def recover_negative(state, *, actions):
+    from film_foundry.core.peel_brush import RecoverySurface
+    separation.require_target(state, 'donor')
+    if state.material.donor_mode != 'silver_negative':
+        raise ValueError('This donor does not form a recoverable silver negative')
+    if not isinstance(actions, list) or not actions:
+        raise ValueError('Recovery requires a cleaning action')
+    fields = dict(state.fields)
+    surface = RecoverySurface(fields['donor_gel'])
+    for action in actions:
+        surface.apply(action)
+    if np.all(surface.gel_left == 1) and np.all(surface.image_left == 1):
+        return state
+    fields['donor_gel'] = fields['donor_gel'] * surface.gel_left
+    fields['donor_residue'] = fields['donor_residue'] * surface.gel_left[..., None]
+    for key in ('donor_native', 'receiver_on_donor'):
+        fields[key] = fields[key] * surface.image_left
+    record = defects.record_event(state.process_json, 'recover_negative', actions=len(actions))
+    return replace(state, stage='cleared', fields=fields, process_json=record)
 
 
 def handling(state,*,target="receiver",**parameters):
@@ -345,9 +386,9 @@ def _separated_bodies(state):
     donor=MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+':donor','donor_residue',f'diffuse_residue_v{state.schema_version}',
         {**common,'immobile':donor_amount,'remaining':np.zeros_like(donor_amount),'stain_density':f['donor_residue']})
     if state.stage=='cleared':
-        density=layers.retained(f['developed_donor'],f['donor_native'])*m.maximum_density
-        density+=layers.retained(f['received'],f['receiver_on_donor'])*m.maximum_density
-        density+=layers.retained(.35+.8*f['remaining'],f['donor_gel']*f['donor_native'])
+        from film_foundry.core.peel_brush import silver_and_gel
+        silver,gel=silver_and_gel(f,m.maximum_density)
+        density=silver+gel
         donor=MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+':donor','silver_negative',f'donor_transmission_v{state.schema_version}',
             {'density':density,'base_transmission':np.full(shape,.92,np.float32),'stain_density':f['donor_residue']},usable_negative=True)
     return receiver,donor
@@ -382,16 +423,19 @@ def products(state):
     return ProductGroup(state.group_id,(receiver,donor),provenance)
 
 
-def preview(state, view=ViewingConditions()):
-    """Read the current receiver, without separating or advancing process time."""
-    if state.schema_version>=4 and state.stage in ("separated","cleared"):return observe(_separated_bodies(state)[0],view)
+def preview_body(state):
+    """The current receiver, without separating or advancing process time."""
+    if state.schema_version>=4 and state.stage in ("separated","cleared"):return _separated_bodies(state)[0]
     extra={"stain_density":state.fields["stain_density"]} if state.schema_version>=2 else {}
-    body=MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":preview","receiver_preview",f"diffuse_paper_v{state.schema_version}",
-        {"paper":np.full(state.fields["coverage"].shape,state.material.paper_reflectance,np.float32),
-         "density_per_unit":np.full(state.fields["coverage"].shape,state.material.maximum_density,np.float32),
+    shape=state.fields["coverage"].shape
+    return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":preview","receiver_preview",f"diffuse_paper_v{state.schema_version}",
+        {"paper":state.fields["paper_texture"] if state.schema_version>=2 else uniform_field(shape,state.material.paper_reflectance),
+         "density_per_unit":uniform_field(shape,state.material.maximum_density),
          "transferred":state.fields["received"],**extra},presentation_json=json.dumps({"frame":state.material.border_style}) if state.schema_version>=2 else "{}")
-    if state.schema_version>=2:body=replace(body,fields=dict(body.fields)|{"paper":state.fields["paper_texture"]})
-    return observe(body,view)
+
+
+def preview(state, view=ViewingConditions()):
+    return observe(preview_body(state),view)
 
 
 @cached_body_validation
@@ -466,7 +510,7 @@ def clean(state,*,strength=1.,target='receiver',abrasion=0.,marks=0.,angle_degre
     if target!='receiver' or abrasion or marks or angle_degrees:raise ValueError('Independent sheet cleaning requires a separated v4 pair')
     return segmented.clean(state,strength=strength)
 
-OPERATION_FUNCTIONS={'environment':environment,'contaminate':contaminate,'clean':clean,'spread':spread,'advance':advance,'peel':peel,'light_leak':light_leak,'clear_negative':clear_negative,'handling':handling}
+OPERATION_FUNCTIONS={'environment':environment,'contaminate':contaminate,'clean':clean,'spread':spread,'advance':advance,'peel':peel,'light_leak':light_leak,'clear_negative':clear_negative,'recover_negative':recover_negative,'handling':handling}
 FINAL_STAGES=('separated','cleared')
 EXPOSURE_STEPS=('expose',)
 
@@ -477,5 +521,7 @@ def available_operations(state):
     if state is not None and state.schema_version>=3:
         operations+=({'exposed':('contaminate','clean'),'contact':('environment',),'separated':('clean',),'cleared':('clean',)}.get(state.stage,()))
     if state is not None and state.schema_version>=4 and state.stage=='cleared':operations+=('clear_negative',)
+    if state is not None and state.schema_version>=4 and state.stage in FINAL_STAGES and state.material.donor_mode=='silver_negative':
+        operations+=('recover_negative',)
     return tuple(op for op in operations if (op!='handling' or state.schema_version>=2) and
         (op!='clear_negative' or (state.schema_version>=2 and state.material.donor_mode=='silver_negative')))

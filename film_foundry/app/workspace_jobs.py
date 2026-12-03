@@ -31,7 +31,7 @@ def workflow_result_record(source,result,*,output_path=None):
 def scan_record(record, config, *, control=None, output=None):
     if control:control.check_cancel()
     medium=Path(record['medium'])
-    result=run_request(WorkflowRequest('scan',medium,medium.parent,config,control=control.before_export() if control else None))
+    result=run_request(WorkflowRequest('scan',medium,medium.parent,config,include_scan_preview=False,control=control.before_export() if control else None))
     suffix='.'+config.output.format.lower().lstrip('.')
     destination=medium.parent if output is None else Path(output)
     target=destination/('scan-'+str(uuid4())[:8]+suffix)
@@ -168,10 +168,10 @@ def process_photos(paths, output, config, *, control=None, on_result=None,scaled
     return failures
 
 
-def process_material_photos(kind,paths,output,material,steps,view,long_edge=0,seed=0,*,on_result=None,control=None,on_run=None,scan_adjustments=None,storage_precision="auto"):
+def process_material_photos(kind,paths,output,material,steps,view,long_edge=0,seed=0,*,on_result=None,control=None,on_run=None,scan_adjustments=None,storage_precision="auto",invert_photo=False):
     from film_foundry.app.material_batch_run import create_batch,run_batch
     if control:control.check_cancel()
-    manifest=create_batch(kind,paths,output,material,steps,view,long_edge,seed,on_run=on_run,scan_adjustments=scan_adjustments,storage_precision=storage_precision)
+    manifest=create_batch(kind,paths,output,material,steps,view,long_edge,seed,on_run=on_run,scan_adjustments=scan_adjustments,storage_precision=storage_precision,invert_photo=invert_photo)
     return run_batch(manifest,on_result=on_result,control=control)
 
 

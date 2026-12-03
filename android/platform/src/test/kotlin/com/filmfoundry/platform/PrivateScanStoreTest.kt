@@ -68,6 +68,20 @@ class PrivateScanStoreTest {
         memory.writePrivate(neutralPath,oldNeutral.toString().toByteArray())
         assertNull(PrivateScanStore(memory).findNewest(result.resultId,neutral.recipeShare)) // Missing implementation cannot satisfy the current range-first scanner.
     }
+    @Test fun oldLampOverlayCanOnlyBeReusedForDirectObservation() {
+        val memory=MemoryStorageAdapter();val store=PrivateScanStore(memory)
+        val result=DevelopedResult("result","roll",1,"source.darkroom_negative.npz",emptyMap())
+        for(invert in listOf(false,true)) {
+            val recipe=mapOf("scanner" to mapOf("invert_transmission" to invert))
+            val saved=store.save(result,2,2,recipe) { it.write(byteArrayOf(7)) }
+            val path="scans/${saved.id}/scan.json"
+            val record=org.json.JSONObject(memory.readPrivate(path).toString(Charsets.UTF_8))
+            record.remove("polarity_aware_perforations")
+            memory.writePrivate(path,record.toString().toByteArray())
+            assertEquals(!invert,store.findNewest(result.resultId,saved.recipeShare)!=null)
+            assertArrayEquals(byteArrayOf(7),memory.readPrivate(saved.imagePath))
+        }
+    }
     @Test fun removingOnePhotoKeepsOtherVersionsAndFailedIndexRemovalKeepsItsEntry() {
         val memory=MemoryStorageAdapter();var fail=false
         val storage=object: StorageAdapter by memory { override fun writePrivate(relative: String,bytes: ByteArray) {

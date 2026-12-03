@@ -229,9 +229,12 @@ def test_curve_mouse_edit_precision_channels_and_removal():
         QTest.mousePress(curve.canvas,QtCore.Qt.MouseButton.LeftButton,pos=point)
         QTest.mouseMove(curve.canvas,curve.canvas.position((.5,.75)).toPoint())
         QTest.mouseRelease(curve.canvas,QtCore.Qt.MouseButton.LeftButton,pos=point)
-        assert curve.read()[1][1][1] > .7
+        moved_x, moved_y = curve.read()[1][1]
+        assert moved_y > .7
+        assert abs(moved_x - .5) <= .5 / curve.canvas.plot_rect().width() + .0001
         assert curve.read()[0] == ((0.,0.),(1.,1.))
-        curve.y.setValue(.8);assert curve.read()[1][1] == (.5,.8)
+        displayed_x = curve.x.value()
+        curve.y.setValue(.8);assert curve.read()[1][1] == (displayed_x,.8)
         curve.remove_point();assert curve.read()[1] == ((0.,0.),(1.,1.))
         curve.channel.setCurrentIndex(0);curve.add_point(.5,.6)
         assert curve.read()[0] == curve.read()[1] == curve.read()[2]

@@ -24,7 +24,7 @@ def resize_to_long_edge(image: np.ndarray, long_edge: int | None) -> np.ndarray:
 
     scale = long_edge / float(current_long_edge)
     new_size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
-    return cv2.resize(image, new_size, interpolation=cv2.INTER_AREA).astype(np.float32)
+    return cv2.resize(image, new_size, interpolation=cv2.INTER_AREA).astype(np.float32, copy=False)
 
 
 def negative_visual_preview(

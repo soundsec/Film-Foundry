@@ -7,7 +7,7 @@ from film_foundry.ui.curve_editor import text
 
 GROUPS=('material_controls','process_controls','defect_controls','finish_controls','clearing_controls','intent_controls','enhancement_intent','gold_intent')
 SCALARS=('seed','work_size','seconds','direction','leak_strength','leak_edge','view_ev',
-         'view_angle','light_angle','background','border_choice','inspection','shortage_enabled','shortage_strength')
+         'view_angle','light_angle','background','border_choice','inspection','shortage_enabled','shortage_strength','batch_recover')
 
 
 def controls(window):
@@ -29,7 +29,8 @@ def capture(window):
     if panel is not None and not panel.isHidden():
         body,relay=panel.selection()
         pending={'path':panel.source_path,'choices':panel.choices,'body':body,'relay':relay.as_dict()}
-    return {'model':'material_page_draft_v1','pending_optical':pending,'view':json.loads(json.dumps(asdict(window.conditions()))),
+    return {**({'batch_invert_photo': window.batch_invert_photo} if hasattr(window,'batch_invert_photo') else {}),
+        'model':'material_page_draft_v1','pending_optical':pending,'view':json.loads(json.dumps(asdict(window.conditions()))),
         'values':{name:control.currentData() if isinstance(control,QtWidgets.QComboBox) else control.isChecked() if isinstance(control,QtWidgets.QCheckBox) else control.value() for name,control in controls(window).items()},
         'layout':window._workspace_layout,'operation':choice.currentData(),
         'body_index':max(0,window.body_choice.currentIndex()),
@@ -44,8 +45,15 @@ def capture(window):
 def restore(window,draft):
     if not isinstance(draft,dict) or draft.get('model')!='material_page_draft_v1' or not isinstance(draft.get('values'),dict):
         raise ValueError('Unsupported material-page draft')
+    if 'batch_invert_photo' in draft and getattr(window, '_planning_batch', False):
+        if type(draft['batch_invert_photo']) is not bool:
+            raise ValueError('Invalid batch exposure inversion')
+        window.batch_invert_photo = draft['batch_invert_photo']
+    else:
+        vars(window).pop('batch_invert_photo', None)
     targets=controls(window)
     values=dict(draft['values'])
+    if 'batch_recover' in targets:values.setdefault('batch_recover',False)
     # Drafts also own unformed/batch material settings. Keep their historical
     # generator instead of silently selecting the new material default.
     values.setdefault('material_controls.structure_model','relative_v1')

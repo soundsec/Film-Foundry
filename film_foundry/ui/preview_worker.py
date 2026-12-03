@@ -10,6 +10,16 @@ class _Completion(QtCore.QObject):
     finished = QtCore.Signal(object)
 
 
+def notify_on_completion(future, signal):
+    def notify(completed):
+        try:
+            signal.emit(completed)
+        except RuntimeError:
+            pass  # The owner closed during an indivisible native operation.
+
+    future.add_done_callback(notify)
+
+
 class PreviewWorker:
     def __init__(self, parent, name, finished):
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
@@ -22,15 +32,7 @@ class PreviewWorker:
         self.flag = CancelFlag()
         control = WorkflowControl(cancel_requested=self.flag.requested)
         future = self.pool.submit(preview_budget.run, priority, work, control, check=control.check_cancel)
-        signal = self.events.finished
-
-        def notify(completed):
-            try:
-                signal.emit(completed)
-            except RuntimeError:
-                pass  # The owner closed during an indivisible native operation.
-
-        future.add_done_callback(notify)
+        notify_on_completion(future, self.events.finished)
         return self.flag
 
     def cancel(self):

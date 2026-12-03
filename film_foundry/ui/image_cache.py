@@ -59,7 +59,9 @@ class ImagePreviewCache:
         try:
             image = decode(path, width, height)
             with self._lock:
-                if generation == self._generation and self.key(path, width, height) == key and image.sizeInBytes() <= self.max_bytes:
+                if not image.isNull() and self.key(path, width, height) != key:
+                    image = QtGui.QImage()
+                if not image.isNull() and generation == self._generation and image.sizeInBytes() <= self.max_bytes:
                     # Retain only the current revision at this size.
                     for old in list(self._images):
                         if old[0][0] == key[0][0] and old[1:] == key[1:]:

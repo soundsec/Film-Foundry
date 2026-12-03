@@ -1,6 +1,6 @@
 """Cyanotype family entry; iron chemistry is implemented in iron_print."""
 from film_foundry.core.iron_print import (CYAN_FAMILY as FAMILY,CyanotypeMaterial,CyanotypeState,
-    CyanotypeFamily,products,preview,observe,validate_body,cyan_wash as wash,oxidize,display_fade,alkali_contact,light_leak,handling,dry)
+    CyanotypeFamily,products,preview,preview_body,observe,validate_body,cyan_wash as wash,oxidize,display_fade,alkali_contact,light_leak,handling,dry)
 expose=CyanotypeFamily.expose
 OPERATION_FUNCTIONS={'wash':wash,'oxidize':oxidize,'display_fade':display_fade,'alkali_contact':alkali_contact,'light_leak':light_leak,'handling':handling,'dry':dry}
 FINAL_STAGES=('oxidized',)

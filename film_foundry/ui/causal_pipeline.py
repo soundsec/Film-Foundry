@@ -2,6 +2,7 @@
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.stage_button import StageButton
+from film_foundry.ui.typography import ui_px
 
 
 STAGES = (
@@ -31,24 +32,18 @@ class CausalPipelineBar(QtWidgets.QWidget):
         for index, (key, zh, en) in enumerate(STAGES):
             button = StageButton(index+1)
             button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-            button.setMinimumWidth(110)
+            button.setMinimumWidth(ui_px(110))
             button.clicked.connect(lambda checked=False, stage=key:self.stage_requested.emit(stage))
             layout.addWidget(button, 1);self.buttons[key] = button
             if key!='output':
-                endpoint=QtWidgets.QToolButton(button);endpoint.setCheckable(True);endpoint.setFixedSize(60,24)
-                endpoint.setObjectName('stageEndpoint');button.trailing_width=66
+                endpoint=QtWidgets.QToolButton(button);endpoint.setCheckable(True);endpoint.setFixedSize(ui_px(60),ui_px(24))
+                endpoint.setObjectName('stageEndpoint');button.endpoint=endpoint
                 endpoint.clicked.connect(lambda checked=False,k=key:self.task_requested.emit({'film':'expose','develop':'develop','scan':'full'}[k]))
-                button.installEventFilter(self);self.endpoints[key]=endpoint
+                self.endpoints[key]=endpoint
         self.scan_menu=QtWidgets.QMenu(self.endpoints['scan'])
         self.scan_menu.addAction(text('曝光 → 冲洗 → 扫描成片','Expose → develop → scan'),lambda:self.task_requested.emit('full'))
         self.scan_menu.addAction(text('跳过形成，仅扫描原图','Skip formation; scan the original only'),lambda:self.task_requested.emit('scan'))
         self.endpoints['scan'].setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-
-    def eventFilter(self,watched,event):
-        if event.type()==QtCore.QEvent.Type.Resize:
-            key=next((k for k,b in self.buttons.items() if b is watched),None)
-            if key in self.endpoints:self.endpoints[key].move(watched.width()-self.endpoints[key].width()-8,4)
-        return False
 
     def sync(self, mode, *, photo_source, selected, summaries=None, busy=False):
         capture = mode in ('full', 'develop', 'expose')
@@ -64,9 +59,7 @@ class CausalPipelineBar(QtWidgets.QWidget):
         for key,endpoint in self.endpoints.items():
             active=key==end
             endpoint.setText(text('当前终点','Endpoint') if active else text('设为终点','Set endpoint'))
-            endpoint.setFixedWidth(max(endpoint.fontMetrics().horizontalAdvance(text('当前终点','Endpoint')),
-                                       endpoint.fontMetrics().horizontalAdvance(text('设为终点','Set endpoint')))+24)
-            endpoint.move(self.buttons[key].width()-endpoint.width()-8,4)
+            self._size_endpoint(key)
             endpoint.setChecked(active);endpoint.setVisible(photo_source or active)
             endpoint.setEnabled(photo_source and not busy)
             endpoint.setToolTip(text('选择本次执行终点；正式处理与保存仍由底部主按钮启动。','Choose the task endpoint. The main action below starts formal processing and saving.'))
@@ -76,11 +69,25 @@ class CausalPipelineBar(QtWidgets.QWidget):
             button = self.buttons[key];state = self.states[key]
             button.state = state
             summary=self.summaries.get(key,'')
-            button.trailing_width=self.endpoints[key].width()+6 if key in self.endpoints and not self.endpoints[key].isHidden() else 0
             button.setText(f'{index}  {text(zh, en)}\n{text(*STATUS[state])}'+(' · '+summary if summary else ''))
             button.setAccessibleName(button.text().replace('\n', ' · '))
             button.setToolTip((summary+'\n' if summary else '')+self.explanation(key))
         self.select(selected)
+
+    def _size_endpoint(self, key):
+        endpoint = self.endpoints[key]
+        metrics = endpoint.fontMetrics()
+        width = metrics.horizontalAdvance(endpoint.text() or text('设为终点','Set endpoint'))
+        endpoint.setFixedSize(width + ui_px(24), max(ui_px(24), metrics.height() + ui_px(4)))
+        button = self.buttons[key]
+        button.setMinimumWidth(max(ui_px(110), endpoint.width() + ui_px(16)))
+        button.layout_endpoint()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.StyleChange):
+            for key in getattr(self, "endpoints", ()):
+                self._size_endpoint(key)
 
     def select(self, selected):
         for key, button in self.buttons.items():button.setChecked(key == selected)

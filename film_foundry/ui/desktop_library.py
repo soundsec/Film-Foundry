@@ -2,13 +2,17 @@
 from collections import OrderedDict, deque
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
+from os.path import normcase
 from pathlib import Path
+from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
 
 from film_foundry.app.preview_budget import Priority, preview_budget
 from film_foundry.app.desktop_catalog import DesktopCatalog
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_cache import preview_images
+from film_foundry.ui.gallery_layout import HEIGHTS, file_details, image_details, stack_materials, wall_tiles
+from film_foundry.ui.typography import ui_font, ui_px
 
 from film_foundry.ui.material_chooser import FAMILIES
 ASSET_TYPES=(('','全部类型','All types'),('source','原始图像','Source images'),('latent','未冲洗潜影','Undeveloped exposures'),
@@ -73,8 +77,51 @@ class _AnnotationButton(QtWidgets.QPushButton):
             self.setIcon(self.icon_factory(self.marked))
 
 
+class _CatalogGrid(QtWidgets.QListWidget):
+    def __init__(self):
+        super().__init__()
+        self.target_height = HEIGHTS['medium']
+        self.ratios = []
+        self.measurement = None
+        self.tiles = []
+
+    def tile(self,row):
+        width = max(36,self.viewport().width())
+        spacing = self.spacing()
+        if self.property('galleryLayout') == 'grid':
+            columns = max(1,round(width / (self.target_height*1.75+16+spacing)))
+            return max(1,(width-spacing-1)//columns-spacing), self.target_height
+        metric = width,self.target_height,spacing
+        if self.measurement != metric:
+            self.tiles = wall_tiles(self.ratios,*metric)
+            self.measurement = metric
+        return self.tiles[row] if 0<=row<len(self.tiles) else (200,self.target_height)
+
+    def selectionCommand(self, index, event=None):
+        if (self.property('multiSelect') and event is not None
+                and event.type() == QtCore.QEvent.Type.MouseButtonPress
+                and event.button() == QtCore.Qt.MouseButton.LeftButton
+                and not event.modifiers()):
+            return QtCore.QItemSelectionModel.SelectionFlag.Toggle
+        return super().selectionCommand(index, event)
+
+
 class _CatalogItemDelegate(QtWidgets.QStyledItemDelegate):
-    def sizeHint(self,option,index):return QtCore.QSize(232,194)
+    metadata_role = QtCore.Qt.ItemDataRole.UserRole + 1
+
+    def _text_rows(self, option):
+        caption = ui_font("caption", option.font)
+        metrics = QtGui.QFontMetrics(caption, self.parent())
+        return option.fontMetrics.height() + ui_px(4), metrics.height() + ui_px(4), caption, metrics
+
+    def sizeHint(self,option,index):
+        grid = self.parent()
+        layout = grid.property('galleryLayout')
+        title_height, detail_height, _, _ = self._text_rows(option)
+        if layout == 'list':
+            return QtCore.QSize(180,max(66,title_height+detail_height+ui_px(20)))
+        width,height = grid.tile(index.row())
+        return QtCore.QSize(width,height+title_height+detail_height+ui_px(16))
 
     def paint(self,painter,option,index):
         entry=index.data(QtCore.Qt.ItemDataRole.UserRole)
@@ -89,16 +136,37 @@ class _CatalogItemDelegate(QtWidgets.QStyledItemDelegate):
         painter.fillRect(rect, QtGui.QColor(background))
         ink = QtGui.QColor(text_on(background))
 
-        picture = QtCore.QRect(rect.x() + 8, rect.y() + 6, rect.width() - 16, 126)
-        painter.fillRect(picture, QtGui.QColor(t.input))
+        layout = self.parent().property('galleryLayout')
+        compact = layout == 'list'
+        title_height, detail_height, caption, caption_metrics = self._text_rows(option)
+        text_area = title_height + detail_height + ui_px(16)
+        picture = QtCore.QRect(rect.x()+8, rect.y()+6, 100 if compact else rect.width()-16,
+                               max(1, rect.height()-(12 if compact else text_area)))
         icon = index.data(QtCore.Qt.ItemDataRole.DecorationRole)
-        if icon:
-            icon.paint(painter, picture, QtCore.Qt.AlignmentFlag.AlignCenter)
-        label_width = picture.width()
-        label_box = QtCore.QRect(picture.left(), picture.bottom() + 6, label_width, 21)
+        if icon and not icon.isNull():
+            sizes = icon.availableSizes()
+            if layout in ('wall','list') and sizes:
+                pixmap = icon.pixmap(sizes[0])
+                extent = pixmap.size().scaled(picture.size(),QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+                target = QtCore.QRect(QtCore.QPoint(),extent)
+                target.moveCenter(picture.center())
+                painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawPixmap(target,pixmap,pixmap.rect())
+            else:
+                icon.paint(painter, picture, QtCore.Qt.AlignmentFlag.AlignCenter)
+        else:
+            painter.setPen(QtGui.QColor(t.muted))
+            painter.drawText(picture, QtCore.Qt.AlignmentFlag.AlignCenter, text('暂无预览','No preview'))
+        label_x = picture.right()+14 if compact else picture.left()
+        label_width = max(0,rect.right()-label_x-7)
+        label_box = QtCore.QRect(label_x, rect.top()+ui_px(10) if compact else picture.bottom()+ui_px(6),
+                                 label_width, title_height)
         align = QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter
         title = entry.get('label', Path(entry['path']).name)
         painter.setFont(option.font)
+        if compact:
+            self.list_columns(painter,option,index,entry,label_box,detail_height,caption,caption_metrics,t)
+            label_width = label_box.width()
         painter.setPen(ink)
         painter.drawText(label_box, align, option.fontMetrics.elidedText(title, QtCore.Qt.TextElideMode.ElideMiddle, label_width))
         if 'kind' in entry:
@@ -109,8 +177,11 @@ class _CatalogItemDelegate(QtWidgets.QStyledItemDelegate):
             detail = text('原始图像', 'Original image')
         if entry['rating']:
             detail += f" · {entry['rating']} ★"
+        if compact:detail = f'{index.row()+1:03d}   {detail}'
         painter.setPen(ink)
-        painter.drawText(label_box.translated(0, 21), align, option.fontMetrics.elidedText(detail, QtCore.Qt.TextElideMode.ElideRight, label_width))
+        painter.setFont(caption)
+        detail_box = QtCore.QRect(label_box.x(), label_box.y()+title_height, label_width, detail_height)
+        painter.drawText(detail_box, align, caption_metrics.elidedText(detail, QtCore.Qt.TextElideMode.ElideRight, label_width))
         if selected:
             painter.fillRect(rect.left(), rect.top(), 2, rect.height(), QtGui.QColor(t.accent))
         if option.state & state.State_HasFocus:
@@ -134,9 +205,38 @@ class _CatalogItemDelegate(QtWidgets.QStyledItemDelegate):
                 painter.drawPath(check)
         painter.restore()
 
+    def list_columns(self,painter,option,index,entry,label,detail_height,caption,metrics,theme):
+        """Give wide rows separate file and capture columns; keep file facts on narrow rows."""
+        rect = option.rect
+        painter.setPen(QtGui.QColor(theme.border))
+        painter.drawLine(rect.bottomLeft(),rect.bottomRight())
+        width = label.width()
+        file_info,date = file_details(entry)
+        dimensions,exif = index.data(self.metadata_role) or ('','')
+        materials = stack_materials(entry,FAMILIES)
+        cells = [(file_info,date)]
+        if width >= 460:
+            cells.append((' · '.join(filter(None,(dimensions,materials))),exif))
+        title_width = max(72,int(width*(.36 if len(cells)==2 else .52)))
+        label.setWidth(title_width)
+        x = label.right()+10
+        painter.save()
+        painter.setFont(caption)
+        for i,(first,second) in enumerate(cells):
+            end = rect.right()-8 if i==len(cells)-1 else x+int((width-title_width)*.44)
+            for line,value in enumerate((first,second)):
+                height = detail_height if line else label.height()
+                box = QtCore.QRect(x,label.y()+line*label.height(),max(1,end-x),height)
+                painter.setPen(QtGui.QColor(theme.text if not line else theme.muted))
+                painter.drawText(box,QtCore.Qt.AlignmentFlag.AlignVCenter,
+                    metrics.elidedText(value,QtCore.Qt.TextElideMode.ElideRight,box.width()))
+            x = end+12
+        painter.restore()
+
 
 class _ThumbnailSignals(QtCore.QObject):
     ready=QtCore.Signal(int,object,str,QtGui.QImage)
+    metadata=QtCore.Signal(object)
 
 
 class _ResultPreviewSignals(QtCore.QObject):
@@ -148,12 +248,15 @@ def image_preview(path, width=192, height=128):
 
 
 def _decode_image_preview(path, width, height):
-    if Path(path).suffix.lower() == '.dng':
+    if Path(path).suffix.lower() in ('.dng','.tif','.tiff'):
         import numpy as np
         from film_foundry.core.io_utils import load_image
         from film_foundry.core.preview import resize_to_long_edge
         pixels=load_image(path)
-        if width>0 and height>0:pixels=resize_to_long_edge(pixels,max(width,height))
+        if width>0 and height>0:
+            h,w=pixels.shape[:2]
+            scale=min(width/w,height/h,1.)
+            if scale<1:pixels=resize_to_long_edge(pixels,max(1,round(max(w,h)*scale)))
         pixels *= 255
         pixels += .5
         pixels = np.ascontiguousarray(np.clip(pixels, 0, 255, out=pixels).astype(np.uint8))
@@ -161,21 +264,24 @@ def _decode_image_preview(path, width, height):
         return QtGui.QImage(pixels.data,w,h,pixels.strides[0],QtGui.QImage.Format.Format_RGB888).copy()
     reader=QtGui.QImageReader(str(path));reader.setAutoTransform(True)
     size=reader.size()
-    if size.isValid() and width>0 and height>0:reader.setScaledSize(size.scaled(width,height,QtCore.Qt.AspectRatioMode.KeepAspectRatio))
+    if size.isValid() and width>0 and height>0 and (size.width()>width or size.height()>height):reader.setScaledSize(size.scaled(width,height,QtCore.Qt.AspectRatioMode.KeepAspectRatio))
     return reader.read()
+
+
+GALLERY_THUMBNAIL_SIZE = (384, 216)
 
 
 def thumbnail(path):
     from film_foundry.app.thumbnail_cache import ThumbnailCache
-    revision=preview_images.key(path)
+    revision=preview_images.key(path,*GALLERY_THUMBNAIL_SIZE)
     if revision is None:return QtGui.QImage()
-    cache=ThumbnailCache();key=cache.key(('library-v1',revision))
+    cache=ThumbnailCache();key=cache.key(('library-natural-size-v2',revision))
     data,generation=cache.lookup(key)
     if data:
         image=QtGui.QImage.fromData(data,'PNG')
-        if not image.isNull() and max(image.width(),image.height())<=192:return image
-    image=image_preview(path)
-    if not image.isNull() and revision==preview_images.key(path):
+        if not image.isNull() and max(image.width(),image.height())<=max(GALLERY_THUMBNAIL_SIZE):return image
+    image=image_preview(path,*GALLERY_THUMBNAIL_SIZE)
+    if not image.isNull() and revision==preview_images.key(path,*GALLERY_THUMBNAIL_SIZE):
         data=QtCore.QByteArray();buffer=QtCore.QBuffer(data);buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
         if image.save(buffer,'PNG'):cache.put(key,bytes(data),generation)
     return image
@@ -196,6 +302,9 @@ class DesktopLibrary(QtWidgets.QWidget):
         self._cache_generation=0
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='library-thumbnail')
         self.signals=_ThumbnailSignals();self.signals.ready.connect(self._thumbnail_ready)
+        self.metadata_cache=OrderedDict()
+        self.metadata_busy=False
+        self.signals.metadata.connect(self._metadata_ready)
         self.destroyed.connect(lambda *_,pool=self.pool:pool.shutdown(wait=False,cancel_futures=True))
         root=QtWidgets.QHBoxLayout(self)
         from film_foundry.ui.library_sidebar import LibrarySidebar
@@ -221,7 +330,8 @@ class DesktopLibrary(QtWidgets.QWidget):
         header=QtWidgets.QHBoxLayout()
         if not open_settings:
             layout.addLayout(header)
-            brand=QtWidgets.QLabel('FILM FOUNDRY');brand.setStyleSheet('font-size:22px;font-weight:600;');header.addWidget(brand);header.addStretch()
+            from film_foundry.ui.typography import ui_font
+            brand=QtWidgets.QLabel('FILM FOUNDRY');brand.setFont(ui_font("title"));header.addWidget(brand);header.addStretch()
         edit=QtWidgets.QToolButton();edit.setText(text('预设编辑器','Preset editors'));edit.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         menu=QtWidgets.QMenu(edit)
         for bank,zh,en in (('film','材料','Material'),('develop','药水','Chemistry'),('scanner','扫描','Scanner')):
@@ -249,7 +359,29 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.minimum=QtWidgets.QComboBox();self.minimum.addItems([str(i)+' ★' for i in range(6)])
         self.sort=QtWidgets.QComboBox()
         for label,key in ((text('时间','Time'),'time'),(text('文件名','Filename'),'name'),(text('大小','Size'),'bytes')):self.sort.addItem(label,key)
-        row.addWidget(self.sort)
+        self.arrangement=QtWidgets.QComboBox()
+        self.arrangement.setAccessibleName(text('图库排布','Gallery layout'))
+        for key,zh,en in (('wall','等高图墙','Equal-height wall'),('grid','对齐网格','Aligned grid'),('list','紧凑列表','Compact list')):
+            self.arrangement.addItem(text(zh,en),key)
+        from film_foundry.app.desktop_settings import load_settings
+        settings=load_settings()
+        self.arrangement.setCurrentIndex(max(0,self.arrangement.findData(settings['gallery_layout'])))
+        self.densities={key:settings['gallery_'+key+'_density'] for key in ('wall','grid')}
+        self.density=QtWidgets.QComboBox()
+        for key,zh,en in (('sparse','稀疏','Sparse'),('medium','中等','Medium'),('dense','高密度','Dense')):
+            self.density.addItem(text(zh,en),key)
+        display=FlowToolbar()
+        layout.addLayout(display)
+        for combo,label,hint in (
+            (self.sort,text('排序','Sort'),text('时间从新到旧，大小从大到小，文件名按名称顺序。','Newest first, largest first or alphabetical filename.')),
+            (self.arrangement,text('排布','Layout'),text('图墙按画幅铺行，网格对齐照片，列表显示文件与拍摄信息。','Fit photographs into rows, center them in a grid, or inspect file and camera details in a list.')),
+            (self.density,text('密度','Density'),text('调整每行的照片数量；图墙和网格分别记住所选密度。','Change the number of photos per row. The wall and grid remember their own density.'))):
+            group=QtWidgets.QWidget()
+            pair=QtWidgets.QHBoxLayout(group);pair.setContentsMargins(0,0,8,0);pair.setSpacing(4)
+            caption=QtWidgets.QLabel(label);caption.setBuddy(combo);pair.addWidget(caption);pair.addWidget(combo)
+            combo.setAccessibleName(label);combo.setAccessibleDescription(hint);group.setToolTip(hint);combo.setToolTip(hint)
+            display.addWidget(group)
+            if combo is self.density:self.density_group=group
         self.filters_button=QtWidgets.QPushButton(text('筛选','Filters'));self.filters_button.setCheckable(True);row.addWidget(self.filters_button)
         self.filters_panel=QtWidgets.QWidget();filters=FlowToolbar(self.filters_panel);layout.addWidget(self.filters_panel);self.filters_panel.hide()
         self.filters_button.toggled.connect(self.filters_panel.setVisible)
@@ -258,23 +390,31 @@ class DesktopLibrary(QtWidgets.QWidget):
         filters.addWidget(self.type_filter)
         self.family_filter=QtWidgets.QComboBox();self.family_filter.addItem(text('全部材料族','All material families'),'')
         for key,zh,en in FAMILIES:self.family_filter.addItem(text(zh,en),key)
+        for combo,label,hint in (
+            (self.type_filter,text('片体类型','Asset type'),text('按来源、底片、成片或附属文件筛选。','Filter sources, media, finished images or companion files.')),
+            (self.family_filter,text('材料族','Material family'),text('仅显示与所选材料族相关的片体。','Show items associated with the selected material family.')),
+            (self.relation,text('评级条件','Rating comparison'),text('选择比较方式，再设置旁边的星数。','Choose a comparison, then set the number of stars.')),
+            (self.minimum,text('评级星数','Star rating'),text('与评级条件一起筛选图库。','Filter the library using this rating and the selected comparison.'))):
+            combo.setAccessibleName(label);combo.setToolTip(hint);combo.setAccessibleDescription(hint)
         filters.addWidget(self.family_filter)
         self.source_filter=QtWidgets.QLineEdit();self.source_filter.setPlaceholderText(text('检索来源、胶卷或路径','Find source, roll or path'));self.source_filter.setMinimumWidth(200);filters.addWidget(self.source_filter)
         filters.addWidget(self.relation);filters.addWidget(self.minimum)
         self.source_filter.setToolTip(text('类型、材料族、来源、评级和收藏同时匹配；堆叠会定位到匹配的具体片体。','All filters apply together to the same object. Stacks focus the matching body.'))
         reset=QtWidgets.QPushButton(text('清除筛选','Clear filters'));reset.clicked.connect(self.clear_filters);filters.addWidget(reset)
-        self.manage_panel=QtWidgets.QWidget();manage=FlowToolbar(self.manage_panel);layout.addWidget(self.manage_panel)
+        self.manage_panel=QtWidgets.QWidget()
+        manage=QtWidgets.QHBoxLayout(self.manage_panel);manage.setContentsMargins(4,0,0,0);manage.setSpacing(4)
+        display.addWidget(self.manage_panel)
         self.selection_button=QtWidgets.QPushButton(text('选择','Select'));self.selection_button.setCheckable(True)
         self.selection_button.toggled.connect(self.set_selection_mode);row.addWidget(self.selection_button)
         self.select_all_button=QtWidgets.QPushButton(text('全选','Select all'));self.select_all_button.clicked.connect(self.select_all);manage.addWidget(self.select_all_button);self.select_all_button.hide()
         self.remove_button=QtWidgets.QPushButton(text('从图库移除','Remove from library'));self.remove_button.clicked.connect(self.remove_selected);manage.addWidget(self.remove_button)
         self.remove_button.setToolTip(text('只移除软件索引，原图和软件生成的文件均保留。','Remove catalog references only. Source and generated files are retained.'))
         browse=QtWidgets.QPushButton(text('浏览所选','Browse selection'));browse.clicked.connect(self.browse_selected);manage.addWidget(browse);manage.addStretch()
-        self.grid=QtWidgets.QListWidget();self.grid.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
+        self.grid=_CatalogGrid();self.grid.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         self.grid.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust);self.grid.setMovement(QtWidgets.QListView.Movement.Static)
         self.grid.setIconSize(QtCore.QSize(208,126));self.grid.setGridSize(QtCore.QSize(240,202));self.grid.setSpacing(0)
         self.grid.setItemDelegate(_CatalogItemDelegate(self.grid));self.grid.setUniformItemSizes(True)
-        self.grid.setWordWrap(True);self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.grid.setWordWrap(True);self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.context_menu)
         from film_foundry.ui.library_welcome import LibraryWelcome, LibraryDropTarget
@@ -307,8 +447,45 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.work_mode.currentIndexChanged.connect(self.mode_changed)
         self.timer=QtCore.QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(30);self.timer.timeout.connect(self.load_visible)
         self.grid.verticalScrollBar().valueChanged.connect(lambda _:self.timer.start())
+        self.apply_arrangement(persist=False)
+        self.arrangement.currentIndexChanged.connect(lambda _:self.apply_arrangement())
+        self.density.currentIndexChanged.connect(self.change_density)
         self.refresh()
         QtCore.QTimer.singleShot(0,self.sidebar.index_folders)
+
+    def change_density(self):
+        self.densities[self.arrangement.currentData()]=self.density.currentData()
+        self.apply_arrangement()
+
+    def apply_arrangement(self, *, persist=True):
+        layout = self.arrangement.currentData()
+        grid = self.grid
+        current = grid.currentItem()
+        grid.setProperty('galleryLayout',layout)
+        self.density_group.setVisible(layout!='list')
+        density=self.densities.get(layout,'medium')
+        if density not in HEIGHTS:density='medium'
+        with QtCore.QSignalBlocker(self.density):
+            self.density.setCurrentIndex(self.density.findData(density))
+        grid.target_height=HEIGHTS[density]
+        grid.measurement=None
+        mode = QtWidgets.QListView.ViewMode
+        grid.setViewMode(mode.ListMode if layout=='list' else mode.IconMode)
+        grid.setMovement(QtWidgets.QListView.Movement.Static)
+        grid.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
+        grid.setWrapping(layout!='list')
+        grid.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        grid.setUniformItemSizes(layout=='list')
+        grid.setGridSize(QtCore.QSize())
+        grid.setSpacing(2)
+        grid.doItemsLayout()
+        if current:grid.scrollToItem(current,QtWidgets.QAbstractItemView.ScrollHint.EnsureVisible)
+        self.timer.start()
+        if persist:
+            from film_foundry.app.desktop_settings import load_settings,save_settings
+            try:save_settings(dict(load_settings(),gallery_layout=layout,
+                gallery_wall_density=self.densities['wall'],gallery_grid_density=self.densities['grid']))
+            except (OSError,ValueError) as exc:self.status.setText(str(exc))
 
     def set_selection_mode(self,enabled):
         current=self.grid.currentItem()
@@ -316,7 +493,6 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.selection_button.setText(text('完成选择','Done selecting') if enabled else text('选择','Select'))
         self.select_all_button.setVisible(enabled)
         self.grid.setProperty('multiSelect',enabled)
-        self.grid.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.MultiSelection if enabled else QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         if not enabled:
             self.grid.clearSelection()
             if current:current.setSelected(True)
@@ -338,6 +514,14 @@ class DesktopLibrary(QtWidgets.QWidget):
         menu=QtWidgets.QMenu(self)
         if item:
             menu.addAction(text('浏览','Browse'),self.browse_selected)
+            from film_foundry.ui.file_location import open_file_location
+            filename=item.data(QtCore.Qt.ItemDataRole.UserRole).get('path')
+            reveal=menu.addAction(text('在资源管理器中显示','Show in file manager'))
+            reveal.setEnabled(bool(filename and Path(filename).is_file()))
+            def show_location():
+                if not open_file_location(filename,select=True):
+                    self.status.setText(text('无法打开文件所在位置','Could not open the file location'))
+            reveal.triggered.connect(show_location)
             if not self.scan_version_button.isHidden():
                 action=menu.addAction(self.scan_version_button.text(),self.scan_version_button.open_version)
                 action.setEnabled(self.scan_version_button.isEnabled());action.setToolTip(self.scan_version_button.toolTip())
@@ -380,15 +564,50 @@ class DesktopLibrary(QtWidgets.QWidget):
             try:
                 failures=self.catalog.import_paths(paths)
                 from film_foundry.app.catalog_assets import path_key
-                imported={path_key(p) for p in paths}
-                has_material=any(a['role']!='source' and path_key(a['path']) in imported for a in self.catalog.assets())
-                self.clear_filters(collection=1 if has_material else 0)
+                failed = {path_key(f['path']) for f in failures}
+                imported = {path_key(p) for p in paths} - failed
+                images = {p for p in imported if Path(p).suffix.lower() in SUPPORTED_EXTENSIONS}
+                material_paths = imported.intersection(path_key(a['path']) for a in self.catalog.assets() if a['role'] != 'source')
+                collection = 1 if imported & material_paths else 0
+                select_paths = set()
+                if images and self._should_select_import(len(images)):
+                    select_paths = images
+                    collection = 2 if images & material_paths else 0
+                self.clear_filters(collection=collection, select_paths=select_paths)
                 self.sidebar.refresh()
                 if failures:self.status.setText('\n'.join(Path(f['path']).name+': '+f['error'] for f in failures))
                 else:self.status.setText(text(f'已导入 {len(paths)} 个文件；原文件保留在原位置。',f'Imported {len(paths)} files; originals remain in place.'))
             except Exception as exc:self.status.setText(str(exc))
 
-    def clear_filters(self, *, collection=None):
+    def _should_select_import(self, count):
+        from film_foundry.app.desktop_settings import load_settings, save_settings
+        policy = load_settings().get('import_selection', 'ask')
+        if policy != 'ask':
+            return policy == 'select'
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(text('导入完成', 'Import complete'))
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(QtWidgets.QLabel(text('是否立即选中导入图像？', 'Select the imported images now?')))
+        layout.addWidget(QtWidgets.QLabel(text('本次导入：{count} 张图像', 'Images imported: {count}').format(count=count)))
+        remember = QtWidgets.QCheckBox(text('记住选择，不再询问（可在全局设置修改）', 'Remember this choice (change in Settings)'))
+        layout.addWidget(remember)
+        buttons = QtWidgets.QDialogButtonBox()
+        select = buttons.addButton(text('选中', 'Select'), QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)
+        skip = buttons.addButton(text('不选中', 'Do not select'), QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+        select.clicked.connect(dialog.accept)
+        skip.clicked.connect(lambda: dialog.done(2))
+        layout.addWidget(buttons)
+        answer = dialog.exec()
+        dialog.deleteLater()
+        selected = answer == QtWidgets.QDialog.DialogCode.Accepted
+        if answer and remember.isChecked():
+            try:
+                save_settings(dict(load_settings(), import_selection='select' if selected else 'skip'))
+            except (OSError, ValueError) as exc:
+                QtWidgets.QMessageBox.warning(self, text('未能记住选择', 'Could not remember this choice'), str(exc))
+        return selected
+
+    def clear_filters(self, *, collection=None, select_paths=()):
         self.folder_filter=''
         with ExitStack() as stack:
             for control in (self.search,self.source_filter,self.type_filter,self.family_filter,
@@ -399,7 +618,7 @@ class DesktopLibrary(QtWidgets.QWidget):
             self.favorites.setChecked(False)
             self.favorites.set_marked(False)
             if collection is not None:self.collection.setCurrentIndex(collection)
-        self.refresh()
+        self.refresh(select_paths=select_paths)
 
     def filter_changed(self,*_):
         if self.collection.currentIndex()==0 and (self.family_filter.currentData() or self.type_filter.currentData() not in ('','source')):
@@ -411,30 +630,56 @@ class DesktopLibrary(QtWidgets.QWidget):
         if item is None or not item.isSelected():item=next(iter(self.grid.selectedItems()),None)
         return item.data(QtCore.Qt.ItemDataRole.UserRole) if item else None
 
-    def refresh(self,*_):
+    def refresh(self,*_,select_paths=()):
         self.failed_thumbnails.clear()
         previous=self.selected();identity=previous['id'] if previous else None
         selection={i.data(QtCore.Qt.ItemDataRole.UserRole)['id'] for i in self.grid.selectedItems()}
         entries=self.catalog.query(text=self.search.text(),favorites=self.favorites.isChecked(),relation=self.relation.currentData(),rating=self.minimum.currentIndex(),sort=self.sort.currentData(),
             collection=('sources','results','assets')[self.collection.currentIndex()],kind=self.type_filter.currentData(),family=self.family_filter.currentData(),source=self.source_filter.text())
+        if self.collection.currentIndex()==0:
+            materials={}
+            for stack in self.catalog.results:
+                for run in stack['runs']:
+                    if run.get('source') and run.get('family'):
+                        materials.setdefault(normcase(run['source']),set()).add(run['family'])
+            if materials:
+                entries=[dict(e,library_families=tuple(materials.get(normcase(e['path']),()))) for e in entries]
         if self.collection.currentIndex()==2 and not self.type_filter.currentData():
-            entries=[e for e in entries if e['kind'] not in ('document','preview','group','state')]
+            entries=[e for e in entries if ((e['kind'] not in ('document','preview','group','state')
+                     and not e.get('unexposed') and e['role'].split(':')[0] != 'donor_residue')
+                     or (e['kind']=='preview' and (e['id'] in selection or normcase(e['path']) in select_paths)))
+                     and Path(e['path']).is_file()]
         if self.folder_filter:
             folder=Path(self.folder_filter).resolve()
             entries=[e for e in entries if any(Path(p).resolve().is_relative_to(folder) for p in
                 ([e['path']]+[r.get('source','') for r in e.get('runs',[])]) if p)]
+        if select_paths:
+            selection = {e['id'] for e in entries if normcase(e['path']) in select_paths}
+            identity = next((e['id'] for e in entries if e['id'] in selection), None)
+        same_rows=list(self.items)==[entry['id'] for entry in entries]
         with QtCore.QSignalBlocker(self.grid):
-            self._visible_thumbnails.clear()
-            self._thumbnail_queue.clear()
-            self.grid.clear();self.items={}
+            if not same_rows:
+                self._visible_thumbnails.clear()
+                self._thumbnail_queue.clear()
+                self.grid.clear();self.items={}
+                self.grid.ratios=[1.5]*len(entries)
+                self.grid.measurement=None
             for entry in entries:
                 badge=('♥ ' if entry['favorite'] else '')+(f"★{entry['rating']} " if entry['rating'] else '')
                 name=self.grid.fontMetrics().elidedText(badge+(f"▣ {len(entry['runs'])} · " if 'runs' in entry else '')+entry.get('label',Path(entry['path']).name),QtCore.Qt.TextElideMode.ElideMiddle,190)
                 if 'kind' in entry:name+='\n'+asset_label(entry)
-                item=QtWidgets.QListWidgetItem(name)
-                item.setToolTip((asset_label(entry)+'\n' if 'kind' in entry else '')+entry['path']);item.setData(QtCore.Qt.ItemDataRole.UserRole,entry);self.grid.addItem(item);self.items[entry['id']]=item
+                if same_rows:
+                    item=self.items[entry['id']]
+                    item.setText(name)
+                else:
+                    item=QtWidgets.QListWidgetItem(name)
+                    self.grid.addItem(item);self.items[entry['id']]=item
+                item.setToolTip((asset_label(entry)+'\n' if 'kind' in entry else '')+entry['path'])
+                item.setData(QtCore.Qt.ItemDataRole.UserRole,entry)
                 if entry['id']==identity:self.grid.setCurrentItem(item,QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
                 item.setSelected(entry['id'] in selection)
+        if select_paths and identity is not None:
+            self.grid.scrollToItem(self.items[identity])
         self.welcome.update_state(bool(entries))
         active=bool(self.type_filter.currentData() or self.family_filter.currentData() or self.source_filter.text() or self.relation.currentData()!='any')
         self.filters_button.setText(text('筛选 · 已启用','Filters · active') if active else text('筛选','Filters'))
@@ -452,7 +697,7 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.heart.setEnabled(selected is not None);self.start.setEnabled(selected is not None)
         self.remove_button.setEnabled(count>0)
         self.manage_panel.setVisible(count>0 or self.selection_button.isChecked())
-        self.status.setText(text(f'已选 {count} / {self.grid.count()} 项',f'{count} / {self.grid.count()} selected'))
+        self.status.setText(text('已选 {count} / {total} 项','{count} / {total} selected').format(count=count,total=self.grid.count()))
 
     def print_selected(self):
         entry=self.selected()
@@ -602,17 +847,25 @@ class DesktopLibrary(QtWidgets.QWidget):
         if not self.grid.isVisible():return
         current={}
         missing={}
+        details={}
         for row in self._visible_rows():
             item=self.grid.item(row)
             entry=item.data(QtCore.Qt.ItemDataRole.UserRole)
             path=entry.get('preview') or entry['path']
-            key=preview_images.key(path)
+            if Path(path).suffix.lower() not in SUPPORTED_EXTENSIONS:continue
+            key=preview_images.key(path,*GALLERY_THUMBNAIL_SIZE)
             if key is None:continue
             current[row]=key
+            if self.arrangement.currentData()=='list' and entry['path']==path:
+                if key in self.metadata_cache:
+                    info=self.metadata_cache[key]
+                    if item.data(_CatalogItemDelegate.metadata_role)!=info:item.setData(_CatalogItemDelegate.metadata_role,info)
+                    self.metadata_cache.move_to_end(key)
+                else:details[key]=path
             if key in self.cache:
                 self.cache.move_to_end(key)
                 if self._visible_thumbnails.get(row)!=key or item.icon().isNull():
-                    item.setIcon(self.cache[key])
+                    self._set_thumbnail(item,self.cache[key])
             elif key not in self.failed_thumbnails:
                 if self._visible_thumbnails.get(row)!=key:item.setIcon(QtGui.QIcon())
                 missing[key]=path
@@ -621,10 +874,37 @@ class DesktopLibrary(QtWidgets.QWidget):
         self._visible_thumbnails=current
         self._thumbnail_queue=deque(missing.items())
         self._next_thumbnail()
+        if details and not self.metadata_busy:
+            self.metadata_busy=True
+            future=self.pool.submit(lambda:{key:image_details(path) for key,path in details.items()})
+            signal=self.signals.metadata
+            def publish(result):
+                try:values=result.result()
+                except Exception:values=dict.fromkeys(details,('',''))
+                try:signal.emit(values)
+                except RuntimeError:pass
+            future.add_done_callback(publish)
+
+    def _metadata_ready(self,values):
+        self.metadata_busy=False
+        self.metadata_cache.update(values)
+        while len(self.metadata_cache)>512:self.metadata_cache.popitem(last=False)
+        self.timer.start()
 
     def _show_thumbnail(self,key,icon):
         for row,visible_key in self._visible_thumbnails.items():
-            if visible_key==key:self.grid.item(row).setIcon(icon)
+            if visible_key==key:self._set_thumbnail(self.grid.item(row),icon)
+
+    def _set_thumbnail(self,item,icon):
+        sizes=icon.availableSizes()
+        row=self.grid.row(item)
+        if sizes and self.grid.ratios[row]!=sizes[0].width()/sizes[0].height():
+            self.grid.ratios[row]=sizes[0].width()/sizes[0].height()
+            self.grid.measurement=None
+            if self.arrangement.currentData()=='wall':
+                self.grid.scheduleDelayedItemsLayout()
+                self.timer.start()
+        item.setIcon(icon)
 
     def _next_thumbnail(self):
         if self.loading or not self.grid.isVisible():return
@@ -649,7 +929,7 @@ class DesktopLibrary(QtWidgets.QWidget):
 
     def _thumbnail_ready(self,generation,key,path,image):
         self.loading=False
-        if generation==self._cache_generation and preview_images.key(path)==key:
+        if generation==self._cache_generation and preview_images.key(path,*GALLERY_THUMBNAIL_SIZE)==key:
             if image.isNull():self.failed_thumbnails.add(key)
             self._show_thumbnail(key,self._cached_icon(key,image))
         elif generation==self._cache_generation:
@@ -685,11 +965,12 @@ class ResultStackView(QtWidgets.QWidget):
         self.browse_only=browse_only
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='result-preview')
         self.signals=_ResultPreviewSignals(self);self.signals.ready.connect(self.preview_ready)
-        self.generation=0;self.pending=None;self.displayed_generation=-1
+        self.generation=0;self.pending=None;self.displayed_generation=-1;self._preview_request=None
         self.destroyed.connect(lambda *_,pool=self.pool:pool.shutdown(wait=False,cancel_futures=True))
         from film_foundry.ui.image_view import ImageView
         layout=QtWidgets.QVBoxLayout(self)
-        self.heading=QtWidgets.QLabel();self.heading.setStyleSheet('font-size:20px;font-weight:600;')
+        from film_foundry.ui.typography import ui_font
+        self.heading=QtWidgets.QLabel();self.heading.setFont(ui_font("heading"))
         layout.addWidget(self.heading)
         split=QtWidgets.QSplitter();self.split=split;layout.addWidget(split,1)
         self.tree=QtWidgets.QTreeWidget();self.tree.setHeaderLabels([text('材料 / 结果','Material / result'),text('文件','File')]);split.addWidget(self.tree)
@@ -734,7 +1015,8 @@ class ResultStackView(QtWidgets.QWidget):
 
     def load(self,entry):
         from film_foundry.app.catalog_assets import record_assets
-        self.entry=entry;self.heading.setText(entry['label']);self.tree.clear()
+        self.entry=entry;self.heading.setText(entry['label'])
+        with QtCore.QSignalBlocker(self.tree):self.tree.clear()
         self.assets={a['id']:a for a in self.catalog.assets(entry)} if self.catalog else {}
         first_image=None;focus=None;matches=set(entry.get('matched_assets',[]))
         for index,run in enumerate(entry['runs'],1):
@@ -766,7 +1048,9 @@ class ResultStackView(QtWidgets.QWidget):
                 if first_image is None and (asset.get('preview') or Path(path).suffix.lower() in ('.png','.jpg','.jpeg','.tif','.tiff','.webp','.bmp','.dng')) and role!='source':first_image=item
             parent.setExpanded(True)
         self.tree.setColumnWidth(0,180)
-        self.tree.setCurrentItem(focus or first_image or self.tree.topLevelItem(0))
+        selected=focus or first_image or self.tree.topLevelItem(0)
+        if selected is not None:self.tree.setCurrentItem(selected)
+        else:self.show_selected()
 
     def selected_asset(self):
         item=self.tree.currentItem()
@@ -776,10 +1060,18 @@ class ResultStackView(QtWidgets.QWidget):
         asset=self.selected_asset()
         if asset is None or self.catalog is None:return
         try:
-            self.catalog.annotate(asset['id'],rating=(0 if rating==asset.get('rating',0) else rating) if rating is not None else None,
-                                  favorite=not asset.get('favorite',False) if favorite is not None else None)
-            entry=next((s for s in self.catalog.results if s['id']==self.entry['id'] or any(r['medium']==asset.get('run_medium') for r in s['runs'])),self.entry)
-            self.load(dict(entry,focus_asset=asset['id']))
+            changes={}
+            if rating is not None:changes['rating']=0 if rating==asset.get('rating',0) else rating
+            if favorite is not None:changes['favorite']=not asset.get('favorite',False)
+            self.catalog.annotate(asset['id'],**changes)
+            updated=dict(asset,**changes);self.assets[asset['id']]=updated
+            role=QtCore.Qt.ItemDataRole.UserRole+2
+            items=QtWidgets.QTreeWidgetItemIterator(self.tree)
+            while item:=items.value():
+                value=item.data(0,role)
+                if value and value['id']==asset['id']:item.setData(0,role,dict(value,**changes))
+                items+=1
+            self.show_selected()
             if self.annotations_changed:self.annotations_changed()
         except (OSError,ValueError) as exc:self.status.setText(str(exc))
 
@@ -788,12 +1080,23 @@ class ResultStackView(QtWidgets.QWidget):
         return item.data(0,QtCore.Qt.ItemDataRole.UserRole) if item else None
 
     def show_selected(self,*_):
-        self.generation+=1
-        if self.pending is not None:self.pending.cancel()
         from film_foundry.app.catalog_assets import asset_actions
         data=self.selected();asset=self.selected_asset();actions=asset_actions(asset) if asset else ()
+        path=Path(data[0]) if data else None
+        is_image=path is not None and path.suffix.lower() in ('.png','.jpg','.jpeg','.tif','.tiff','.webp','.bmp','.dng')
+        exists=path is not None and path.is_file()
+        preview_path=(str(path) if is_image else asset.get('preview','')) if exists else ''
+        full_resolution=self.browse_only and is_image
+        dimensions=(0,0) if full_resolution else (1800,1400)
+        key=preview_images.key(preview_path,*dimensions) if preview_path else None
+        request=(asset['id'],key) if key is not None else None
+        same_preview=request is not None and request==self._preview_request
+        if not same_preview:
+            self.generation+=1
+            if self.pending is not None:self.pending.cancel()
+            self._preview_request=request
         self.scan_version_button.select_asset(asset,self.catalog)
-        self.print_button.setEnabled(bool(self.print_asset and asset and asset['kind'] in ('source','scan','preview','scanner_raw','medium','material','auxiliary') and Path(asset['path']).is_file()))
+        self.print_button.setEnabled(bool(self.print_asset and exists and asset['kind'] in ('source','scan','preview','scanner_raw','medium','material','auxiliary')))
         self.open_button.setEnabled(bool(actions));self.rework_button.setEnabled(bool(asset and asset.get('process_path') and asset['kind']=='auxiliary' and self.open_asset))
         self.rework_button.setVisible(not self.browse_only and self.rework_button.isEnabled())
         self.reexpose_button.setVisible(not self.browse_only and bool(asset and 'reexpose' in actions and self.send_medium))
@@ -802,45 +1105,43 @@ class ResultStackView(QtWidgets.QWidget):
             button.set_marked(bool(asset and index<asset.get('rating',0)));button.setEnabled(asset is not None)
         self.favorite_button.setEnabled(asset is not None);self.favorite_button.set_marked(bool(asset and asset.get('favorite')))
         self.reexpose_button.setEnabled(False)
-        self.preview.clear_image();self.status.setText('')
-        if not data:return
-        path=Path(data[0]);self.status.setText(asset_label(asset)+' · '+path.name);self.status.setToolTip(str(path))
-        role=self.tree.currentItem().data(0,QtCore.Qt.ItemDataRole.UserRole+1)
+        if key is None:self.preview.clear_image()
+        if not data:self.status.clear();self.status.setToolTip('');return
+        label=asset_label(asset)+' · '+path.name
+        if not same_preview:self.status.setText(label)
+        self.status.setToolTip(str(path))
         medium=asset['kind'] in ('medium','material','auxiliary','group')
         labels={'scan':('进入扫描','Scan'),'develop':('冲洗潜影','Develop exposure'),'continue':('继续处理','Continue processing'),
                 'observe':('观察材料','Observe material'),'image':('作为图像处理','Process as image')}
         self.open_button.setText(text(*labels.get(actions[0] if actions else '',('查看文件','View file'))))
-        is_image=path.suffix.lower() in ('.png','.jpg','.jpeg','.tif','.tiff','.webp','.bmp','.dng')
-        self.open_button.setEnabled(bool(actions))
-        if not path.is_file():self.status.setText(text('文件已移动或不存在','File moved or missing'));self.open_button.setEnabled(False);return
+        if not exists:self.status.setText(text('文件已移动或不存在','File moved or missing'));self.open_button.setEnabled(False);return
         if medium and self.send_medium is not None:
             from film_foundry.app.optical_cascade import source_choices
             try:self.reexpose_button.setEnabled(bool(source_choices(path)))
             except (ValueError,OSError,KeyError):pass
-        preview_path=str(path) if is_image else asset.get('preview','')
-        if preview_path and Path(preview_path).is_file():
+        if key is not None and not same_preview:
             generation=self.generation;signals=self.signals
-            full_resolution=self.browse_only and is_image
-            dimensions=(0,0) if full_resolution else (1800,1400)
-            label=asset_label(asset)+' · '+path.name
             def finished_label(image):
                 return label+(text(' · 完整分辨率 ',' · Full resolution ')+f'{image.width()} × {image.height()}' if full_resolution else '')
-            cached=preview_images.peek(preview_images.key(preview_path,*dimensions))
+            cached=preview_images.peek(key)
             if cached is not None and not cached.isNull():
                 self.preview_ready(generation,cached,finished_label(cached));return
-            thumbnail_image=preview_images.peek(preview_images.key(preview_path,1800,1400))
-            if thumbnail_image is None or thumbnail_image.isNull():thumbnail_image=preview_images.peek(preview_images.key(preview_path))
+            thumbnail_image=preview_images.peek((key[0],1800,1400)) if full_resolution else None
+            if thumbnail_image is None:thumbnail_image=preview_images.peek((key[0],*GALLERY_THUMBNAIL_SIZE))
+            if thumbnail_image is None and full_resolution:thumbnail_image=preview_images.peek((key[0],192,128))
             loading=text('正在载入完整分辨率… ','Loading full resolution… ') if full_resolution else text('读取图像… ','Reading image… ')
             if thumbnail_image is not None and not thumbnail_image.isNull():
                 self.preview_ready(generation,thumbnail_image,loading+path.name)
+            elif self.preview.source is not None:
+                self.preview.clear_image()
             self.status.setText(loading+path.name)
             def read():
                 try:
                     if generation!=self.generation:return
-                    if full_resolution and path.suffix.lower()!='.dng' and (thumbnail_image is None or thumbnail_image.isNull()):
+                    if full_resolution and path.suffix.lower() not in ('.dng','.tif','.tiff') and (thumbnail_image is None or thumbnail_image.isNull()):
                         initial=image_preview(preview_path)
                         if generation!=self.generation:return
-                        signals.ready.emit(generation,initial,loading+path.name)
+                        if not initial.isNull():signals.ready.emit(generation,initial,loading+path.name)
                     image=image_preview(preview_path,*dimensions)
                     status=finished_label(image) if not image.isNull() else text('无法读取图像','Cannot read image')
                 except Exception as exc:
@@ -852,7 +1153,12 @@ class ResultStackView(QtWidgets.QWidget):
     def preview_ready(self,generation,image,status):
         if generation!=self.generation:return
         self.status.setText(status)
-        if image.isNull():return
+        if image.isNull():
+            if self._preview_request is not None:
+                _,key=self._preview_request
+                if preview_images.key(key[0][0],*key[1:])!=key:self.preview.clear_image()
+            self._preview_request=None
+            return
         self.preview.show_image(image,preserve_view=self.displayed_generation==generation)
         self.displayed_generation=generation
 

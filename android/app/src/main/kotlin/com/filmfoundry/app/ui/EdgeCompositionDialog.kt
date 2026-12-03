@@ -6,11 +6,14 @@ import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
 import com.filmfoundry.interchange.EdgeComposition
+import com.filmfoundry.interchange.FreeEdgePlate
 
-internal fun editEdgeComposition(activity: ComponentActivity, shell: MobileShell, value: Any?,
+internal fun editEdgeComposition(activity: ComponentActivity, shell: MobileShell, settings: Map<String, Any?>,
                                  save: (Map<String, Any>?) -> Unit) {
     fun c(zh: String,en: String) = shell.copy(zh,en)
+    val value = settings["factory_composition"]
     val plate = EdgeComposition.parse(value) ?: EdgeComposition.initial
+    plate.free?.let { editFreeEdgePlate(activity, shell, it, save); return }
     val panel = LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(shell.dp(16),0,shell.dp(16),0) }
     val custom = CheckBox(activity).apply { text=c("自定义上下片边","Custom edge plate"); isChecked=value!=null }
     panel.addView(custom)
@@ -69,16 +72,29 @@ internal fun editEdgeComposition(activity: ComponentActivity, shell: MobileShell
     }
     val error=TextView(activity)
     controls.addView(error)
+    fun currentSlots() = requireNotNull(EdgeComposition.parse(mapOf("font" to font,
+        "top" to read[0].mapNotNull { it() }, "bottom" to read[1].mapNotNull { it() })))
     fun sync() { controls.visibility=if(custom.isChecked) View.VISIBLE else View.GONE }
     custom.setOnCheckedChangeListener { _,_->sync() };sync()
     val dialog=AlertDialog.Builder(activity).setTitle(c("上下边字排版","Factory plate design"))
         .setView(ScrollView(activity).apply { addView(panel) }).setNegativeButton(c("取消","Cancel"),null)
+        .setNeutralButton(c("自由排版 / FFPL2", "Free plate / FFPL2"), null)
         .setPositiveButton(c("应用","Apply"),null).create()
-    dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            runCatching {
+                val top = settings["factory_pattern_top"]?.toString().orEmpty()
+                val bottom = if (settings["factory_pattern_linked"] == false) settings["factory_pattern_bottom"]?.toString().orEmpty() else top
+                FreeEdgePlate.fromSlots(currentSlots(), settings["factory_barcode"].toString(), settings["advance_marker_style"].toString(), top, bottom)
+            }.onSuccess { free ->
+                editFreeEdgePlate(activity, shell, free) { result -> save(result); dialog.dismiss() }
+            }.onFailure { error.text = it.message }
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         if(!custom.isChecked) { save(null);dialog.dismiss() }
         else runCatching {
-            EdgeComposition.parse(mapOf("font" to font,"top" to read[0].mapNotNull { it() },"bottom" to read[1].mapNotNull { it() }))
-        }.onSuccess { save(it?.record());dialog.dismiss() }.onFailure {
+            currentSlots()
+        }.onSuccess { save(it.record());dialog.dismiss() }.onFailure {
             error.text=c("请检查两侧区间。起点须小于终点，同侧区间须错开，范围为 0–100%。","Check both sides. Use non-overlapping slots with start < end in 0–100%.")
         }
     } }

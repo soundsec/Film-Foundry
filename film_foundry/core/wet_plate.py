@@ -10,6 +10,7 @@ import math
 import numpy as np
 from film_foundry.core import sheet_common as s, material_defects as defects
 from film_foundry.core.material_family import ViewingConditions
+from film_foundry.core.material_arrays import uniform_field
 from film_foundry.core import sheet_structure as structure
 from film_foundry.core import wet_plate_process as process
 FAMILY='wet_collodion_v1'
@@ -99,13 +100,15 @@ def prepare(shape,material=WetPlateMaterial(),*,group_id,seed=0,schema_version=5
     if len(shape)!=2 or any(type(n) is not int or n<=0 for n in shape):raise ValueError('Invalid plate dimensions')
     geometry=structure.wet_structure(shape,seed,material) if schema_version>=2 else {}
     cover,surface=(geometry['coating'],geometry['surface']) if geometry else s.coating(shape,seed,material.coating_variation,material.edge_loss,material.texture)
-    zero=np.zeros(shape,np.float32)
-    state = WetPlateState(group_id,seed,material,'coated',0.,dict(dose=zero,latent=zero,halide=zero,silver=zero,
-        removed_silver=zero,coating=cover,moisture=np.ones(shape,np.float32),surface=surface,varnish=zero,residue=np.zeros(shape+(3,),np.float32),
-        **{k:v for k,v in geometry.items() if k in ('flow','roughness')},
-        **({'surface_allocation': zero} if schema_version >= 5 else {}),
-        **({k:zero for k in EXTERNAL_FIELDS} if schema_version>=3 else {}),
-        **({'collodion_access':np.ones(shape,np.float32),**{k:zero for k in process.SILVER_FIELDS}} if schema_version>=4 else {})),schema_version=schema_version)
+    empty_fields = ['dose','latent','halide','silver','removed_silver','varnish']
+    if schema_version >= 3:empty_fields.extend(EXTERNAL_FIELDS)
+    if schema_version >= 4:empty_fields.extend(process.SILVER_FIELDS)
+    if schema_version >= 5:empty_fields.append('surface_allocation')
+    fields = {key: uniform_field(shape) for key in empty_fields}
+    fields.update(coating=cover,moisture=uniform_field(shape,1.),surface=surface,residue=uniform_field(shape+(3,)))
+    fields.update({k:v for k,v in geometry.items() if k in ('flow','roughness')})
+    if schema_version >= 4:fields['collodion_access']=uniform_field(shape,1.)
+    state = WetPlateState(group_id,seed,material,'coated',0.,fields,schema_version=schema_version)
     if schema_version >= 5 and material.pour_rest_seconds:
         return wait(state, seconds=material.pour_rest_seconds)
     return state
@@ -330,7 +333,10 @@ def observe(body,view=ViewingConditions()):
             image=(backing*10**(-2*density)+scatter[...,None]*tint*10**(-f['residue']-varnish)+glare[...,None])
     return s.illuminate(image,body,view)
 
-def preview(state,view=ViewingConditions()):return observe(_body(state).bodies[0],view)
+def preview_body(state):return _body(state).bodies[0]
+
+
+def preview(state,view=ViewingConditions()):return observe(preview_body(state),view)
 
 def handling(state,**parameters):return s.handling(state,**parameters)
 

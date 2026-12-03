@@ -294,7 +294,13 @@ def test_main_gui_material_catalog_separates_native_polarity_and_marks_color_typ
     assert all(record["polarity"] == "negative" for record in negative_records)
     assert all(record["polarity"] == "positive" for record in positive_records)
     assert any(record["key"] == "color_reversal_transparency" for record in positive_records)
-    assert all(record["label"].startswith((gui.material_color_label("color"), gui.material_color_label("monochrome"))) for record in negative_records + positive_records)
+    groups = ("color", "monochrome", "special")
+    for records in (negative_records, positive_records):
+        order = [groups.index(record["group"]) for record in records]
+        assert order == sorted(order) and set(order) == {0, 1, 2}
+        for record in records:
+            prefix = gui.material_polarity_label(record["polarity"]) + " · " + gui.material_color_label(record["group"])
+            assert record["label"].startswith(prefix + " · ")
 
 
 def test_main_gui_material_display_preserves_unicode_name(tmp_path):
@@ -949,7 +955,7 @@ def test_standalone_editor_preset_labels_follow_gui_language():
         _, film_zh = material_editor.film_preset_choices()
         _, develop_zh = process_editor.develop_preset_choices()
         _, scanner_zh = scanner_editor.scanner_preset_choices("positive")
-        assert next(label for label, key in film_zh.items() if key == "clear_modern_negative") == "清晰现代"
+        assert next(label for label, key in film_zh.items() if key == "clear_modern_negative") == "负片 · 彩色 · 清晰现代"
         assert next(label for label, key in develop_zh.items() if key == "standard_color_reversal") == "彩色 · 正片（反转） · 标准流程"
         assert next(label for label, key in scanner_zh.items() if key == "positive_transparency_scan") == "正片 · 中性灯台"
 
@@ -957,7 +963,7 @@ def test_standalone_editor_preset_labels_follow_gui_language():
         _, film_en = material_editor.film_preset_choices()
         _, develop_en = process_editor.develop_preset_choices()
         _, scanner_en = scanner_editor.scanner_preset_choices("positive")
-        assert next(label for label, key in film_en.items() if key == "clear_modern_negative") == "Clear Modern"
+        assert next(label for label, key in film_en.items() if key == "clear_modern_negative") == "Negative · Color · Clear Modern"
         assert next(label for label, key in develop_en.items() if key == "standard_color_reversal") == "Color · Positive (Reversal) · Standard Process"
         assert next(label for label, key in scanner_en.items() if key == "positive_transparency_scan") == "Positive · Neutral Light Table"
     finally:

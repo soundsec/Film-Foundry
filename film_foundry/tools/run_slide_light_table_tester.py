@@ -140,7 +140,7 @@ class SlideLightTableTester:
         self.result_label.grid(row=1, column=2, sticky="nsew", padx=(6, 0))
 
     def _section_label(self, parent: ui.Frame, text: str, row: int) -> None:
-        ui.Label(parent, text=text, font=("", 10, "bold")).grid(row=row, column=0, columnspan=5, sticky="w", pady=(6, 3))
+        ui.Label(parent, text=text, font="label").grid(row=row, column=0, columnspan=5, sticky="w", pady=(6, 3))
 
     def _slider(self, parent: ui.Frame, label: str, var: ui.FloatValue, min_value: float, max_value: float, row: int, column: int) -> None:
         add_numeric_control(

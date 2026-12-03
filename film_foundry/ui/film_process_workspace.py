@@ -31,7 +31,8 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
         self.setWindowTitle(text('分段冲洗','Film reaction stages'))
         root=QtWidgets.QVBoxLayout(self)
         self.heading=QtWidgets.QLabel(text('分段冲洗','Film reaction stages'));self.heading.setObjectName('sectionTitle')
-        font=self.heading.font();font.setPointSize(15);font.setBold(True);self.heading.setFont(font);root.addWidget(self.heading)
+        from film_foundry.ui.typography import ui_font
+        self.heading.setFont(ui_font("heading"));root.addWidget(self.heading)
         self.source_label=QtWidgets.QLabel();self.source_label.setWordWrap(True);root.addWidget(self.source_label)
         bar=QtWidgets.QHBoxLayout();root.addLayout(bar)
         self.prepare_button=QtWidgets.QPushButton(text('从潜影开始…','Start from latent…'))

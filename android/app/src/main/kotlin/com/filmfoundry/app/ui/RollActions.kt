@@ -194,6 +194,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private val scanWork=LatestViewWork(viewerWorker) { activity.runOnUiThread(it) }
     private lateinit var stages: StageRecipeControls
     private var scanResult: DevelopedResult?=null
+    private var editingPairId: String?=null
     private var libraryResult: DevelopedResult?=null
     private val scanCaption=TextView(activity)
     private lateinit var savePhoto: Button
@@ -243,6 +244,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private val previewHandler=android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingScanPreview=false
     private var listsDirty=true
+    fun materialPhotoSaved() { listsDirty=true }
     private val refreshScanPreview=Runnable {
         if(!activity.isDestroyed && shell.selected == MobileShell.Page.SCAN && stages.autoPreviewEnabled && pendingScanPreview && !running && !captureInProgress() && available()) {
             pendingScanPreview=false;scanResult?.let { openScanner(it,null,null,true) }
@@ -457,8 +459,24 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         savePhoto=button(shell.scanActions,"保存","Save") { scanResult?.let { result ->
             val frozen=scanPreview.recipeFor(result.resultId,result.opticalPath) ?: return@button
-            exportUi.confirmExecution(copy("确认扫描保存","Confirm scan"),scanExecutionInfo(1,frozen),true,scanExportAfterSave.isChecked,outputRecipe=frozen) { album ->
-                scanExportAfterSave.isChecked=album;saveScan(result)
+            val roll=runCatching { library.roll(result.sourceRollId) }.getOrNull()
+            val partnerIndex=if(result.sourceFrameIndex%2==1) result.sourceFrameIndex+1 else result.sourceFrameIndex-1
+            val partner=if(roll!=null && roll.captureSettings["format"]=="half") library.resultsForRoll(roll.rollId).singleOrNull {
+                it.sourceFrameIndex==partnerIndex && RollLibraryContents.batchId(it)==RollLibraryContents.batchId(result)
+            } else null
+            var pair=partner!=null && partner.resultId==editingPairId
+            exportUi.confirmExecution(copy("确认扫描保存","Confirm scan"),scanExecutionInfo(1,frozen),true,scanExportAfterSave.isChecked,
+                outputRecipe=frozen,options={ panel -> partner?.let {
+                    val a=minOf(result.sourceFrameIndex,partnerIndex)
+                    panel.addView(CheckBox(activity).apply {
+                        text=copy("半格双拼 · 第 ${a}、${a+1} 格","Half-frame pair · frames $a and ${a+1}")
+                        isChecked=pair
+                        setOnCheckedChangeListener { _,checked -> pair=checked }
+                    })
+                    shell.note(panel,"两张竖幅左右拼，两张横幅上下拼。不同方向请分别保存。",
+                        "Two portraits are joined side by side; two landscapes are stacked. Save mixed orientations separately.")
+                }; Unit }) { album ->
+                scanExportAfterSave.isChecked=album;saveScan(result,if(pair) partner else null)
             }
         } ?: status(copy("请先选择底片","Choose a developed frame first")) }.also {
             it.tag="primary";shell.styleButton(it,true);it.layoutParams=LinearLayout.LayoutParams(shell.dp(64),-2)
@@ -532,9 +550,17 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 } else if(seasonal.tryUnlock(recipe.text.toString())) {
                     recipe.setText(lastValidRecipeText)
                     stages.updateBuiltins(builtin);saveDrafts()
-                    status(copy("四季合集已解锁：8 款材料与专属扫描","Seasons unlocked: 8 materials and their matching scans"))
+                    status(copy("四季合集已解锁：4 款负片与 4 款反转片","Seasons unlocked: 4 negative and 4 reversal stocks"))
                 } else {
-                    stages.useSharedRecipe(readRecipe());saveDrafts();status(copy("分享码已应用；已装卷材料和原任务保持不变","Share code applied; loaded materials and existing tasks retained"))
+                    val pasted = recipe.text.toString()
+                    val collection = pasted.takeIf { it.isNotBlank() }?.let(PresetShareCodec::readCollection)
+                    if (collection != null) {
+                        recipe.setText(lastValidRecipeText)
+                        showRecipeCollection(activity, shell, collection) { selected ->
+                            val values = PresetShareCodec.apply(recipeInput.read(lastValidRecipeText), selected)
+                            applySharedRecipe(values, RecipeShareCodec.encode(values), selected.map { it.kind }.toSet())
+                        }
+                    } else applySharedRecipe(recipeInput.read(pasted), pasted, setOf("film", "develop", "scanner", "capture"))
                 }
             }.onFailure { status(it.message.orEmpty()) }
         }
@@ -543,6 +569,9 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 val roll=(current ?: developmentRoll ?: scanResult?.sourceRollId)?.let(library::roll)
                 var values=readRecipe();if(roll != null) values=values+("film" to roll.filmRecipe)
                 values=stages.development(values,roll?.developRecipe.orEmpty());values=stages.observation(values,roll?.scannerRecipe.orEmpty())
+                val border = roll?.captureSettings?.get("film_border") ?: newFilmBorder(preferences.getString("load_format", "135") ?: "135", section(values, "film")["name"]?.toString() ?: "FILM FOUNDRY")
+                values = values + ("film_border" to border)
+                require(section(values, "develop")["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
                 val code=RecipeShareCodec.encode(values)
                 (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2",code))
                 status(copy("配置分享码已复制","Configuration share code copied"))
@@ -650,6 +679,26 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             .putString("current_roll",current).apply()
     }
     private fun readRecipe(): Map<String,Any?> = recipeInput.read(recipe.text.toString()).also { lastValidRecipeText=recipe.text.toString() }
+    private fun applySharedRecipe(values: Map<String, Any?>, text: String, kinds: Set<String>) {
+        CoatingStack.read(section(values, "film")["coating_stack"])
+        val develop = section(values, "develop")
+        ProcessSteps.validate(develop)
+        require(develop["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
+        val border = section(values, "film_border").takeIf { "capture" in kinds && it.isNotEmpty() }
+        val patterns = border?.let(FilmEdgeSettings::patterns)?.let(RecipeJson::text)
+        if (recipe.text.toString() != text) recipe.setText(text)
+        stages.useSharedRecipe(values, process = "develop" in kinds, scan = "scanner" in kinds)
+        if (patterns != null) {
+            preferences.edit().putString("film_factory_pattern_v1", patterns)
+                .putString("film_edge_text", "").apply {
+                    (border["enabled"] as? Boolean)?.let { putBoolean("film_rebate", it) }
+                    (border["factory_marks"] as? Boolean)?.let { putBoolean("film_factory_marks", it) }
+                }.apply()
+        }
+        lastValidRecipeText = text
+        saveDrafts()
+        status(copy("配置已应用；已装胶卷和原任务保留。", "Recipe applied. Loaded rolls and existing tasks are retained."))
+    }
     private fun scanRecipe(rollId: String)=stages.observation(readRecipe(),library.roll(rollId).scannerRecipe,references.stats(rollId))
     private fun confirm(title: String,message: String,positive: String,action: ()->Unit) {
         AlertDialog.Builder(activity).setTitle(title).setMessage(message).setNegativeButton(copy("取消","Cancel"),null)
@@ -839,13 +888,22 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         "developed_result_id" to origin.resultId,"scan_id" to origin.scanId))
     private fun negativeCaption(result: DevelopedResult)=information.peek(result.resultId)?.let { informationText(it) }
         ?: copy("正在读取底片信息…","Reading film information…")
-    private fun photoCaption(saved: SavedScan)=informationText(LibraryFacts(saved.displayWidth,saved.displayHeight,
-        saved.sourcePolarity ?: information.peek(saved.resultId)?.polarity,saved.createdAt),photo=true)+" · ${saved.format.extension.uppercase()} ${saved.precisionBits} bit"
+    private fun photoSourceName(saved: SavedScan): String {
+        val id = saved.materialChoiceId ?: return rollName(saved.rollId)
+        val choice = ExperimentalMaterialShot.choices.firstOrNull { it.id == id }
+        return choice?.let { copy(it.zh, it.en) } ?: id
+    }
+    private fun photoTileTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)
+        else LibraryInfoPresentation.photoTitle(rollName(saved.rollId),saved.frameIndex,saved.id,copy("zh","en")=="en")
+    private fun photoViewerTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)
+        else frameLabel(saved.frameIndex)+" · "+scanLabel(saved.id)
+    private fun photoCaption(saved: SavedScan)=informationText(information.savedPhotoFacts(saved,
+        information.peek(saved.resultId)?.polarity),photo=true)+" · ${saved.format.extension.uppercase()} ${saved.precisionBits} bit"
     private fun updateViewerInformation(result: DevelopedResult?=libraryResult,saved: SavedScan?=showingSaved) {
         if(saved==null && result==null) return
         worker.execute {
             val facts=runCatching { if(saved!=null) information.photo(saved,result) else information.negative(checkNotNull(result)) }.getOrNull() ?: LibraryFacts()
-            val source=runCatching { if(saved!=null) provenance.resolve(saved.rollId,saved.frameIndex,saved.resultId,saved)
+            val source=if(saved?.materialChoiceId!=null) null else runCatching { if(saved!=null) provenance.resolve(saved.rollId,saved.frameIndex,saved.resultId,saved)
                 else provenance.resolve(result!!.sourceRollId,result.sourceFrameIndex,result.resultId) }.getOrNull()
             val missing=source?.let {
                 when {
@@ -905,7 +963,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private fun showPhotoInformation(saved: SavedScan) {
         informationDialogs.show(copy("照片信息","Photo information")) {
-            val source=library.developedResults().firstOrNull { it.resultId==saved.resultId }
+            if (saved.materialChoiceId != null) return@show LibraryInfoDialog.Content(
+                information.photo(saved,null), listOf(
+                    LibraryInfoDialog.Section(copy("来源","Source"), description=copy("实验材料 · 单张相机","Experimental materials · Single-shot camera")),
+                    LibraryInfoDialog.Section(copy("材料","Material"), description=photoSourceName(saved))
+                ), photo=true)
+            val source=library.developedResult(saved.resultId)
             val recipe=RecipeShareCodec.decode(saved.recipeShare)
             val origin=provenance.resolve(saved.rollId,saved.frameIndex,saved.resultId,saved)
             val sourceFacts=source?.let { runCatching { information.negative(it) }.getOrNull() }
@@ -933,28 +996,31 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
     }
     private fun photoOptions(saved: SavedScan) {
-        val original=library.developedResults().firstOrNull { it.resultId==saved.resultId }
+        val original=library.developedResult(saved.resultId)
+        val partner=saved.pairedResultId?.let(library::developedResult)
+        val completePair=saved.pairedResultId==null || (partner!=null && storage.existsPrivate(partner.opticalPath))
         guide(copy("这张照片","This photo")) { close ->
             shell.action(this,"详细信息","Information") { close();showPhotoInformation(saved) }
             shell.action(this,"导出","Export") { if(!idle()) return@action;close();exportSavedPhoto(saved) }
             if(original != null && storage.existsPrivate(original.opticalPath)) {
                 shell.action(this,"查看来源底片","View source film") { if(!canBrowse()) return@action;close();viewNegative(original) }
-                shell.action(this,"继续调整这张照片","Continue editing this photo") { if(!idle()) return@action;close();editSavedPhoto(original,saved) }
+                if(completePair) shell.action(this,"继续调整这张照片","Continue editing this photo") { if(!idle()) return@action;close();editSavedPhoto(original,saved) }
                 shell.action(this,"从来源底片开始扫描","Scan from source film") { if(!idle()) return@action;close();openScanner(original) }
-                shell.action(this,"按原参数重新扫描","Rescan with saved settings") {
+                if(!completePair) shell.note(this,"第二格底片缺失，双拼成片仍可导出。","Second frame missing. The saved pair can still be exported.")
+                else shell.action(this,"按原参数重新扫描","Rescan with saved settings") {
                     if(!idle()) return@action
                     close()
                     val recipe=saved.editingRecipe()
                     exportUi.confirmExecution(copy("按原参数重新扫描？","Rescan with saved settings?"),scanExecutionInfo(1,recipe),outputRecipe=recipe) { album ->
                         job(copy("正在重新扫描…","Rescanning…"),allowBrowsing=true) { control ->
-                            val duplicate=scanAndSave(original,recipe,control)
+                            val duplicate=scanAndSave(original,recipe,control,paired=partner)
                             val note=if(album) "\n"+exportUi.summary(libraryExports.gallery(listOf(libraryExports.photo(duplicate)),control)) else ""
                             // Saved output stays in Library; completion does not replace a different image being viewed.
                             copy("重新扫描完成，原结果保留","Rescan saved; previous scan retained")+note
                         }
                     }
                 }
-            } else shell.note(this,if(original==null) "来源底片未收录，照片可正常查看和导出。" else "来源底片文件缺失，照片可正常查看和导出。",
+            } else if (saved.materialChoiceId == null) shell.note(this,if(original==null) "来源底片未收录，照片可正常查看和导出。" else "来源底片文件缺失，照片可正常查看和导出。",
                 if(original==null) "Source film is not in the catalog. This photo can still be viewed and exported." else "Source film file is missing. This photo can still be viewed and exported.")
             shell.action(this,"删除照片","Delete photo") { if(!canManage()) return@action;close();removeSelectedPhotos(listOf(saved)) }
             shell.action(this,"来源记录","Source history") { if(!canBrowse()) return@action;close();originDialog(saved.rollId,saved.frameIndex,saved.resultId,saved) }
@@ -963,8 +1029,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun openSavedPhoto(saved: SavedScan,sequence: List<SavedScan>,transitionPreview: Bitmap?=null) {
         stopScene();viewerSceneLight=false
         if(!canBrowse()) return
-        photoSequence=sequence;showingSaved=saved;libraryResult=library.developedResults().firstOrNull { it.resultId==saved.resultId };image.orientationDegrees=saved.viewRotationDegrees
-        viewerTitle.text=frameLabel(saved.frameIndex)+" · "+scanLabel(saved.id);viewerCaption.text=photoCaption(saved)
+        photoSequence=sequence;showingSaved=saved;libraryResult=library.developedResult(saved.resultId);image.orientationDegrees=saved.viewRotationDegrees
+        viewerTitle.text=photoViewerTitle(saved);viewerCaption.text=photoCaption(saved)
         viewerPrimary.text=copy("导出","Export");shell.select(MobileShell.Page.VIEWER)
         val revision=++viewerRevision;val page=beginViewerPage("photo:${saved.id}",transitionPreview=transitionPreview)
         updateViewerNavigation()
@@ -1364,9 +1430,13 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             }
         }.onFailure { status(it.message.orEmpty()) }
     }
-    private fun newFilmBorder(format: String,materialLabel: String)=com.filmfoundry.workflow.FilmEdgeSettings.create(format,
-        preferences.getBoolean("film_rebate",true),preferences.getString("film_edge_text","").orEmpty().ifBlank { materialLabel },marks=preferences.getBoolean("film_factory_marks",true),
-        patternSettings=RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1","{}").orEmpty()))
+    private fun newFilmBorder(format: String, materialLabel: String): Map<String, Any?> {
+        val patterns = RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1", "{}").orEmpty())
+        val name = preferences.getString("film_edge_text", "").orEmpty()
+        return FilmEdgeSettings.create(format, preferences.getBoolean("film_rebate", true),
+            name.ifBlank { (patterns["stock_label"] as? String)?.takeIf(String::isNotBlank) ?: materialLabel },
+            marks = preferences.getBoolean("film_factory_marks", true), patternSettings = patterns)
+    }
     private fun exposureDialog() {
         if(!available() || running || captureInProgress()) return
         val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(8),shell.dp(20),shell.dp(12)) }
@@ -1421,11 +1491,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         shell.note(panel,scope,scope)
         val rebate=CheckBox(activity).apply { text=copy("新胶卷保留齿孔与厂印边字","Keep sprockets & factory marks on new rolls");isChecked=preferences.getBoolean("film_rebate",true) };panel.addView(rebate)
         shell.action(panel,"齿孔与厂印边字：预览…","Sprockets & factory marks: preview…") {
+            val patterns = RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1", "{}").orEmpty())
             showFilmBorderPreview(activity,shell,current?.let(library::roll)?.captureSettings?.get("format")?.toString() ?: preferences.getString("load_format","135").orEmpty(),
-                custom=preferences.getString("film_edge_text","").orEmpty(),marks=preferences.getBoolean("film_factory_marks",true),previewSample=::previewRecipe,
-                factorySettings=RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1","{}").orEmpty()),
-                save={ text,marks,patterns -> preferences.edit().putString("film_edge_text",text).putBoolean("film_factory_marks",marks)
-                    .putString("film_factory_pattern_v1",RecipeJson.text(patterns)).apply() })
+                custom=preferences.getString("film_edge_text","").orEmpty().ifBlank { patterns["stock_label"]?.toString().orEmpty() },
+                marks=preferences.getBoolean("film_factory_marks",true),previewSample=::previewRecipe, factorySettings=patterns,
+                save={ text,marks,edited -> preferences.edit().putString("film_edge_text", "").putBoolean("film_factory_marks",marks)
+                    .putString("film_factory_pattern_v1",RecipeJson.text(edited - "stock_label" + ("stock_label" to text))).apply() })
         }
         val label=TextView(activity);panel.addView(label)
         val age=shell.parameterRuler().apply { max=100;progress=preferences.getInt("film_age",0) };panel.addView(age)
@@ -1602,7 +1673,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             text=copy("反装胶片 · 片基朝镜头","Reverse loading · base toward lens")
             isChecked=runCatching { (readRecipe()["exposure"] as? Map<*,*>)?.get("film_side")=="base" }.getOrDefault(false)
         }
-        details.addView(baseForward)
+        panel.addView(baseForward, panel.indexOfChild(lightweight) + 1)
         val rearPanel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL }
         details.addView(rearPanel)
         val storedRear=((runCatching { readRecipe()["exposure"] }.getOrNull() as? Map<*,*>)?.get("rear_optics") as? Map<*,*>).orEmpty()
@@ -1651,7 +1722,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         fun showReverse() { rearPanel.visibility=if(baseForward.isChecked) android.view.View.VISIBLE else android.view.View.GONE }
         showReverse()
-        baseForward.setOnCheckedChangeListener { _,_->showReverse() }
+        baseForward.setOnCheckedChangeListener { _,_->showReverse();refreshDetails() }
         shell.action(panel,"预览所选材料与搭配…","Preview material & pairing…") {
             runCatching {
                 val base=readRecipe();val selected=pairings.getOrNull(pairing.selectedItemPosition-1)?.recipe ?: base
@@ -2448,13 +2519,14 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun cleanupMessage(done: Boolean)=if(done) copy("删除完成，其他资源保留。","Deleted. Other resources retained.")
         else copy("已从列表移除，剩余文件待清理。其他资源保留。","Removed from the catalog; file cleanup is pending. Other resources retained.")
     private fun originDialog(rollId: String,index: Int,resultId: String,saved: SavedScan?=null) {
+        if (saved?.materialChoiceId != null) { showPhotoInformation(saved); return }
         sourceDialogs.show({ provenance.resolve(rollId,index,resultId,saved) },
             openRoll={ if(idle()) { rollDetail(library.roll(rollId));refresh() } },
             openBatch={ if(idle()) {
                 detailRollId=rollId;detailBatchId=RollLibraryContents.batchId(resultId);batchPage=0
                 shell.select(MobileShell.Page.ROLL_BATCH);renderBatch()
             } },
-            openFilm={ if(idle()) library.developedResults().firstOrNull { it.resultId==resultId }?.let(::viewNegative) })
+            openFilm={ if(idle()) library.developedResult(resultId)?.let(::viewNegative) })
     }
     private fun removePhoto(saved: SavedScan) {
         confirm(copy("删除这张照片？","Delete this photo?"),copy("仅删除软件内的当前照片。来源底片、胶卷及已导出文件保留。","Delete this app photo only. Source film, the roll and exported files are retained."),copy("删除照片","Delete photo")) {
@@ -2665,16 +2737,18 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val model=saved.observationModel ?: ObservationImplementation.LEGACY
             if(ObservationImplementation.forRecipe(recipe)==model) recipe else ObservationImplementation.frozenRuntime(recipe,model)
         }
-            .onSuccess { openScanner(result,it,saved.id) }
+            .onSuccess { openScanner(result,it,saved.id); editingPairId=saved.pairedResultId }
             .onFailure { status(copy("无法读取这张照片的扫描配置：","Cannot read this photo's scan settings: ")+it.message) }
     }
     private fun openScanner(result: DevelopedResult)=openScanner(result,null,null)
     private fun openScanner(result: DevelopedResult,savedRecipe: Map<String,Any?>?,savedId: String?,resumeSession: Boolean=false) {
+        if(!resumeSession || scanResult?.resultId!=result.resultId) editingPairId=null
         stopScene()
         scanWork.cancel();scanPreview.invalidate()
-        val availableIds=library.developedResults().map { it.resultId }.toSet()
-        scanBatchFrames=scanBatchFrames.filter { it.resultId in availableIds }
-        if(scanBatchFrames.none { it.resultId==result.resultId }) scanBatchFrames=emptyList()
+        if(scanBatchFrames.any { it.resultId==result.resultId }) {
+            val availableIds=library.resultsForRoll(result.sourceRollId).mapTo(HashSet()) { it.resultId }
+            scanBatchFrames=scanBatchFrames.filter { it.resultId in availableIds }
+        } else scanBatchFrames=emptyList()
         scanBatchWithSettings.visibility=if(scanBatchFrames.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
         scanBatchWithSettings.text=copy("扫描本批 (${scanBatchFrames.size})","Scan batch (${scanBatchFrames.size})")
         scanBatchWithSettings.contentDescription=copy("按当前参数扫描本批 ${scanBatchFrames.size} 张","Scan ${scanBatchFrames.size} frames with the current settings")
@@ -2720,7 +2794,9 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         } else { view.setImageBitmap(bitmap);if(view===scanImage) { orientScanImage();scanComparison.offer(bitmap,stages.rotationDegrees) };if(old !== bitmap) old?.recycle() }
         return true
     }
-    private fun saveScan(result: DevelopedResult) {
+    private fun saveScan(result: DevelopedResult,partner: DevelopedResult?=null) {
+        val left=if(partner!=null && partner.sourceFrameIndex<result.sourceFrameIndex) partner else result
+        val right=if(left!==result) result else partner
         val frozen=scanPreview.recipeFor(result.resultId,result.opticalPath) ?: run { status(copy("先刷新照片预览，再保存","Refresh the photo preview before saving"));return }
         val album=scanExportAfterSave.isChecked
         val start={
@@ -2739,8 +2815,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 }
             }
         }) { control ->
-            val existing=scans.findNewest(result.resultId,RecipeShareCodec.encode(frozen),control::checkCancel,minimumBits=ScanDelivery.bits(frozen))
-            val saved=existing ?: scanAndSave(result,frozen,control)
+            val existing=scans.findNewest(left.resultId,RecipeShareCodec.encode(frozen),control::checkCancel,minimumBits=ScanDelivery.bits(frozen),pairedResultId=right?.resultId)
+            val saved=existing ?: scanAndSave(left,frozen,control,paired=right)
             if(existing!=null) activePerformance?.frame("scan_reused",result.sourceFrameIndex,0)
             val albumNote=if(album) "\n"+exportUi.summary(libraryExports.gallery(listOf(libraryExports.photo(saved)),control)) else ""
             completed=saved;reused=existing!=null
@@ -2749,12 +2825,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         if(album) exportUi.withGalleryPermission(start) else start()
     }
-    private suspend fun scanAndSave(result: DevelopedResult,recipe: Map<String,Any?>,control: WorkflowControl,rowIo: RowMediumIo?=null,handoff: RowMediumHandoff?=null): SavedScan {
+    private suspend fun scanAndSave(result: DevelopedResult,recipe: Map<String,Any?>,control: WorkflowControl,rowIo: RowMediumIo?=null,handoff: RowMediumHandoff?=null,paired: DevelopedResult?=null): SavedScan {
         control.checkCancel()
         activePerformance?.frame("scan_start",result.sourceFrameIndex,0)
-        return scans.saveStreamed(result,recipe,control) { output ->
+        return scans.saveStreamed(result,recipe,control,paired) { output ->
             store.scanPng(result.opticalPath,recipe,output,control,observationHeapHeadroom(),if(jobGpuEnabled) pixelCompute.open() else null,
-                bitDepth=ScanDelivery.bits(recipe),rowIo=rowIo,handoff=handoff)
+                bitDepth=ScanDelivery.bits(recipe),rowIo=rowIo,handoff=handoff,pairedPath=paired?.opticalPath)
         }.also { activePerformance?.photo(it.format.extension,it.width,it.height,it.precisionBits,if(it.format==ScanImageFormat.JPEG) ScanDelivery.jpegQuality(recipe) else 0) }
     }
     private fun scanBatchDialog(roll: Roll,results: List<DevelopedResult>,previewRecipe: Map<String,Any?>?=null) {
@@ -2811,7 +2887,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun showSavedScan(saved: SavedScan,control: WorkflowControl,viewerToken: Int?=null,pageToken: ViewerPageIdentity.Token?=null) {
         control.checkCancel()
         // Keep the existing identity check; absent sources are allowed, conflicting sources are not.
-        resourceSession.lineage(saved.rollId,saved.frameIndex,saved.resultId)
+        if (saved.materialChoiceId == null) resourceSession.lineage(saved.rollId,saved.frameIndex,saved.resultId)
         val bitmap=decodeSavedPhoto(saved)
         val sequence=orderedPhotos(scans.matching(galleryRoll?.takeIf { it==saved.rollId },control::checkCancel),galleryDisplay.query())
         activity.runOnUiThread { if(!activity.isDestroyed) {
@@ -2819,8 +2895,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             showingSaved=saved
             viewerSceneLight=false
             image.orientationDegrees=saved.viewRotationDegrees
-            libraryResult=library.developedResults().firstOrNull { it.resultId == saved.resultId }
-            viewerTitle.text=frameLabel(saved.frameIndex)+" · "+scanLabel(saved.id);viewerPrimary.text=copy("导出","Export")
+            libraryResult=library.developedResult(saved.resultId)
+            viewerTitle.text=photoViewerTitle(saved);viewerPrimary.text=copy("导出","Export")
             viewerCaption.text=photoCaption(saved)+copy(" · 预览 "," · Preview ")+"${bitmap.width}×${bitmap.height}";updateViewerInformation(libraryResult,saved)
             photoSequence=sequence
             if(!replaceImage(image,bitmap,"photo:${saved.id}",pageToken,"display:photo:${saved.id}")) return@runOnUiThread
@@ -3270,7 +3346,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun orderedPhotos(items: List<SavedScan>,settings: GalleryQuery): List<SavedScan> {
         val byId=items.associateBy { it.id }
         val facts=items.map { saved -> val key="photo:${saved.id}";val file=fileFacts(saved.imagePath)
-            GalleryQuery.Item(saved.id,rollName(saved.rollId),catalogTime(saved.createdAt,file.second),file.first,galleryDisplay.rating(key),galleryDisplay.favorite(key)) }
+            GalleryQuery.Item(saved.id,photoSourceName(saved),catalogTime(saved.createdAt,file.second),file.first,galleryDisplay.rating(key),galleryDisplay.favorite(key)) }
         return settings.ordered(facts).map { byId.getValue(it.id) }
     }
     private fun loadNegativeCatalog() {
@@ -3337,10 +3413,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     }
                     query.roll?.let { shell.note(scanRows,rollName(it),rollName(it)) }
                     photoGrid.onEndReached=if(query.continuous && items.size<count) ({ scanPage++;loadPhotoCatalog() }) else null
-                    photoGrid.submit(items.map { saved -> ThumbnailGrid.Entry("photo:${saved.id}",LibraryInfoPresentation.photoTitle(rollName(saved.rollId),saved.frameIndex,saved.id,copy("zh","en")=="en")+" "+galleryDisplay.badge("photo:${saved.id}"),tileInformationText(LibraryFacts(saved.displayWidth,saved.displayHeight,saved.sourcePolarity,saved.createdAt),photo=true),
+                    photoGrid.submit(items.map { saved -> ThumbnailGrid.Entry("photo:${saved.id}",photoTileTitle(saved)+(if(saved.pairedResultId!=null) copy(" · 双拼"," · Pair") else "")+" "+galleryDisplay.badge("photo:${saved.id}"),tileInformationText(information.savedPhotoFacts(saved),photo=true),
                         load={ check -> decodePhotoThumbnail(saved,check) },open={ openSavedPhoto(saved,items) },bindSelection={ tile,check ->
                             photoSelection.bind(tile,saved,{ openSavedPhoto(saved,items) }) { active,selected -> check.visibility=if(active) android.view.View.VISIBLE else android.view.View.GONE;check.isChecked=selected }
-                        },information={ check -> check();if(galleryDisplay.columns!=1) rollName(saved.rollId)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}") else tileInformationText(information.photo(saved,library.developedResults().firstOrNull { it.resultId==saved.resultId }),photo=true)+(if(galleryDisplay.columns==1) "\n${saved.format} · ${saved.precisionBits} bit\n${saved.id}" else "").also { check() } },rotationDegrees=saved.viewRotationDegrees,compact=rollName(saved.rollId)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}")) },galleryDisplay.columns)
+                        },information={ check -> check();if(galleryDisplay.columns!=1) photoSourceName(saved)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}") else tileInformationText(information.photo(saved,library.developedResult(saved.resultId)),photo=true)+(if(galleryDisplay.columns==1) "\n${saved.format} · ${saved.precisionBits} bit\n${saved.id}" else "").also { check() } },rotationDegrees=saved.viewRotationDegrees,compact=photoSourceName(saved)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}")) },galleryDisplay.columns)
                     scanRows.addView(photoGrid);photoTab.text=copy("照片 $count","Photos $count")
                     if(query.continuous) galleryScroll()?.post { galleryScroll()?.scrollTo(0,query.scrollY) }
                     pagination(scanRows,count,scanPage) { scanPage=it;refreshLists();shell.decorate() };shell.decorate()

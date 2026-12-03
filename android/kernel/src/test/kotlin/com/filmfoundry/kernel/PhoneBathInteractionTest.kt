@@ -68,7 +68,9 @@ class PhoneBathInteractionTest {
         val native=kernel.develop(latent,recipe(emptyMap()));val cross=kernel.develop(latent,recipe(mapOf("chemistry" to "cross")))
         assertEquals("positive",cross.metadata["image_polarity"])
         assertFalse(native.opticalDensityRgb.values.contentEquals(cross.opticalDensityRgb.values))
-        val neutral=kernel.develop(latent,recipe(mapOf("chemistry" to "cross"),film-"cross_process_layer_balance"-"cross_process_dye_coupling"-"cross_process_dye_stability"))
+        val neutralRecipe=recipe(mapOf("chemistry" to "cross"),film-"cross_process_layer_balance"-"cross_process_dye_coupling"-"cross_process_dye_stability")
+        assertArrayEquals(cross.opticalDensityRgb.values,kernel.develop(latent,neutralRecipe).opticalDensityRgb.values,0f)
+        val neutral=kernel.develop(kernel.expose(pixels,neutralRecipe),neutralRecipe)
         assertFalse(neutral.opticalDensityRgb.values.contentEquals(cross.opticalDensityRgb.values))
         val fine=kernel.develop(latent,recipe(mapOf("developer_type" to "fine_grain")))
         val push=kernel.develop(latent,recipe(mapOf("developer_type" to "push","push_stops" to 1.0)))
@@ -91,7 +93,8 @@ class PhoneBathInteractionTest {
         assertTrue((effects(shocked)["reticulation_strength"] as Number).toDouble()>0)
         val suppressed=kernel.develop(latent,recipe(mapOf("process_steps" to steps,"reticulation_strength" to 0.0,"chemical_stain" to 0.0,"uneven_development" to 0.0)))
         assertEquals(0.0,(effects(suppressed)["reticulation_strength"] as Number).toDouble())
-        assertThrows(IllegalArgumentException::class.java) { kernel.develop(latent,recipe(emptyMap(),film+("cross_process_layer_balance" to listOf(1.0,-.1,1.0)))) }
+        val invalid=recipe(emptyMap(),film+("cross_process_layer_balance" to listOf(1.0,-.1,1.0)))
+        assertThrows(IllegalArgumentException::class.java) { kernel.develop(kernel.expose(pixels,invalid),invalid) }
     }
     @Test fun newLayerResponseAndInteractionStayVersionedAndAbsoluteRowsAgree() {
         val stock=film+mapOf("hd_gamma" to listOf(.8,.65,.5),"log_exposure_toe" to listOf(-2.0,-2.2,-2.5),"log_exposure_shoulder" to listOf(.6,.3,.1),"density_max" to listOf(2.0,1.8,1.5))

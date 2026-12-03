@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="990" height="194" viewBox="0 0 990 194" role="img" aria-labelledby="title desc">
+<title id="title">从装卷到成片</title><desc id="desc">装卷 → 拍摄 → 冲洗 → 扫描 → 归档. 想换一种底片，可以重新冲洗同一卷。想换一种成片色调，可以重新扫描同一格。</desc>
+<rect width="990" height="194" rx="10" fill="#222526"/>
+<g font-family="Segoe UI,Microsoft YaHei,sans-serif">
+<path d="M52 42 H843" stroke="#7e796b" stroke-width="2"/>
+<circle cx="45" cy="42" r="12" fill="#ddc18b"/>
+<text x="45" y="47" text-anchor="middle" font-size="15" fill="#212324">1</text>
+<text x="34" y="94" font-size="26" font-weight="600" fill="#faf7ee">装卷</text>
+<text x="34" y="123" font-size="15" fill="#dbd8d0">选择材料与画幅</text>
+<circle cx="237" cy="42" r="12" fill="#ddc18b"/>
+<text x="237" y="47" text-anchor="middle" font-size="15" fill="#212324">2</text>
+<text x="226" y="94" font-size="26" font-weight="600" fill="#faf7ee">拍摄</text>
+<text x="226" y="123" font-size="15" fill="#dbd8d0">曝光与过片</text>
+<circle cx="429" cy="42" r="12" fill="#ddc18b"/>
+<text x="429" y="47" text-anchor="middle" font-size="15" fill="#212324">3</text>
+<text x="418" y="94" font-size="26" font-weight="600" fill="#faf7ee">冲洗</text>
+<text x="418" y="123" font-size="15" fill="#dbd8d0">选择工艺与药浴</text>
+<circle cx="621" cy="42" r="12" fill="#ddc18b"/>
+<text x="621" y="47" text-anchor="middle" font-size="15" fill="#212324">4</text>
+<text x="610" y="94" font-size="26" font-weight="600" fill="#faf7ee">扫描</text>
+<text x="610" y="123" font-size="15" fill="#dbd8d0">调节光源与曲线</text>
+<circle cx="813" cy="42" r="12" fill="#ddc18b"/>
+<text x="813" y="47" text-anchor="middle" font-size="15" fill="#212324">5</text>
+<text x="802" y="94" font-size="26" font-weight="600" fill="#faf7ee">归档</text>
+<text x="802" y="123" font-size="15" fill="#dbd8d0">评分、收藏与导出</text>
+<path d="M34 148 H956" stroke="#545550"/>
+<text x="34" y="176" font-size="16" fill="#e3cfaa">想换一种底片，可以重新冲洗同一卷。想换一种成片色调，可以重新扫描同一格。</text>
+</g></svg>

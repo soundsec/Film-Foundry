@@ -13,20 +13,37 @@ import numpy as np
 Array = np.ndarray
 
 
-def srgb_to_linear(image: Array) -> Array:
+def inverted_photo_exposure(image: Array, *, linear_input: bool) -> Array:
+    """Return linear exposure for a channel-wise negative of the normalized sRGB source."""
+    encoded = linear_to_srgb(image) if linear_input else np.clip(image, 0.0, 1.0)
+    return srgb_to_linear(1.0 - encoded)
+
+
+def srgb_to_linear(image: Array, *, consume_input: bool = False, workers: int = 1) -> Array:
     """把归一化 sRGB 转成近似线性工作空间。"""
     image = np.asarray(image, dtype=np.float32)
-    image = np.clip(image, 0.0, 1.0)
-    low = image <= 0.04045
-    # ``image`` is already a private clipped copy. Evaluate each established
-    # branch once, then select with the one mask; np.where would eagerly keep
-    # both full RGB branch expressions and a third result alive together.
-    output = image.copy()
-    output += 0.055
-    output /= 1.055
-    np.power(output, 2.4, out=output)
-    image /= 12.92
-    np.copyto(output, image, where=low)
+    output = image if consume_input and image.flags.writeable and image.flags.c_contiguous else np.empty_like(image)
+    # Keep the linear toe and its mask local even on a strided RGB view.
+    def convert(src, dst):
+        with np.nditer((src, dst), flags=['external_loop', 'buffered', 'zerosize_ok'],
+                       op_flags=[['readonly'], ['writeonly']], buffersize=256 * 1024) as chunks:
+            for source, target in chunks:
+                clipped = np.clip(source, 0.0, 1.0)
+                low = clipped <= 0.04045
+                np.add(clipped, 0.055, out=target)
+                target /= 1.055
+                np.power(target, 2.4, out=target)
+                clipped /= 12.92
+                np.copyto(target, clipped, where=low)
+    if workers > 1 and image.ndim == 3 and image.shape[0] * image.shape[1] >= 1_048_576:
+        from .material_parallel import run_rows
+        def convert_rows(start, stop):
+            from .computation_control import checkpoint
+            checkpoint()
+            convert(image[start:stop], output[start:stop])
+        run_rows(*image.shape[:2], convert_rows, workers=workers)
+    else:
+        convert(image, output)
     return output
 
 
@@ -149,9 +166,13 @@ def ensure_rgb_float(image: Array) -> Array:
         raise ValueError(f"Image array must have non-zero width and height, got shape {image.shape}.")
 
     if np.issubdtype(image.dtype, np.integer):
+        unsigned_rgb = image.dtype.kind == 'u' and image.ndim == 3 and image.shape[-1] == 3
         integer_scale = max(float(np.iinfo(image.dtype).max), 1.0)
         image = image.astype(np.float32)
         image /= integer_scale
+        # The integer bounds guarantee finite normalized RGB, already owned.
+        if unsigned_rgb:
+            return image
     else:
         image = image.astype(np.float32, copy=False)
         minimum = float(np.min(image))

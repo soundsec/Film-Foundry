@@ -8,19 +8,21 @@ BODY_LABELS={'film':('胶片','Film'),'wet_negative':('湿版玻璃负片','Wet 
     'wet_positive':('湿版正像','Wet plate positive'),'paper_print':('相纸','Photographic paper'),
     'cyanotype_print':('蓝晒','Cyanotype'),'noble_print':('铂钯印相','Platinum / palladium'),
     'receiver':('接收片','Receiver'),'donor_residue':('供体残片','Donor residue'),
-    'silver_negative':('银像负片','Silver negative'),'integral_print':('即显照片','Instant print'),
+    'silver_negative':('撕拉片回收负片','Recovered peel-apart negative'),'integral_print':('即显照片','Instant print'),
     'silver_plate':('银版','Silver plate')}
 
 
 class OpticalSourcePanel(QtWidgets.QGroupBox):
     applied=QtCore.Signal()
     cancelled=QtCore.Signal()
-    def __init__(self,path,choices,parent=None):
+    def __init__(self,path,choices,parent=None,*,source=None,paper_settings=None):
         super().__init__(text('光学来源 · ','Optical source · ')+Path(path).name,parent)
         if not choices:raise ValueError('No final material bodies')
         self.source_path=str(path);self.choices=choices;default=OpticalRelay()
+        self.source_medium=source
         self.local_exposures=()
         self.receiver=parent
+        self.paper_settings=paper_settings
         layout=QtWidgets.QVBoxLayout(self);row=QtWidgets.QHBoxLayout();layout.addLayout(row)
         left=QtWidgets.QFormLayout();right=QtWidgets.QFormLayout();row.addLayout(left,1);row.addLayout(right,1)
         self.body=QtWidgets.QComboBox()
@@ -48,7 +50,7 @@ class OpticalSourcePanel(QtWidgets.QGroupBox):
         self.setToolTip(text('直接观察最终介质后形成下一材料的曝光；不调用扫描反相、调色或归一化，不改来源。相对RGB剂量不是实测光谱或lux·s。',
             'Expose the next material by observing the final medium directly. No scan inversion, color grading or normalization; the source is unchanged. Relative RGB dose, not a measured spectrum or lux·s.'))
         self.body.currentIndexChanged.connect(self.body_changed);self.body_changed()
-        actions=QtWidgets.QHBoxLayout();actions.addStretch();layout.addLayout(actions)
+        self.actions=actions=QtWidgets.QHBoxLayout();actions.addStretch();layout.addLayout(actions)
         self.local_button=QtWidgets.QPushButton()
         self.local_button.clicked.connect(self.edit_local)
         actions.addWidget(self.local_button);self.update_local()
@@ -61,12 +63,21 @@ class OpticalSourcePanel(QtWidgets.QGroupBox):
     def edit_local(self):
         from film_foundry.ui.print_exposures import PrintExposures
         body,relay=self.selection()
-        dialog=PrintExposures(self,self.source_path,body,relay)
+        dialog=PrintExposures(self,self.source_path if self.source_medium is None else self.source_medium,body,relay)
         try:
             if dialog.exec()==QtWidgets.QDialog.DialogCode.Accepted:
                 self.local_exposures=tuple(dialog.regions);self.update_local()
         finally:
             dialog.deleteLater()
+
+    def paper_parameters(self):
+        if self.paper_settings is not None:return self.paper_settings()
+        owner=self.receiver
+        if getattr(owner,'kind',None)=='paper':
+            from copy import deepcopy
+            return dict(material=owner.material_values(),seed=int(owner.seed.value()),
+                        overrides={op:owner._values(fields) for op,fields in owner.operation_controls.items()},
+                        view=owner.conditions(),scan=deepcopy(owner.session.scan_adjustments))
 
     def body_changed(self):
         entry=self.choices[self.body.currentIndex()]

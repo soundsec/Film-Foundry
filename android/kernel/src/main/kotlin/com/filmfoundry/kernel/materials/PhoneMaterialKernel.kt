@@ -12,9 +12,8 @@ enum class MaterialFamily(val id: String) {
 /** Task-owned immutable state. Stages are explicit; observing never advances time. */
 class PhoneMaterialState internal constructor(val family: MaterialFamily,val groupId: String,val seed: Long,
     val width: Int,val height: Int,val stage: String,val elapsedSeconds: Double,
-    parameters: Map<String,Any?>,fields: Map<String,FloatNd>,history: List<Map<String,Any?>>,val arithmetic: String) {
+    parameters: Map<String,Any?>,internal val data: Map<String,FloatNd>,history: List<Map<String,Any?>>,val arithmetic: String) {
     val parameters: Map<String,Any?> = MaterialSnapshot.film(MaterialSnapshot.capture(parameters))
-    internal val data=fields.mapValues { it.value.copy() }
     internal val history=history.map { MovieMasterCodec.snapshot(it) }
     fun fields()=data.mapValues { it.value.copy() }
 }
@@ -26,7 +25,7 @@ class PhoneMaterialState internal constructor(val family: MaterialFamily,val gro
  * for comparison. No UI or platform/GPU dependency.
  */
 object PhoneMaterialKernel {
-    const val MODEL="phone_material_reduced_v4"
+    const val MODEL="phone_material_reduced_v5"
     const val ARITHMETIC_FULL="float32"
     const val ARITHMETIC_HALF="float16"
     /** Imported desktop definitions retain unimplemented parameters, explicitly reported below. */
@@ -36,14 +35,15 @@ object PhoneMaterialKernel {
         return when(family) {
             MaterialFamily.PEEL,MaterialFamily.INSTANT -> setOf("transfer","half_exposure","reaction_seconds","maximum_density","paper_reflectance",
                 "batch_variation","batch_seed","border_style","light_sensitivity","developer_capacity","texture",
-                "temperature_sensitivity")+
+                "temperature_sensitivity","sensitivity_ev_r","sensitivity_ev_g","sensitivity_ev_b",
+                "transfer_rate_r","transfer_rate_g","transfer_rate_b")+
                 if(family==MaterialFamily.PEEL)setOf("donor_mode","peel_travel_fraction","material_long_edge_mm") else setOf("stabilization_seconds")
             MaterialFamily.SILVER -> setOf("half_exposure","response_contrast","reaction_seconds","roughness","texture","metal_reflectance","particle_reflectance",
                 "fixing_seconds","gilding_seconds","gold_capacity","iodized_response")
             MaterialFamily.PAPER -> sheets+paperSupport+setOf("kind","paper_reflectance","warmth","sensitivity_remaining","wash_seconds","preflash_dose")
             MaterialFamily.WET -> sheets+setOf("support","exposure_delay_s","drying_seconds","particle_reflectance","base_transmission","wash_seconds",
-                "humidity","pour_direction","flow_ridges","edge_pooling")
-            MaterialFamily.CYANOTYPE,MaterialFamily.PLATINUM -> sheets+paperSupport+setOf("paper_reflectance","green_sensitivity","actinic_gain","humidity","sensitizer_remaining")+
+                "humidity","pour_direction","flow_ridges","edge_pooling","coating_variation","edge_loss","external_silver_load","physical_development_seconds")
+            MaterialFamily.CYANOTYPE,MaterialFamily.PLATINUM -> sheets+paperSupport+setOf("paper_reflectance","green_sensitivity","actinic_gain","humidity","sensitizer_remaining","coating_variation","edge_loss")+
                 if(family==MaterialFamily.CYANOTYPE) setOf("oxidation_seconds","brush_direction","brush_overlap","pigment_binding")
                 else setOf("platinum_fraction","clearing_seconds","coating_method","paper_sizing","printout_strength")
         }
@@ -83,7 +83,9 @@ object PhoneMaterialKernel {
             val a=field("exposure_response",channels);val immobile=field("immobile",channels);val remaining=field("remaining",channels)
             field("received",channels);field("developed_donor",channels)
             for(key in listOf("coverage","contact","arrival_seconds","reagent","escaped_reagent"))field(key)
-            field("stain_density",3);field("channel_activity",channels,1f);field("transfer_yield",channels,1f)
+            field("stain_density",3);val activity=field("channel_activity",channels,1f);field("transfer_yield",channels,1f)
+            val halfExposure=DoubleArray(channels) { c -> if(channels==1) half else half*2.0.pow(-n(m,"sensitivity_ev_${"rgb"[c]}",0.0,-2.0,2.0)) }
+            val rates=FloatArray(channels) { c -> if(channels==1) 1f else n(m,"transfer_rate_${"rgb"[c]}",1.0,.5,1.5).toFloat() }
             val paper=field("paper_texture");val backing=field("backing_texture",value=.5f)
             field("phone_developer_available_mean");field("phone_developer_used_mean")
             if(family==MaterialFamily.INSTANT) { field("opacifier",value=1f);field("stabilization") }
@@ -91,8 +93,9 @@ object PhoneMaterialKernel {
                 if(i and 4095==0)checkCancel();paper[i]=reflectance(i).toFloat()
                 backing[i]=(.5+.1*noise(i%w*.03,i/w*.03,seed+7)).toFloat()
                 for(c in 0 until channels) {
-                    val dose=if(channels==1)(sample(i,0)+sample(i,1)+sample(i,2))/3 else sample(i,c)
-                    val v=(dose/(dose+half)).toFloat();val k=i*channels+c
+                    val dose=if(channels==1).2126*sample(i,0)+.7152*sample(i,1)+.0722*sample(i,2) else sample(i,c)
+                    val v=(dose/(dose+halfExposure[c])).toFloat();val k=i*channels+c
+                    activity[k]=rates[c]
                     a[k]=v;immobile[k]=v;remaining[k]=1-v
                 }
             }
@@ -122,10 +125,15 @@ object PhoneMaterialKernel {
             val latent=field("latent");val halide=field("halide");field("silver");field("removed_silver")
             val coat=field("coating");val surface=field("surface");field("varnish");field("residue",3)
             val flow=field("flow");val rough=field("roughness");val dose=field("dose");val moisture=field("moisture",value=1f)
+            val externalLoad=n(m,"external_silver_load",0.0,0.0,1.0)
+            val external=if(externalLoad>0) field("external_silver") else null
+            val supplied=if(external!=null) field("external_supplied") else null
+            if(external!=null) { field("external_deposit");field("external_removed") }
             val paint=PhoneMaterialBath.wetPainter(w,h,seed,m)
             for(i in 0 until size) {
                 if(i and 4095==0)checkCancel();val sampleCoat=paint(i)
                 coat[i]=sampleCoat.coating;halide[i]=sampleCoat.coating;flow[i]=sampleCoat.flow;rough[i]=sampleCoat.roughness;surface[i]=sampleCoat.surface
+                if(external!=null && supplied!=null) { external[i]=(coat[i]*externalLoad).toFloat();supplied[i]=external[i] }
                 dose[i]=(sample(i,2)+sample(i,1)*.06).toFloat()
             }
             val delay=n(m,"exposure_delay_s",0.0,0.0,86400.0)
@@ -152,7 +160,7 @@ object PhoneMaterialKernel {
                 else {val coat=noblePaint!!(i);coating[i]=coat.coating;paper[i]=coat.paper;absorption!![i]=coat.absorption;access!![i]=coat.clearAccess;fibers[i]=coat.fibers
                     f.getValue("platinum_salt").values[i]=(coating[i]*platinum).toFloat();f.getValue("palladium_salt").values[i]=(coating[i]*(1-platinum)).toFloat()}
                 val capacity=coating[i]*(if(cyan)1 else 2)
-                val active=response((sample(i,2)+sample(i,1)*n(m,"green_sensitivity",.05,0.0,1.0))*n(m,"actinic_gain",1.0,.001,20.0)*humidity)*n(m,"sensitizer_remaining",1.0,0.0,1.0)
+                val active=response((sample(i,2)+sample(i,1)*n(m,"green_sensitivity",.05,0.0,1.0))*n(m,"actinic_gain",1.0,.001,20.0)*humidity*(if(cyan) 1.0 else .85+.15*absorption!![i]))*n(m,"sensitizer_remaining",1.0,0.0,1.0)
                 ferric[i]=(capacity*(1-active)).toFloat();ferrous[i]=(capacity*active).toFloat()
                 if(printout > 0) {
                     val pt = (f.getValue("platinum_salt").values[i]*active*printout).toFloat()
@@ -168,8 +176,19 @@ object PhoneMaterialKernel {
         return PhoneMaterialState(family,groupId,seed,w,h,"exposed",0.0,m,f,listOf(mapOf("operation" to "expose","model" to MODEL)),arithmetic)
     }
 
-    fun process(state: PhoneMaterialState,operation: String,parameters: Map<String,Any?> = emptyMap(),checkCancel: ()->Unit={}): PhoneMaterialState {
-        val f=state.fields();val m=state.parameters;val p=parameters;val family=state.family
+    /** Intermediate states are private to this run, so their pixel buffers can pass directly to the next bath. */
+    fun form(family: MaterialFamily,image: RgbVolume,material: Map<String,Any?>,groupId: String,seed: Long,
+             steps: List<Pair<String,Map<String,Any?>>>): MaterialProducts {
+        var state=expose(family,image,material,groupId,seed)
+        for((operation,parameters) in steps) state=processFields(state,state.data,operation,parameters,{})
+        return finish(state)
+    }
+
+    fun process(state: PhoneMaterialState,operation: String,parameters: Map<String,Any?> = emptyMap(),checkCancel: ()->Unit={}): PhoneMaterialState =
+        processFields(state,state.fields(),operation,parameters,checkCancel)
+
+    private fun processFields(state: PhoneMaterialState,f: Map<String,FloatNd>,operation: String,parameters: Map<String,Any?>,checkCancel: ()->Unit): PhoneMaterialState {
+        val m=state.parameters;val p=parameters;val family=state.family
         fun a(key: String)=f.getValue(key).values
         fun requireStage(vararg stages: String)=require(state.stage in stages) { "$operation is unavailable at ${state.stage}" }
         var seconds=if(operation=="stop" && family==MaterialFamily.PAPER) 0.0 else n(p,"seconds",when(operation) { "spread","eject","separate","finish","clear_donor"->0.0;"display_fade"->3600.0;else->60.0 },0.0,86400.0)
@@ -209,12 +228,19 @@ object PhoneMaterialKernel {
                     val stable=n(m,"stabilization_seconds",300.0,.1,86400.0)
                     val activeSeconds=if(instant)min(seconds,max(0.0,stable-state.elapsedSeconds)) else seconds
                     val daylight=n(p,"light_exposure",0.0,0.0,20.0)*n(m,"light_sensitivity",1.0,0.0,2.0)
+                    // Standard protected sheets carry the desktop finite-bath inventory.
+                    val finiteDark = daylight == 0.0 && m.containsKey("alkali_capacity")
+                    val alkali = n(m,"alkali_capacity",1.0,0.0,10.0)
+                    val acid = n(m,"neutralizer_capacity",0.0,0.0,10.0)
+                    val delay = n(m,"neutralization_delay_seconds",120.0,0.0,86400.0)
+                    val release = n(m,"neutralization_seconds",60.0,.1,86400.0)
                     val batch=n(m,"batch_variation",0.0,0.0,1.0)
                     val thermalTransfer=2.0.pow((temperature-20)/10*n(m,"temperature_sensitivity",1.0,0.0,2.0))
                     val colorRates=DoubleArray(channels) { c ->
                         val seed=(m["batch_seed"] as? Number)?.toLong() ?: state.seed
                         (1+batch*.35*noise(c.toDouble(),0.0,seed)).coerceAtLeast(.1)
                     }
+                    val channelActivity=a("channel_activity")
                     val remaining=a("remaining");val immobile=a("immobile");val donor=a("developed_donor")
                     val response=a("exposure_response");val received=a("received");val supply=a("phone_developer_available_mean");val used=a("phone_developer_used_mean")
                     val demand=DoubleArray(channels);val transfer=DoubleArray(channels);val reacted=DoubleArray(channels)
@@ -234,15 +260,22 @@ object PhoneMaterialKernel {
                             val along=if(direction=="up" || direction=="left") length-1-coord else coord
                             seconds*(along+.5)/length
                         } else activeSeconds
+                        val bathTime = if(finiteDark && acid > 0.0) {
+                            val speed=thermalTransfer*a("contact")[i]
+                            val start=state.elapsedSeconds*speed
+                            if(speed>0) (alkaliIntegral(start+contactTime*speed,alkali,acid,delay,release)-
+                                alkaliIntegral(start,alkali,acid,delay,release))/speed else 0.0
+                        } else if(finiteDark) contactTime*alkali else contactTime
                         val localLight=if(peeling) daylight*.025*contactTime else lightDose
                         val survival=if(peeling && localLight>0) exp(-localLight) else darkSurvival
                         var total=0.0
                         for(c in 0 until channels) {
                             val k=i*channels+c
-                            val dose=contactTime/tau*local*colorRates[c]
+                            val dose=bathTime/tau*local*colorRates[c]*channelActivity[k]
                             val mobile=remaining[k].toDouble()
-                            reacted[c]=-expm1(-dose)
-                            demand[c]=(mobile+max(0f,immobile[k]-donor[k]))*reacted[c]
+                            val substrate=mobile+max(0f,immobile[k]-donor[k])
+                            reacted[c]=if(finiteDark) finiteReactionFraction(substrate,supply[i].toDouble(),dose) else -expm1(-dose)
+                            demand[c]=substrate*reacted[c]
                             // Development and incident light compete for the same mobile material.
                             transfer[c]=if(localLight==0.0) mobile*reacted[c] else
                                 mobile*(dose/(dose+localLight))*(-expm1(-(dose+localLight)))
@@ -348,6 +381,9 @@ object PhoneMaterialKernel {
             when(operation) {
                 "develop" -> {
                     requireStage("exposed","developed")
+                    val external=f["external_silver"]?.values
+                    val deposited=f["external_deposit"]?.values
+                    val depositTime=n(m,"physical_development_seconds",20.0,.1,86400.0)
                     val pour=n(p,"pour_uniformity",1.0,0.0,1.0).toFloat()
                     val activity=n(p,"activity",1.0,0.0,100.0)
                     each { i->
@@ -356,11 +392,20 @@ object PhoneMaterialKernel {
                         val target=a("coating")[i]*a("latent")[i]
                         val amount=min(a("halide")[i],max(0f,target-a("silver")[i]))*r
                         a("halide")[i]-=amount;a("silver")[i]+=amount
+                        if(external!=null && deposited!=null) {
+                            val extent=-expm1(-seconds/depositTime*activity*thermal*access*a("latent")[i])
+                            val moved=(external[i]*extent).toFloat()
+                            external[i]-=moved;deposited[i]+=moved
+                        }
                     };stage="developed"
                 }
                 "fix" -> {
                     requireStage("exposed","developed","fixed");val r=rate(20.0)
-                    each { i->val h=a("halide")[i]*r;a("halide")[i]-=h;a("removed_silver")[i]+=h };stage="fixed"
+                    val external=f["external_silver"]?.values;val removed=f["external_removed"]?.values
+                    each { i->
+                        val h=a("halide")[i]*r;a("halide")[i]-=h;a("removed_silver")[i]+=h
+                        if(external!=null && removed!=null) { val salt=external[i]*r;external[i]-=salt;removed[i]+=salt }
+                    };stage="fixed"
                 }
                 "wash" -> {
                     requireStage("fixed","washed");val changes=n(p,"water_changes",3.0,0.0,100.0)
@@ -421,8 +466,22 @@ object PhoneMaterialKernel {
             state.history+listOf(parameters+mapOf("operation" to operation,"seconds" to seconds)),state.arithmetic)
     }
 
+    // Integrated active alkali before, during and after a linear acid release.
+    private fun alkaliIntegral(t: Double, alkali: Double, acid: Double, delay: Double, release: Double): Double {
+        val afterDelay = max(0.0, t-delay)
+        val reacting = min(afterDelay, release*min(1.0,alkali/acid))
+        return alkali*min(t,delay) + reacting*(alkali-.5*acid*reacting/release) +
+            max(0.0,afterDelay-release)*max(0.0,alkali-acid)
+    }
+
+    private fun finiteReactionFraction(substrate: Double, developer: Double, dose: Double): Double {
+        val gap = abs(substrate-developer)
+        val extent = if(gap>0.0) -expm1(-gap*dose)/gap else dose
+        return (developer*extent/(1.0+min(substrate,developer)*extent)).coerceIn(0.0,1.0)
+    }
+
     fun finish(state: PhoneMaterialState): MaterialProducts {
-        val f=state.fields();val m=state.parameters;val size=state.width*state.height;val bodies=mutableListOf<MaterialBody>()
+        val f=state.data;val m=state.parameters;val size=state.width*state.height;val bodies=mutableListOf<MaterialBody>()
         fun constant(value: Double)=FloatNd(intArrayOf(state.height,state.width),FloatArray(size) {value.toFloat()})
         fun body(role: String,model: String,version: Int,fields: Map<String,FloatNd>,negative: Boolean=false,frame: String="none") {
             bodies+=MaterialBody(state.family.id,version,state.groupId,state.groupId+":"+role,role,model,fields,negative,
@@ -450,7 +509,9 @@ object PhoneMaterialKernel {
             }
             MaterialFamily.PAPER -> {require(state.stage=="washed");body("paper_print","paper_reflection_v2",2,f.filterKeys { it !in setOf("dose","removed_silver") })}
             MaterialFamily.WET -> {require(state.stage in listOf("washed","dry","varnished"));val negative=(m["support"] ?: "glass_negative")=="glass_negative"
-                body(if(negative)"wet_negative" else "wet_positive","wet_plate_optics_v2",2,f.filterKeys { it in setOf("silver","halide","coating","surface","varnish","residue","roughness") },negative)}
+                val version=if("external_deposit" in f) 3 else 2
+                body(if(negative)"wet_negative" else "wet_positive","wet_plate_optics_v$version",version,
+                    f.filterKeys { it in setOf("silver","halide","coating","surface","varnish","residue","roughness","external_deposit","external_silver") },negative)}
             MaterialFamily.CYANOTYPE -> {require(state.stage=="oxidized");body("cyanotype_print","cyanotype_reflection_v3",3,f.filterKeys {it!="iron_removed"})}
             MaterialFamily.PLATINUM -> {require(state.stage=="washed");body("noble_print","noble_reflection_v3",3,f.filterKeys {it !in setOf("iron_removed","metal_removed")})}
         }

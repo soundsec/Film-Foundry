@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="990" height="194" viewBox="0 0 990 194" role="img" aria-labelledby="title desc">
+<title id="title">From roll to photograph</title><desc id="desc">Load → Shoot → Develop → Scan → Keep. Develop the roll again for a different negative. Rescan a frame for a different print.</desc>
+<rect width="990" height="194" rx="10" fill="#222526"/>
+<g font-family="Segoe UI,Microsoft YaHei,sans-serif">
+<path d="M52 42 H843" stroke="#7e796b" stroke-width="2"/>
+<circle cx="45" cy="42" r="12" fill="#ddc18b"/>
+<text x="45" y="47" text-anchor="middle" font-size="15" fill="#212324">1</text>
+<text x="34" y="94" font-size="26" font-weight="600" fill="#faf7ee">Load</text>
+<text x="34" y="123" font-size="15" fill="#dbd8d0">Stock and format</text>
+<circle cx="237" cy="42" r="12" fill="#ddc18b"/>
+<text x="237" y="47" text-anchor="middle" font-size="15" fill="#212324">2</text>
+<text x="226" y="94" font-size="26" font-weight="600" fill="#faf7ee">Shoot</text>
+<text x="226" y="123" font-size="15" fill="#dbd8d0">Exposure and advance</text>
+<circle cx="429" cy="42" r="12" fill="#ddc18b"/>
+<text x="429" y="47" text-anchor="middle" font-size="15" fill="#212324">3</text>
+<text x="418" y="94" font-size="26" font-weight="600" fill="#faf7ee">Develop</text>
+<text x="418" y="123" font-size="15" fill="#dbd8d0">Process and baths</text>
+<circle cx="621" cy="42" r="12" fill="#ddc18b"/>
+<text x="621" y="47" text-anchor="middle" font-size="15" fill="#212324">4</text>
+<text x="610" y="94" font-size="26" font-weight="600" fill="#faf7ee">Scan</text>
+<text x="610" y="123" font-size="15" fill="#dbd8d0">Light and curves</text>
+<circle cx="813" cy="42" r="12" fill="#ddc18b"/>
+<text x="813" y="47" text-anchor="middle" font-size="15" fill="#212324">5</text>
+<text x="802" y="94" font-size="26" font-weight="600" fill="#faf7ee">Keep</text>
+<text x="802" y="123" font-size="15" fill="#dbd8d0">Rate, favorite, export</text>
+<path d="M34 148 H956" stroke="#545550"/>
+<text x="34" y="176" font-size="16" fill="#e3cfaa">Develop the roll again for a different negative. Rescan a frame for a different print.</text>
+</g></svg>

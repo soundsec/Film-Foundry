@@ -76,10 +76,6 @@ def unpack_state(archive, record, prefix):
         elif name in PROFILES and value is not None:
             values[name] = PROFILES[name](value)
     state = FilmProcessState(**values); state.validate()
-    original = state.original_developability
-    if original is not None and (original.shape != state.halide.shape or not np.isfinite(original).all()
-                                 or original.min() < 0 or original.max() > 1):
-        raise ValueError('Invalid original activation in reaction checkpoint')
     return state
 
 

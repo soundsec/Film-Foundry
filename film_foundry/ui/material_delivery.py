@@ -9,7 +9,23 @@ class MaterialDeliveryMixin:
     def install_material_selection(self, layout):
         self.select_material_button=QtWidgets.QPushButton(text('选择材料…','Choose material…'))
         layout.addWidget(self.select_material_button)
-        self.select_material_button.clicked.connect(self.choose_material)
+        self.select_material_button.clicked.connect(self._open_material_header)
+        self._material_frozen = False
+        self._inspect_frozen_material = False
+
+    def _open_material_header(self):
+        if not self._material_frozen:
+            self.choose_material()
+            return
+        tabs = self.config_tabs
+        index = tabs.indexOf(self.material_group)
+        self._inspect_frozen_material = not (tabs.isTabVisible(index) and tabs.currentIndex() == index)
+        if self._inspect_frozen_material:
+            tabs.setTabVisible(index, True)
+            tabs.setCurrentIndex(index)
+        elif tabs.indexOf(self.process_group) >= 0:
+            tabs.setCurrentWidget(self.process_group)
+        self._sync_material_selection()
 
     def _sync_material_selection(self, *_):
         if not hasattr(self,'select_material_button'):return
@@ -17,6 +33,12 @@ class MaterialDeliveryMixin:
         from film_foundry.ui.material_chooser import choice_name
         session=self.session
         editable=not self.busy and ((session.state is None and session.group is None) or getattr(self,'_planning_batch',False))
+        if self.kind in ('peel','integral'):
+            from film_foundry.core.transfer_inventory import DYE_CHANNEL_LIMITS
+            dye = self.material_controls['transfer'].currentData() == 'dye'
+            self.dye_compare.setEnabled(editable and dye)
+            for key in DYE_CHANNEL_LIMITS:
+                self.material_controls[key].setEnabled(editable and dye)
         values=asdict(session.material_type(**self.material_values()))
         if not getattr(self,'_planning_batch',False):
             if session.state is not None:values=asdict(session.state.material)
@@ -30,6 +52,25 @@ class MaterialDeliveryMixin:
             name=choice_name({'family':self.kind,'key':key})
             if key!='custom':name+=text(' · 自定义',' · Custom')
         else:name=choice_name(record)
+        frozen = session.state is not None and not getattr(self, '_planning_batch', False)
+        if not self.busy:
+            entering = frozen and not self._material_frozen
+            if entering or not frozen:
+                self._inspect_frozen_material = False
+            index = self.config_tabs.indexOf(self.material_group)
+            if frozen:
+                if entering and self.config_tabs.currentWidget() is self.material_group and self.config_tabs.indexOf(self.process_group) >= 0:
+                    self.config_tabs.setCurrentWidget(self.process_group)
+                self.config_tabs.setTabVisible(index, self._workspace_layout == 'compact' or self._inspect_frozen_material)
+            elif self._material_frozen and session.group is None:
+                self.config_tabs.setTabVisible(index, True)
+                self.config_tabs.setCurrentWidget(self.material_group)
+            self._material_frozen = frozen
+        if frozen:
+            self.select_material_button.setText(name + text(' · 已冻结', ' · Frozen'))
+            self.select_material_button.setEnabled(not self.busy)
+            self.select_material_button.setToolTip(text('查看已冻结的材料参数', 'Inspect frozen material parameters'))
+            return
         self.select_material_button.setText(text('材料 · ','Material · ')+name)
         self.select_material_button.setEnabled(editable)
         self.select_material_button.setToolTip(text('选择此材料族的类型；开始形成后材料冻结。数值可在材料页展开调整。',
@@ -42,16 +83,38 @@ class MaterialDeliveryMixin:
         from film_foundry.app.material_selection import material_choices
         values=asdict(self.session.material_type(**self.material_values()))
         key=next((r['key'] for r in material_choices(self.kind) if r['material']==values),None)
-        path=self.session.source_path
-        paths=[path] if path and self.session.source_info.get('kind')!='optical' and Path(path).suffix.lower()!='.npz' and Path(path).is_file() else []
-        dialog=MaterialChooser(self,paths=paths,family=self.kind,current_key=key,current_material=values,fixed_family=True)
+        path=self.session.photo_source_path()
+        paths=[path] if path else []
+        if getattr(self,'_planning_batch',False):
+            paths=self.paths
+        optical = self.session.optical_source is not None or self.session.optical_reference is not None
+        dialog=MaterialChooser(self,paths=paths,family=self.kind,current_key=key,current_material=values,fixed_family=True,
+                               invert_photo=getattr(self, 'batch_invert_photo', self.session.invert_photo),
+                               allow_photo_inversion=not optical or getattr(self, '_planning_batch', False))
         self._material_chooser=dialog
         def apply():
-            try:self.apply_material_definition(dialog.selection['material'])
+            try:self.apply_material_definition(dialog.selection['material'], invert_photo=dialog.selection.get('invert_photo', False))
             except (ValueError,TypeError,KeyError) as exc:self.status.setText(str(exc))
         dialog.accepted.connect(apply);dialog.finished.connect(dialog.deleteLater);dialog.open()
 
-    def apply_material_definition(self, values):
+    def compare_dye_channels(self):
+        from film_foundry.ui.material_comparison import DyeChannelComparison
+        source = self.session.photo_source_path()
+        paths = [source] if source else []
+        inverted = self.session.invert_photo
+        if getattr(self, '_planning_batch', False):
+            paths = self.paths
+            inverted = getattr(self, 'batch_invert_photo', inverted)
+        dialog = DyeChannelComparison(self, self.kind, self.material_values(), paths, inverted)
+        def apply():
+            if self.dye_compare.isEnabled():
+                for key, spin in dialog.channels.items():
+                    self.material_controls[key].setValue(spin.value())
+        dialog.accepted.connect(apply)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+
+    def apply_material_definition(self, values, *, invert_photo=None):
         if self.busy or (not getattr(self,'_planning_batch',False) and (self.session.state is not None or self.session.group is not None)):
             raise ValueError(text('当前材料已经开始形成，不能替换定义','Material formation has started; the definition is frozen'))
         definition=self.session.material_type(**values)
@@ -69,6 +132,11 @@ class MaterialDeliveryMixin:
                 control.setValue(value)
                 if hasattr(control,'set_reset_value'):control.set_reset_value(value)
         del blockers
+        if invert_photo is not None:
+            if getattr(self, '_planning_batch', False):
+                self.batch_invert_photo = invert_photo
+            if self.session.state is None and self.session.group is None and self.session.optical_source is None and self.session.optical_reference is None:
+                self.session.set_photo_inversion(invert_photo)
         self._sync()
 
     def add_delivery_actions(self, menu):

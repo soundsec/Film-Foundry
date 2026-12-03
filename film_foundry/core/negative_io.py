@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 import json
@@ -11,6 +12,7 @@ import zipfile
 import numpy as np
 
 from film_foundry.core.atomic_io import strict_json_load, strict_json_loads
+from film_foundry.core.file_cache import FileRevisionCache
 from film_foundry.core.frame_identity import FRAME_IDENTITY_KEY, normalize_frame_identity
 from film_foundry.core.states import DevelopedNegative
 from film_foundry.core.spectral_optics import load_spectral_medium
@@ -18,9 +20,16 @@ from film_foundry.model.config import DarkroomConfig
 
 
 LEGACY_PICKLE_ENV = "FILM_FOUNDRY_ALLOW_LEGACY_PICKLE"
+_film_rebate_cache = FileRevisionCache(32, include_sidecar=True)
+_scan_layout_cache = FileRevisionCache(32)
 
 
 def probe_scan_archive_memory(path: str | Path) -> tuple[int, int, int, int] | None:
+    """Return dimensions and allocation sizes for the current archive revision."""
+    return _scan_layout_cache.get(path, _read_scan_archive_memory)
+
+
+def _read_scan_archive_memory(path: Path) -> tuple[int, int, int, int] | None:
     """Read NPY headers only; return width, height, resident and decode bytes.
 
     Mirrors the optical-only loader's field selection, including spectral
@@ -79,6 +88,8 @@ def _as_density_array(value: Any, key: str, path: Path) -> np.ndarray:
     maximum = float(np.max(array))
     if not np.isfinite(minimum) or not np.isfinite(maximum):
         raise ValueError(f"{path} 中的 {key} 包含 NaN 或 Infinity，不能作为介质密度读取。")
+    if key == "optical_density_rgb" and minimum < 0:
+        raise ValueError(f"{path} optical_density_rgb contains negative density")
     return array
 
 
@@ -124,9 +135,9 @@ def _allow_legacy_pickle(value: bool | None) -> bool:
     return os.environ.get(LEGACY_PICKLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _read_developed_medium_metadata_from_npz(path: Path) -> dict[str, Any]:
+def _read_developed_medium_metadata_from_npz(path: Path, archive=None) -> dict[str, Any]:
     try:
-        with np.load(path, allow_pickle=False) as data:
+        with (np.load(path, allow_pickle=False) if archive is None else nullcontext(archive)) as data:
             if "developed_medium_metadata" not in data.files:
                 return {}
             raw = data["developed_medium_metadata"]
@@ -148,6 +159,10 @@ def _read_developed_medium_metadata_from_npz(path: Path) -> dict[str, Any]:
 
 def has_formed_film_rebate(path: Path) -> bool:
     """Check the selected archive's gate geometry without loading its pixels."""
+    return _film_rebate_cache.get(path, _read_formed_film_rebate)
+
+
+def _read_formed_film_rebate(path: Path) -> bool:
     from film_foundry.contracts.data_kernel import FORMED_FILM_REBATE_KEY
 
     descriptor = _read_developed_medium_metadata_from_npz(path)
@@ -221,11 +236,11 @@ def _unavailable_rgb_field() -> np.ndarray:
 
 
 def _load_medium_metadata(
-    path: Path,
+    path: Path, archive=None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Load portable identity/runtime metadata shared by full and scan-only loads."""
     metadata: dict[str, Any] = {"negative_path": str(path)}
-    medium_payload = _read_developed_medium_metadata_from_npz(path)
+    medium_payload = _read_developed_medium_metadata_from_npz(path, archive)
     sidecar_path = path.with_suffix(path.suffix + ".json")
     if sidecar_path.exists():
         try:
@@ -264,7 +279,11 @@ def _load_medium_metadata(
         if isinstance(medium_payload.get('process_control'),dict):metadata['process_control']=medium_payload['process_control']
         if isinstance(medium_payload.get('film_process_continuation'),dict):metadata['film_process_continuation']=medium_payload['film_process_continuation']
         if isinstance(medium_payload.get("film_process_model"), dict):
-            metadata["film_process_model"] = medium_payload["film_process_model"]
+            process = medium_payload["film_process_model"]
+            # Phone optical archives carry the frozen stock alongside the process record.
+            if "material_binding" not in process and isinstance(medium_payload.get("material_binding"), dict):
+                process = {**process, "material_binding": medium_payload["material_binding"]}
+            metadata["film_process_model"] = process
         if FRAME_IDENTITY_KEY in medium_payload:
             metadata[FRAME_IDENTITY_KEY] = normalize_frame_identity(
                 medium_payload.get(FRAME_IDENTITY_KEY),
@@ -359,8 +378,6 @@ def load_developed_negative_npz(
                     f"{path} optical_density_rgb shape does not match density_grain: "
                     f"{optical_density_rgb.shape} != {density_grain.shape}"
                 )
-            if float(np.min(optical_density_rgb)) < 0.0:
-                raise ValueError(f"{path} optical_density_rgb contains negative density")
         if "clear_base_optical_density_rgb" in data.files:
             clear = np.asarray(data["clear_base_optical_density_rgb"], dtype=np.float32)
             if clear.shape != (3,) or not np.all(np.isfinite(clear)) or np.any(clear < 0.0):
@@ -368,8 +385,7 @@ def load_developed_negative_npz(
                     f"{path} clear_base_optical_density_rgb must contain three finite nonnegative values"
                 )
             clear_base_optical_density_rgb = tuple(float(value) for value in clear)
-    metadata, medium_payload, identity_kwargs = _load_medium_metadata(path)
-    with np.load(path, allow_pickle=False) as data:
+        metadata, medium_payload, identity_kwargs = _load_medium_metadata(path, data)
         spectral_medium = load_spectral_medium(data, medium_payload, density_grain.shape)
         from film_foundry.core.process_operations import load_surface_fields
         process_surface=load_surface_fields(data,metadata)
@@ -428,8 +444,6 @@ def load_developed_medium_for_scan(
                     "optical_density_rgb",
                     path,
                 )
-                if float(np.min(optical_density_rgb)) < 0.0:
-                    raise ValueError(f"{path} optical_density_rgb contains negative density")
                 if "clear_base_optical_density_rgb" in data.files:
                     clear = np.asarray(
                         data["clear_base_optical_density_rgb"],
@@ -445,6 +459,14 @@ def load_developed_medium_for_scan(
                             "finite nonnegative values"
                         )
                     clear_base_optical_density_rgb = tuple(float(value) for value in clear)
+                metadata, _medium_payload, identity_kwargs = _load_medium_metadata(path, data)
+                spectral_medium = load_spectral_medium(data, _medium_payload, optical_density_rgb.shape)
+                from film_foundry.core.process_operations import surface_archive_header
+                surface_header=surface_archive_header(data,metadata)
+                if include_process_surface:
+                    from film_foundry.core.process_operations import load_surface_fields
+                    process_surface=load_surface_fields(data,metadata)
+                else:process_surface=None
     except (OSError, EOFError, zipfile.BadZipFile) as exc:
         raise ValueError(
             f"Unable to read developed-medium optical master; NPZ may be truncated or corrupt: {path}"
@@ -456,15 +478,6 @@ def load_developed_medium_for_scan(
             allow_legacy_pickle=allow_legacy_pickle,
         )
 
-    metadata, _medium_payload, identity_kwargs = _load_medium_metadata(path)
-    with np.load(path, allow_pickle=False) as data:
-        spectral_medium = load_spectral_medium(data, _medium_payload, optical_density_rgb.shape)
-        from film_foundry.core.process_operations import surface_archive_header
-        surface_header=surface_archive_header(data,metadata)
-        if include_process_surface:
-            from film_foundry.core.process_operations import load_surface_fields
-            process_surface=load_surface_fields(data,metadata)
-        else:process_surface=None
     metadata["stage_storage"] = {
         "profile": "scan_optical_only_v1",
         "history": "unavailable",

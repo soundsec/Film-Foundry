@@ -30,8 +30,8 @@ class PhoneDevelopmentSpatialTest {
         "film" to mapOf("grain_strength" to 0.0,"dir_material_response_matrix" to if(dir) matrix else List(3) { List(3) { 0.0 } },"dir_diffusion_radius" to .04),
         "develop" to (mapOf("program_key" to "color_negative","development_adjacency_strength" to adjacency,"development_adjacency_radius" to .04,
             "uneven_development" to 0.0,"chemical_stain" to 0.0,"reticulation_strength" to 0.0)+extra))
-    private fun latent(flat: Boolean=false): LatentState {
-        val a=kernel.expose(RgbVolume(w,h,linearRgb=FloatArray(w*h*3) { .18f }),emptyMap())
+    private fun latent(flat: Boolean=false, dir: Boolean=false): LatentState {
+        val a=kernel.expose(RgbVolume(w,h,linearRgb=FloatArray(w*h*3) { .18f }),recipe(dir))
         for(i in a.arrays.getValue("developability").values.indices) a.arrays.getValue("developability").values[i]=if(flat || (i/3)%w<w/2) .15f else .8f
         return a
     }
@@ -43,8 +43,8 @@ class PhoneDevelopmentSpatialTest {
         override fun readRows(start: Int,count: Int)=slice(a,start,count)
     }
     @Test fun dirChangesOnlyTheTargetLayerAndDoesNotMutateReadOnlySource() {
-        val a=latent();val before=a.arrays.mapValues { it.value.values.copyOf() }
-        val base=copy(a);kernel.develop(base,recipe(),true)
+        val a=latent(dir=true);val before=a.arrays.mapValues { it.value.values.copyOf() }
+        val base=latent();kernel.develop(base,recipe(),true)
         val target=copy(a);val result=kernel.develop(target,recipe(dir=true),true)
         assertFalse(base.arrays.getValue("dye").values.contentEquals(target.arrays.getValue("dye").values))
         for(i in target.arrays.getValue("dye").values.indices) {
@@ -70,7 +70,7 @@ class PhoneDevelopmentSpatialTest {
         }
     }
     @Test fun fullFrameAndReversePartitionsAreExactAndClosedBindingsRejectReuse() {
-        val a=latent();val r=recipe(true,.7);val whole=kernel.develop(a,r)
+        val a=latent(dir=true);val r=recipe(true,.7);val whole=kernel.develop(a,r)
         for(step in listOf(1,8)) {
             val bound=kernel.prepareDevelopment(r,slice(a,0,1),h).bindSource(rows(a))
             for(y in (0 until h step step).reversed()) {
@@ -83,8 +83,8 @@ class PhoneDevelopmentSpatialTest {
         assertThrows(IllegalArgumentException::class.java) { kernel.prepareDevelopment(r,slice(a,0,1),h).developRowsAt(slice(a,0,1),0) }
     }
     @Test fun reversalDirDefaultsOffAndExplicitOverrideActsOnlyOnColorDevelopment() {
-        val a=latent();val extra=mapOf("program_key" to "color_reversal")
-        assertArrayEquals(kernel.develop(a,recipe(extra=extra)).opticalDensityRgb.values,kernel.develop(a,recipe(true,extra=extra)).opticalDensityRgb.values,0f)
+        val a=latent(dir=true);val extra=mapOf("program_key" to "color_reversal")
+        assertArrayEquals(kernel.develop(latent(),recipe(extra=extra)).opticalDensityRgb.values,kernel.develop(a,recipe(true,extra=extra)).opticalDensityRgb.values,0f)
         assertFalse(kernel.develop(a,recipe(true,extra=extra)).opticalDensityRgb.values.contentEquals(
             kernel.develop(a,recipe(true,extra=extra+("dir_process_effectiveness" to 1.0))).opticalDensityRgb.values))
         val p=PhoneProcessProgram.from(mapOf("process_steps" to listOf(mapOf("action" to "develop_silver","strength" to .5),
@@ -117,7 +117,7 @@ class PhoneDevelopmentSpatialTest {
         assertEquals(512,grid.maxOf { (it as Number).toInt() })
     }
     @Test fun boundSourceMayLendItsRowsWithoutLosingMaterialAndReversalSkipIsExplained() {
-        val a=latent();val before=a.arrays.mapValues { it.value.values.copyOf() };val r=recipe(true,.7)
+        val a=latent(dir=true);val before=a.arrays.mapValues { it.value.values.copyOf() };val r=recipe(true,.7)
         val source=object: LatentRows {
             override val width=w;override val height=h
             override fun readRows(start: Int,count: Int): LatentState { require(start==0 && count==h);return a }

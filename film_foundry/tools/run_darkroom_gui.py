@@ -161,6 +161,7 @@ class PreviewRequest:
     path_seed_offset: int | None = None
     cancel: CancelFlag | None = None
     probe: object = None
+    alternate_edge: int | None = None
 
 
 def labeled_preview_tile(title: str, image: np.ndarray, tile_size: int) -> Image.Image:
@@ -207,6 +208,7 @@ class DarkroomPanel:
     def __init__(self) -> None:
         from film_foundry.app.incident_batch import new_incident_seed
         self._incident_batch_seed=new_incident_seed()
+        self._cached_preview_source = None
         ensure_user_dirs()
 
         self.root = ui.Application()
@@ -1033,7 +1035,8 @@ class DarkroomPanel:
             self.material_polarity_display.set(material_polarity_label(polarity))
             records = self._narrow_film_records(film_preset_catalog(polarity, include_variants=bool(self.show_preset_variants.get())))
             if current is not None and all(record["key"] != key for record in records):
-                records.insert(0, current)
+                records.append(current)
+                records.sort(key=_workflow.film_catalog_sort_key)
             self._film_display_key_map = {record["label"]: record["key"] for record in records}
             labels = list(self._film_display_key_map)
             self.film_preset_combo.configure(values=labels)
@@ -1863,13 +1866,30 @@ class DarkroomPanel:
         except Exception as exc:
             self.status.set(f"{tr('status.profile_failed')}: {exc}")
 
+    def _first_preview_item(self, path: Path, list_files: Callable[[Path], list[Path]]) -> Path | None:
+        try:
+            revision = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        key = (list_files, path, revision.st_dev, revision.st_ino, revision.st_mtime_ns, revision.st_ctime_ns)
+        cached = self._cached_preview_source
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        matches = list_files(path)
+        if not matches:
+            return None
+        # Use the revision from before enumeration so later changes invalidate the choice.
+        self._cached_preview_source = (key, matches[0])
+        return matches[0]
+
     def _first_input_image(self) -> Path | None:
-        inputs = iter_images(Path(self.input_path.get()))
-        return inputs[0] if inputs else None
+        return self._first_preview_item(Path(self.input_path.get()), iter_images)
 
     def _first_negative_file(self) -> Path | None:
-        negatives = iter_developed_medium_files(Path(self.negative_path.get()))
-        return negatives[0] if negatives else None
+        return self._first_preview_item(Path(self.negative_path.get()), iter_developed_medium_files)
+
+    def _first_latent_file(self) -> Path | None:
+        return self._first_preview_item(Path(self.negative_path.get()), iter_latent_files)
 
     def _array_to_photo(self, image: np.ndarray) -> PhotoImage:
         image = np.clip(image, 0.0, 1.0)
@@ -1925,8 +1945,7 @@ class DarkroomPanel:
                     return
             else:
                 if mode == "develop_latent":
-                    paths = iter_latent_files(Path(self.negative_path.get()))
-                    source_path = paths[0] if paths else None
+                    source_path = self._first_latent_file()
                 else:
                     source_path = self._first_negative_file()
                 if source_path is None:
@@ -2001,11 +2020,12 @@ class DarkroomPanel:
         config = request.config
         if mode == "full":
             original, result, _hit = self._preview_session.render(request.source_path, config, long_edge=request.long_edge,
-                path_seed_offset=request.path_seed_offset)
+                path_seed_offset=request.path_seed_offset,alternate_edge=request.alternate_edge)
             self._post_preview(request.token, lambda: self._show_preview(request.source_path.name, original, result, tr("preview.input_image"), tr("preview.final_positive")))
             return
         if mode == "develop_latent":
-            latent = self._preview_session.latent_copy(request.source_path, request.long_edge if request.reduced_inputs else None)
+            latent = self._preview_session.latent_copy(request.source_path, request.long_edge if request.reduced_inputs else None,
+                alternate_edge=request.alternate_edge)
             from film_foundry.core.incident_identity import bind_incident_frame
             config=bind_incident_frame(config,stored_seed=latent.incident_frame_seed,
                 path=request.source_path,source_offset=request.path_seed_offset)
@@ -2021,7 +2041,10 @@ class DarkroomPanel:
             input_path = request.source_path
             from film_foundry.core.incident_identity import bind_incident_frame
             config=bind_incident_frame(config,path=input_path,source_offset=request.path_seed_offset)
-            source, encoding = self._preview_session.photo(input_path, config.input_icc_policy, request.long_edge)
+            from film_foundry.core.source_image import bind_imprint_source
+            config=bind_imprint_source(config,input_path)
+            source, encoding = self._preview_session.photo(input_path, config.input_icc_policy, request.long_edge,
+                alternate_edge=request.alternate_edge)
             if request.probe:request.probe.expected_pixels = source.shape[0]*source.shape[1]
             original = exposure_preview(source, encoding)
             if mode == "expose":
@@ -2056,7 +2079,8 @@ class DarkroomPanel:
 
         negative_path = request.source_path
         if request.reduced_inputs:
-            scanned, scan_source, preview = scan_from_file(negative_path, config, retain_stages=True, preview_long_edge=request.long_edge)
+            scanned, scan_source, preview = scan_from_file(negative_path, config, retain_stages=True,
+                preview_long_edge=request.long_edge, preview_session=self._preview_session,alternate_edge=request.alternate_edge)
         else:
             scanned, scan_source, preview = scan_from_file(negative_path, config, retain_stages=True)
         positive_observation = str(scanned.input_polarity).strip().lower() == "positive"

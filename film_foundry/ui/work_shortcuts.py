@@ -37,6 +37,12 @@ class WorkShortcuts(QtCore.QObject):
 
     def eventFilter(self,target,event):
         kind=event.type()
+        if (self.desktop and kind==QtCore.QEvent.Type.MouseButtonPress
+                and event.button()==QtCore.Qt.MouseButton.BackButton and self.page(target) is not None
+                and self.owner.previous_page_button.isEnabled()):
+            self.owner.workspace_host.go_back()
+            event.accept()
+            return True
         if self.held is not None:
             if kind==QtCore.QEvent.Type.KeyRelease and event.key()==self.held[1]:
                 if not event.isAutoRepeat():self.release_hold()
@@ -51,6 +57,7 @@ class WorkShortcuts(QtCore.QObject):
         page=self.page(target)
         if page is None:return False
         spec=SPECS[command]
+        if spec.scope=='desktop' and (not self.desktop or not self.owner.previous_page_button.isEnabled()):return False
         film=self.desktop and page is self.owner
         material=not self.desktop or page in self.owner._material_windows.values()
         if spec.scope=='work' and not (film or material):return False
@@ -63,7 +70,8 @@ class WorkShortcuts(QtCore.QObject):
             if command in ('undo','redo') or isinstance(editor,QtWidgets.QKeySequenceEdit):return False
             if spec.hold:return False
             if any(event.matches(key) for key in (QtGui.QKeySequence.StandardKey.Copy,QtGui.QKeySequence.StandardKey.Cut,QtGui.QKeySequence.StandardKey.Paste,QtGui.QKeySequence.StandardKey.SelectAll,QtGui.QKeySequence.StandardKey.Undo,QtGui.QKeySequence.StandardKey.Redo)):return False
-            if event.key() in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Right,QtCore.Qt.Key.Key_Up,QtCore.Qt.Key.Key_Down,QtCore.Qt.Key.Key_Home,QtCore.Qt.Key.Key_End,QtCore.Qt.Key.Key_Backspace,QtCore.Qt.Key.Key_Delete):return False
+            if event.key() in (QtCore.Qt.Key.Key_Left,QtCore.Qt.Key.Key_Right,QtCore.Qt.Key.Key_Up,QtCore.Qt.Key.Key_Down,QtCore.Qt.Key.Key_Home,QtCore.Qt.Key.Key_End,QtCore.Qt.Key.Key_Backspace,QtCore.Qt.Key.Key_Delete):
+                if command!='back' or not event.modifiers() & QtCore.Qt.KeyboardModifier.AltModifier:return False
             if not event.modifiers() & (QtCore.Qt.KeyboardModifier.ControlModifier|QtCore.Qt.KeyboardModifier.AltModifier|QtCore.Qt.KeyboardModifier.MetaModifier) and not QtCore.Qt.Key.Key_F1<=event.key()<=QtCore.Qt.Key.Key_F35:return False
         if kind==QtCore.QEvent.Type.ShortcutOverride:
             event.accept();return True
@@ -101,6 +109,7 @@ class WorkShortcuts(QtCore.QObject):
             except RuntimeError:pass  # Page destroyed while the key was down.
 
     def invoke(self,page,command):
+        if command=='back':return self.owner.workspace_host.go_back()
         if command=='guide':
             return self.owner._open_context_guide() if self.desktop else self.owner.guide_button.click()
         if command=='advanced':return self.owner._toggle_page_advanced()

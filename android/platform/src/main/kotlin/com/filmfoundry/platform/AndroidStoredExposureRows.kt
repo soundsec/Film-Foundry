@@ -7,6 +7,7 @@ import java.io.File
 interface StoredExposurePixels: AutoCloseable {
     val width: Int
     val height: Int
+    val appliedExifOrientation: Int get() = 1
     fun encodedRows(start: Int,count: Int): FloatArray
     fun decodedRawMetadata(): Map<String,Any?> = emptyMap()
     fun configureCapture(record: Map<String,Any?>)=Unit
@@ -42,6 +43,7 @@ class AndroidStoredExposurePixels(private val file: File,private val compute: De
     private var closed=false
     override val width get()=orientation.width
     override val height get()=orientation.height
+    override val appliedExifOrientation get() = orientation.exif
     override fun configureCapture(record: Map<String,Any?>) {
         check(!started && !closed)
         needsHdr=record["kind"]==CaptureKind.ULTRA_HDR_GAINMAP.wireName

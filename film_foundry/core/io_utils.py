@@ -605,14 +605,17 @@ def probe_image_dimensions(path: str | Path) -> tuple[int, int]:
             f"Supported formats are: {', '.join(sorted(SUPPORTED_EXTENSIONS))}."
         )
     try:
-        with Image.open(path) as image:
-            width, height = image.size
-            orientation = (
-                _pil_exif_orientation(image, metadata_only=True)
-                if suffix not in {".tif", ".tiff"}
-                else 1
-            )
-    except (OSError, ValueError) as exc:
+        if suffix in {".tif", ".tiff"}:
+            import tifffile
+            with tifffile.TiffFile(path) as archive:
+                page = archive.pages[0]
+                width, height = page.imagewidth, page.imagelength
+                orientation = page.tags.valueof("Orientation", default=1)
+        else:
+            with Image.open(path) as image:
+                width, height = image.size
+                orientation = _pil_exif_orientation(image, metadata_only=True)
+    except (OSError, ValueError, IndexError) as exc:
         raise OSError(f"Failed to inspect image dimensions: {path}") from exc
     if orientation in {5, 6, 7, 8}:
         width, height = height, width
@@ -745,6 +748,21 @@ def png_compression_level() -> int:
     return 6 if reference_execution_enabled() else 1
 
 
+def quantize_output_rgb(image: np.ndarray, output: OutputConfig, *, bgr: bool = False, workers: int = 1) -> np.ndarray:
+    """Use the same output encoding precision and dither for file and in-memory exports."""
+    image = np.asarray(image)
+    if image.ndim != 3 or image.shape[-1] != 3 or image.shape[0] <= 0 or image.shape[1] <= 0:
+        raise ValueError(f"Output image must have non-empty HxWx3 shape, got {image.shape}.")
+    bit_depth = int(output.bit_depth)
+    if bit_depth not in {8, 16}:
+        raise ValueError(f"Unsupported output bit depth {bit_depth}; expected 8 or 16.")
+    return _quantize_rgb_rows(
+        image, bit_depth=bit_depth, tile_rows=_encoding_tile_rows(image, output),
+        anti_banding_strength=getattr(output, "anti_banding_strength", 0.0) if bit_depth == 8 else 0.0,
+        bgr=bgr, workers=workers,
+    )
+
+
 def save_image(image: np.ndarray, path: str | Path, output: OutputConfig, *, workers: int = 1, apply_orientation: bool = False) -> None:
     """保存归一化 sRGB 图像，支持 8-bit 和部分 16-bit 格式。"""
     if apply_orientation:
@@ -752,34 +770,16 @@ def save_image(image: np.ndarray, path: str | Path, output: OutputConfig, *, wor
         image=rotate_output(image,output.rotation_quarters)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    image = np.asarray(image)
-    if image.ndim != 3 or image.shape[-1] != 3 or image.shape[0] <= 0 or image.shape[1] <= 0:
-        raise ValueError(f"Output image must have non-empty HxWx3 shape, got {image.shape}.")
     bit_depth = int(output.bit_depth)
-    if bit_depth not in {8, 16}:
-        raise ValueError(f"Unsupported output bit depth {bit_depth}; expected 8 or 16.")
-
     if bit_depth == 16:
         if path.suffix.lower() not in {".png", ".tif", ".tiff"}:
             raise ValueError("16-bit output is supported for PNG and TIFF paths only.")
-        arr = _quantize_rgb_rows(
-            image,
-            bit_depth=16,
-            tile_rows=_encoding_tile_rows(image, output),
-            bgr=True,
-            workers=workers,
-        )
+        arr = quantize_output_rgb(image, output, bgr=True, workers=workers)
         if not cv_imwrite_unicode(path, arr):
             raise OSError(f"Failed to save image: {path}")
         return
 
-    arr = _quantize_rgb_rows(
-        image,
-        bit_depth=8,
-        tile_rows=_encoding_tile_rows(image, output),
-        anti_banding_strength=getattr(output, "anti_banding_strength", 0.0),
-        workers=workers,
-    )
+    arr = quantize_output_rgb(image, output, workers=workers)
     pil_image = Image.fromarray(arr, mode="RGB")
 
     save_kwargs: dict[str, object] = {}

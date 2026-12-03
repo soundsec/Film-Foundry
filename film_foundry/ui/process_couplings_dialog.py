@@ -47,7 +47,6 @@ class ProcessCouplingsDialog(QtWidgets.QDialog):
         for title,keys in ((text('当前条件','Current conditions'),current),(text('全部关系','All relationships'),list(LINKS))):
             table=QtWidgets.QTableWidget(len(keys),3);table.setHorizontalHeaderLabels([text('条件','Condition'),text('关联响应','Linked response'),text('性质','Type')])
             table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers);table.setWordWrap(True)
-            font=table.font();font.setPointSizeF(10.);table.setFont(font)
             table.verticalHeader().hide();table.verticalHeader().setMinimumSectionSize(48)
             table.horizontalHeader().setSectionResizeMode(0,QtWidgets.QHeaderView.ResizeMode.Fixed);table.setColumnWidth(0,160)
             table.horizontalHeader().setSectionResizeMode(1,QtWidgets.QHeaderView.ResizeMode.Stretch)
@@ -63,3 +62,9 @@ class ProcessCouplingsDialog(QtWidgets.QDialog):
     def showEvent(self,event):
         super().showEvent(event)
         for table in self.tables:table.resizeRowsToContents()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for table in getattr(self, "tables", ()):
+            if table.isVisible():
+                table.resizeRowsToContents()

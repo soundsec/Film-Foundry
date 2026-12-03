@@ -28,7 +28,8 @@ class DefaultWorkflowFacade(
                     control.report(request.command.wireName, "loading")
                     control.report(request.command.wireName, "exposing")
                     val strip=NativeFilmStrip.from(kernel,recipe,rgb.width,rgb.height,request.captureRecord)
-                    val latent = stampCapture(strip?.expose(kernel,rgb,recipe) ?: kernel.expose(rgb,recipe), request.captureRecord)
+                    val border=com.filmfoundry.kernel.FormedFilmBorder.attachedSnapshot(recipe,rgb.width,rgb.height,request.captureRecord)
+                    val latent = stampCapture(strip?.expose(kernel,rgb,recipe) ?: kernel.expose(rgb,recipe), request.captureRecord, border)
                     control.report(request.command.wireName, "saving")
                     control.report(request.command.wireName, "completed")
                     WorkflowResult(
@@ -41,7 +42,7 @@ class DefaultWorkflowFacade(
                 Command.DEVELOP_LATENT -> {
                     val latent = request.latent
                         ?: throw WorkflowException("invalid_request", "develop_latent requires a latent state")
-                    val materialRecipe=NativeFilmStrip.developmentRecipe(com.filmfoundry.interchange.MaterialSnapshot.resolve(recipe,latent.metadata),latent.metadata)
+                    val materialRecipe=NativeFilmStrip.developmentRecipe(com.filmfoundry.interchange.MaterialSnapshot.resolve(recipe,latent.metadata),latent.metadata,request.allowAttachedBorder)
                     verifyDevelopmentSource(latent.metadata,request.developmentRecord)
                     control.report(request.command.wireName, "loading")
                     control.report(request.command.wireName, "developing")
@@ -113,16 +114,15 @@ class DefaultWorkflowFacade(
     }
 }
 
-    internal fun stampCapture(latent: LatentState, capture: Map<String, Any?>?): LatentState {
-        if (capture == null) {
-            return latent
-        }
-        val kind = capture["kind"]?.toString()
-        if (kind == null || kind !in DataKernel.CAPTURE_KIND_VALUES) {
-            throw WorkflowException("invalid_request", "capture.kind is missing or unknown")
-        }
+    internal fun stampCapture(latent: LatentState, capture: Map<String, Any?>?, border: Map<String,Any?>?): LatentState {
+        if (capture == null && border == null) return latent
         val metadata = latent.metadata.toMutableMap()
-        metadata[DataKernel.CAPTURE_OBJECT_KEY] = capture
+        if (capture != null) {
+            if (capture["kind"] !in DataKernel.CAPTURE_KIND_VALUES)
+                throw WorkflowException("invalid_request", "capture.kind is missing or unknown")
+            metadata[DataKernel.CAPTURE_OBJECT_KEY] = capture
+        }
+        if (border != null) metadata["film_border_snapshot"] = border
         return LatentState(latent.arrays, metadata)
     }
 

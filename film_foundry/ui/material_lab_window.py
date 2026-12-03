@@ -4,10 +4,13 @@ from dataclasses import fields
 import json
 import math
 from pathlib import Path
+from film_foundry.app.control import CancelFlag, WorkflowCancelled, WorkflowControl
 from film_foundry.app.preview_budget import Priority, preview_budget
+from film_foundry.core.computation_control import cancellation_scope
 from film_foundry.app.material_lab_session import MaterialLabSession
 from film_foundry.app.material_reference import PLATE_VIEW_ANGLE
 from film_foundry.core.material_family import ViewingConditions
+from film_foundry.core.transfer_inventory import DYE_CHANNEL_LIMITS
 from film_foundry.ui.qt import QtCore,QtGui,QtWidgets,_application
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.comparison_view import ComparisonView
@@ -22,7 +25,7 @@ OPERATIONS={"environment":("设置后续环境","Set next environment"),"contami
     "develop":("显影","Develop"),"fix":("定影","Fix"),"gild":("镀金","Gild"),"surface":("均匀表面处理","Uniform surface treatment"),
     'load_gilding':('载入金浴','Load gold bath'),'rinse_gilding':('冲去剩余金液','Rinse soluble gold'),
     "light_leak":("误开见光一次","Accidental opening"),"weather":("施加局部退化","Apply local wear"),
-    "clear_negative":("清理负片残留","Clear negative residue"),'handling':('施加表面痕迹','Apply handling marks')}
+    "clear_negative":("清理负片残留","Clear negative residue"),'recover_negative':('回收撕拉负片','Recover peel-apart negative'),'handling':('施加表面痕迹','Apply handling marks')}
 STAGES={"fixing":"定影中","gilding":"镀金中","blank":"已备版","polished":"已抛光","sensitized":"已感光化","exposed":"已曝光","contact":"接触转移中",
     "ejected":"已出片","reacting":"显影转移中","stable":"已稳定","finished":"已保留当前成片","separated":"已撕开","cleared":"负片已清理","developed":"已显影","fixed":"已定影","gilded":"已镀金"}
 PARAMETERS={"fixing_seconds":("定影时间尺度 s","Fixing time scale s",.1,7200),
@@ -55,6 +58,11 @@ PARAMETERS={"fixing_seconds":("定影时间尺度 s","Fixing time scale s",.1,72
     "particle_reflectance":("颗粒反射率","Particle reflectance",.01,1),
     "response_contrast":("成像响应反差","Exposure response contrast",.5,3),
     "batch_variation":("批次差异强度","Batch variation",0,1)}
+for channel, zh, en in (('r', '红', 'Red'), ('g', '绿', 'Green'), ('b', '蓝', 'Blue')):
+    for prefix, label, english in (('sensitivity_ev_', '感光度（EV）', 'sensitivity (EV)'),
+                                   ('transfer_rate_', '转移速率（倍）', 'transfer rate (×)')):
+        key = prefix + channel
+        PARAMETERS[key] = (zh + label, en + ' ' + english, *DYE_CHANNEL_LIMITS[key][1:])
 
 
 class _Signals(QtCore.QObject):
@@ -81,10 +89,10 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         title.setToolTip(text("工艺时间按步骤推进；导出采用工作尺寸，可选择白边","Process time advances explicitly; export uses working dimensions and optional borders"))
         self.install_material_selection(heading)
         heading.addStretch()
-        from film_foundry.ui.context_guide import install_material_guide
-        install_material_guide(self,heading)
         self.layout_button=QtWidgets.QPushButton();heading.addWidget(self.layout_button)
         self.layout_button.clicked.connect(lambda:self.set_workspace_layout("studio" if self._workspace_layout=="compact" else "compact"))
+        from film_foundry.ui.context_guide import install_material_guide
+        install_material_guide(self,heading)
         self.file_bar=QtWidgets.QWidget();toolbar=QtWidgets.QHBoxLayout(self.file_bar);toolbar.setContentsMargins(0,0,0,0)
         for zh,en,callback in (("打开图像 / 新建","Open image / New",self.open_image_dialog),('光学来源…','Optical source…',self.open_medium_dialog),("读取材料存档","Open archive",self.load_dialog)):
             button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);toolbar.addWidget(button)
@@ -130,7 +138,12 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         self.seed=QtWidgets.QDoubleSpinBox();self.seed.setDecimals(0);self.seed.setRange(0,4294967295);form.addRow(text("片张身份","Sheet identity"),self.seed)
         self.process_group,form=self._group("工艺控制","Processing")
         self.process_form=form
-        self.seconds=self._number(form,text("推进时间 s","Advance time s"),30,0,7200)
+        initial_seconds = 30.
+        if kind == 'peel':
+            from film_foundry.app.material_reference import reference_operations
+            steps = dict(reference_operations(kind, self.session.module, default))
+            initial_seconds = steps['advance']['seconds']
+        self.seconds=self._number(form,text("推进时间 s","Advance time s"),initial_seconds,0,7200)
         self.process_controls={}
         if kind!="plate":
             self.direction=QtWidgets.QComboBox()
@@ -282,6 +295,12 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         from film_foundry.ui.preferences import load_preferences
         self.status=QtWidgets.QLabel();self.status.setWordWrap(True);right_layout.addWidget(self.status)
         self.body_choice=QtWidgets.QComboBox();right_layout.addWidget(self.body_choice)
+        if kind=='peel' and not getattr(self,'_planning_batch',False):
+            row=QtWidgets.QHBoxLayout();right_layout.addLayout(row)
+            self.recover_button=QtWidgets.QPushButton(text('回收负片…','Recover negative…'))
+            self.recover_button.clicked.connect(self.open_recovery);row.addWidget(self.recover_button)
+            self.contact_button=QtWidgets.QPushButton(text('用回收负片印相…','Contact print from negative…'))
+            self.contact_button.clicked.connect(self.contact_print);row.addWidget(self.contact_button)
         self.viewer=ComparisonView();right_layout.addWidget(self.viewer,1)
         from film_foundry.ui.material_inspector import MaterialInspector
         self.inspector=MaterialInspector(self,OPERATIONS);right_layout.addWidget(self.inspector)
@@ -318,6 +337,8 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         self.workflow.set_layout(mode)
         from film_foundry.ui.stage_button import sync_tab_titles
         sync_tab_titles(self)
+        if self._material_frozen:
+            self._sync_material_selection()
         if hasattr(self,'layout_memory'):self.layout_memory.apply('workspace')
         self.layout_button.setText(text("单侧布局","Compact") if mode=="compact" else text("双侧布局","Studio"))
         self.layout_button.setToolTip(text('切换单侧分页 / 左材料右工艺','Switch compact tabs / materials left, processing right'))
@@ -364,12 +385,23 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
             if index>=0:self.border_choice.setCurrentIndex(index)
         self._saved_view_controls=self.conditions();self._saved_result_view=view
 
-    def _submit(self,action,label,render=True,body_index=None,restore_controls=False,preview=None):
+    def _submit(self,action,label,render=True,body_index=None,restore_controls=False,preview=None,*,display_rotation=None):
         if self.busy:return False
-        if not getattr(self,'_observing',False):self._last_observation_key=None
+        observing=getattr(self,'_observing',False)
+        self._display_rotation=display_rotation is not None
+        cancel=CancelFlag() if render and not self._display_rotation else None
+        if cancel is not None and not self.isVisible():cancel.cancel()
+        self._observation_cancel=cancel
+        check=WorkflowControl(cancel_requested=cancel.requested).check_cancel if cancel is not None else None
+        if not observing and not self._display_rotation:self._last_observation_key=None
         self.edit_tools.before_submit()
         self._restore_after_load=restore_controls
-        self.preview_timer.stop();self.busy=True;self.last_error=None;self._sync();self.progress.show();self.status.setText(label)
+        self.preview_timer.stop();self.busy=True;self.last_error=None;self._sync()
+        if observing:self.inspector.observation_notice.pending()
+        else:
+            self.inspector.observation_notice.dismiss()
+            if not self._display_rotation:self.progress.show()
+            self.status.setText(label)
         self.edit_tools.sync()
         if getattr(self,'optical_panel',None) is not None:self.optical_panel.setEnabled(False)
         view=self.conditions();index=max(0,self.body_choice.currentIndex()) if body_index is None else body_index
@@ -377,33 +409,76 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         from film_foundry.ui.work_preview_history import prepare_material
         self._history_preview_request=prepare_material(self,index) if render else None
         self._render_view_settings=view
+        self._render_inspection=self._inspection_key()
+        source_ref=self.edit_tools.source_ref if self.viewer.original is not None else None
         def work():
-            action()
             from copy import deepcopy
+            from film_foundry.ui.material_edit_tools import display_image,source_display_image
+            if display_rotation is not None:
+                frames=display_rotation()
+                action()
+                return frames,deepcopy(self.session.scan_adjustments)
+            action()
             scan=deepcopy(self.session.scan_adjustments)
-            image=(preview() if preview is not None else self.session.preview(view,index)) if render else None
-            return image,scan
-        future=self.pool.submit(preview_budget.run, Priority.INTERACTIVE, work)
+            source=None
+            image=None
+            if render and not cancel.requested():
+                # Hiding the page may cancel this display scan, after the operation has committed.
+                try:
+                    with cancellation_scope(check):
+                        check()
+                        photo=self.session.image
+                        if photo is not None and (source_ref is None or source_ref() is not photo):
+                            turns=scan.get('rotation_quarters',0)
+                            source=(id(photo),turns,source_display_image(photo,turns))
+                        if self.session.state is not None or self.session.group is not None:
+                            check()
+                            observed=preview() if preview is not None else self.session.preview(view,index)
+                            if observed is not None:
+                                check()
+                                image=display_image(observed)
+                except WorkflowCancelled:
+                    if not cancel.requested():raise
+            return (image,source),scan
+        future=self.pool.submit(preview_budget.run, Priority.INTERACTIVE, work, check=check if observing else None)
         def done(task):
             try:
                 result,scan=task.result();error=None
                 if self._history_preview_request is not None:self._history_preview_request['scan']=scan
             except Exception as exc:
-                from film_foundry.app.crash_journal import record_exception
-                record_exception('Material operation: '+label,exc)
-                result=None;error=str(exc)
+                result=None
+                if observing and cancel.requested() and isinstance(exc,WorkflowCancelled):
+                    error=None
+                else:
+                    from film_foundry.app.crash_journal import record_exception
+                    record_exception('Material operation: '+label,exc)
+                    error=str(exc)
             self.signals.done.emit(result,error,label)
         future.add_done_callback(done);return True
 
     @QtCore.Slot(object,object,str)
-    def _completed(self,image,error,label):
+    def _completed(self,frames,error,label):
+        image,source=frames if frames is not None else (None,None)
         observing=getattr(self,'_observing',False);self._observing=False
-        stale=observing and getattr(self,'_active_observation_key',None)!=self._observation_key()
+        cancel=self._observation_cancel
+        self._observation_cancel=None
+        deferred=cancel is not None and cancel.requested()
+        stale=deferred or (observing and self._active_observation_key!=self._observation_key())
         if image is not None and getattr(self,'_render_view_settings',None)!=self.conditions():stale=True
         if observing and error is None and not stale:self._last_observation_key=self._active_observation_key
         self.busy=False;self.progress.hide();self.last_error=error
+        if not stale or error or not self.isVisible():self.inspector.observation_notice.dismiss()
         if getattr(self,'optical_panel',None) is not None:self.optical_panel.setEnabled(True)
         if error is None and self._restore_after_load:self._restore_controls()
+        rotated=False
+        if source is not None and not deferred:
+            source_id,turns,picture=source
+            if source_id==id(self.session.image) and turns==self.session.scan_adjustments.get('rotation_quarters',0):
+                fresh=self.session.state is None and self.session.group is None
+                if self._display_rotation:
+                    self.edit_tools.present_rotation(picture,image,turns)
+                    rotated=True
+                else:self.edit_tools.sync_source(as_result=fresh,prepared=picture)
         self._sync()
         selection=getattr(self,'_catalog_body_selection',None)
         if error is None and selection is not None:
@@ -416,14 +491,22 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
                 self._apply_result_view(loaded)
                 self.body_choice.setCurrentIndex(min(self._preview_body_index,self.body_choice.count()-1))
                 self.request_preview()
-        if image is not None and not stale and (self.session.state is not None or self.session.group is not None):
-            if self.body_choice.count():
-                self.body_choice.blockSignals(True);self.body_choice.setCurrentIndex(min(self._preview_body_index,self.body_choice.count()-1));self.body_choice.blockSignals(False)
-            self.viewer.show_array(image)
+        has_medium=self.session.state is not None or self.session.group is not None
+        publish=has_medium and image is not None and not stale
+        if has_medium and self.body_choice.count() and (publish or (deferred and not observing and error is None)):
+            with QtCore.QSignalBlocker(self.body_choice):
+                self.body_choice.setCurrentIndex(min(self._preview_body_index,self.body_choice.count()-1))
+        if publish:
+            if not rotated:self.viewer.show_pixmap(QtGui.QPixmap.fromImage(image))
             self.inspector.probe.publish(self._preview_body_index,self._render_view_settings)
             from film_foundry.ui.work_preview_history import publish_material
             if not self.edit_tools.restoring and not self._restore_after_load:
                 publish_material(self,getattr(self,'_history_preview_request',None),label)
+                if (not observing and self._render_inspection==self._inspection_key()
+                        and self._preview_body_index==max(0,self.body_choice.currentIndex())
+                        and self._history_preview_request['scan']==self.session.scan_adjustments
+                        and self._render_view_settings==self.conditions()):
+                    self._last_observation_key=self._observation_key()
         self._history_preview_request=None
         self.preview_history.synchronize()
         self.inspector.sync()
@@ -434,14 +517,14 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
             restore_presentation(self,draft)
         self.edit_tools.completed()
         if error:self.status.setText(text("操作失败：","Operation failed: ")+error)
-        elif image is None:self.status.setText(self.status.text()+"\n"+text("已保存","Saved"))
+        elif image is None and cancel is None:self.status.setText(self.status.text()+"\n"+text("已保存","Saved"))
         if error is None and getattr(self,'_planning_batch',False):
             from film_foundry.ui.material_batch_io import show_report
             show_report(self)
         if self._closing:self.close()
         elif stale or getattr(self,'_view_pending',False):
             self._view_pending=True
-            if self.isVisible():self.preview_timer.start(0)
+            if self.isVisible():self.preview_timer.start()
 
     def _restore_controls(self):
         state=self.session.state
@@ -497,7 +580,8 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         session=self.session;state=session.state;group=session.group
         self.processing_bar.sync()
         self._sync_recipe_actions()
-        self.file_bar.setEnabled(not self.busy);self.body_choice.setEnabled(not self.busy);self.view_group.setEnabled(not self.busy or getattr(self,'_observing',False))
+        viewing=not self.busy or getattr(self,'_observing',False)
+        self.file_bar.setEnabled(not self.busy);self.body_choice.setEnabled(viewing);self.view_group.setEnabled(viewing)
         self.material_group.setEnabled(not self.busy)
         editable=not self.busy and ((state is None and group is None) or getattr(self,'_planning_batch',False))
         planning=state is None and group is None
@@ -564,10 +648,16 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         if ids!=new_ids:
             self.body_choice.blockSignals(True);self.body_choice.clear()
             names={"receiver":text("接收片","Receiver"),"donor_residue":text("供体残片（非保证可用负片）","Donor residue (not a guaranteed negative)"),
-                   "integral_print":text("完整即显照片","Sealed instant print"),"silver_plate":text("银版","Silver plate"),"silver_negative":text("黑白负片 · 透射观看","B&W negative · transmission")}
+                   "integral_print":text("完整即显照片","Sealed instant print"),"silver_plate":text("银版","Silver plate"),"silver_negative":text("撕拉片回收负片 · 透射","Recovered peel-apart negative · transmission")}
             for body in group.bodies if group else ():self.body_choice.addItem(names.get(body.role,body.role),(body.body_id,body.role))
             self.body_choice.blockSignals(False)
         self.body_choice.setVisible(count>1)
+        if hasattr(self,'recover_button'):
+            self.recover_button.setVisible('recover_negative' in session.operations or 'clear_negative' in session.operations)
+            self.recover_button.setEnabled(not self.busy)
+            self.recover_button.setText(text('继续刷洗负片…','Continue brushing…') if state and state.stage=='cleared' else text('回收负片…','Recover negative…'))
+            self.contact_button.setVisible(any(role=='silver_negative' for _,role in new_ids))
+            self.contact_button.setEnabled(not self.busy)
         self.save_buttons['body'].setVisible(self.kind=='peel')
         self.save_buttons['products'].setText(text('保存关联片体','Save related bodies') if self.kind=='peel' else text('保存最终介质','Save final medium'))
         present=state is not None or group is not None
@@ -594,14 +684,15 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         from film_foundry.ui.material_controls import sync_source_preview
         sync_source_preview(self)
 
-    def _operation_parameters(self,operation):
+    def _operation_parameters(self,operation,*,fresh=False):
+        state=None if fresh else self.session.state
         params={}
         if operation in self.operation_controls:
             params={k:c.currentData() if isinstance(c,QtWidgets.QComboBox) else c.value() for k,c in self.operation_controls[operation].items()}
-            if self.kind=='peel' and self.session.state is not None:
-                if operation=='peel' and self.session.state.schema_version<4:params={}
-                if operation=='clean' and (self.session.state.schema_version<4 or self.session.state.stage=='exposed'):params={'strength':params['strength']}
-            if self.kind=='plate' and self.session.state is not None and self.session.state.schema_version<3:
+            if self.kind=='peel' and state is not None:
+                if operation=='peel' and state.schema_version<4:params={}
+                if operation=='clean' and (state.schema_version<4 or state.stage=='exposed'):params={'strength':params['strength']}
+            if self.kind=='plate' and state is not None and state.schema_version<3:
                 params={'amount':params['amount']} if operation=='gild' else {}
             if operation=='load_gilding' and self.gold_intent['enabled'].isChecked():
                 from film_foundry.app.plate_gold_intent import gold_supply_parameters
@@ -612,14 +703,14 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
                     light_protection=params['light_protection'],ambient_light=params['ambient_light'])
         elif operation=='handling':
             params={k:c.currentData() if isinstance(c,QtWidgets.QComboBox) else c.value() for k,c in self.finish_controls.items()}
-            if self.kind=='peel' and self.session.state is not None and self.session.state.schema_version<4:params.pop('target',None)
+            if self.kind=='peel' and state is not None and state.schema_version<4:params.pop('target',None)
         elif operation=='clear_negative':params={k:c.value() for k,c in self.clearing_controls.items()}
         elif operation in ("advance","develop"):params={"seconds":self.seconds.value()}
         elif operation=="spread":
             params={k:c.value() for k,c in self.process_controls.items()}|{"direction":self.direction.currentData()}|{k:c.value() for k,c in self.defect_controls.items()}
-            if self.kind == 'integral' and self.session.state is not None and self.session.state.schema_version < 4:
+            if self.kind == 'integral' and state is not None and state.schema_version < 4:
                 params.pop('shield_seconds', None)
-            if self.session.state is not None and self.session.state.schema_version<(5 if self.kind=='peel' else 4):params.pop('reagent_load',None)
+            if state is not None and state.schema_version<(5 if self.kind=='peel' else 4):params.pop('reagent_load',None)
             elif self.shortage_enabled.isChecked():
                 from film_foundry.app.transfer_intent import reagent_shortage_parameters
                 params.update(reagent_shortage_parameters(strength=self.shortage_strength.value()))
@@ -662,34 +753,50 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         self.session.run_standard(material, seed, overrides, on_step=self.signals.step.emit)
         self.signals.step.emit(0, 0, '')
 
+    def _standard_plan(self,material):
+        from film_foundry.app.material_reference import reference_operations
+        steps=reference_operations(self.kind,self.session.module,self.session.material_type(**material))
+        return [(op,defaults | self._operation_parameters(op,fresh=True)) for op,defaults in steps]
+
     def run_standard(self):
         if self.busy or self.session.state is not None or self.session.group is not None or self.session.image is None:return False
         if not self.processing_bar.source_ready():return False
-        from film_foundry.app.material_reference import reference_operations
-        material={k:c.currentData() if isinstance(c,QtWidgets.QComboBox) else c.value() for k,c in self.material_controls.items()}
-        steps=reference_operations(self.kind,self.session.module,self.session.material_type(**material))
-        overrides={op:self._operation_parameters(op) for op,_ in steps};seed=int(self.seed.value())
+        material=self.material_values()
+        overrides=dict(self._standard_plan(material));seed=int(self.seed.value())
         return self._submit(lambda:self._run_standard_steps(material,seed,overrides),text('执行标准步骤…','Running reference steps…'),body_index=0)
 
     def request_preview(self,*_):
         if getattr(self,'_test_strip_dialog',None) is not None:return
         if not self.isVisible():self._view_pending=True;return
         if self.busy:
-            if getattr(self,'_observing',False):self._view_pending=True
+            if getattr(self,'_observing',False) and self._active_observation_key!=self._observation_key():
+                self._view_pending=True
+                self._observation_cancel.cancel()
         elif not self.preview_timer.isActive():self.preview_timer.start()
 
     def refresh_preview(self):
-        if getattr(self,'_test_strip_dialog',None) is not None:return
+        if getattr(self,'_test_strip_dialog',None) is not None:
+            self.inspector.observation_notice.dismiss()
+            return
+        if not self.isVisible():self._view_pending=True;return
         if self.busy:
             if getattr(self,'_observing',False):self._view_pending=True
             return
-        if self.session.state is not None or self.session.group is not None:
+        missing_source=not self.edit_tools.source_current()
+        if missing_source or self.session.state is not None or self.session.group is not None:
             key=self._observation_key()
-            if key==getattr(self,'_last_observation_key',None):
+            if not missing_source and key==getattr(self,'_last_observation_key',None):
+                self.inspector.observation_notice.dismiss()
                 self._view_pending=False;return
             self._active_observation_key=key
             self._observing=True;self._view_pending=False
             self._submit(lambda:None,text("更新观看…","Updating view…"))
+        else:
+            self._view_pending=False
+            self.inspector.observation_notice.dismiss()
+
+    def _inspection_key(self):
+        return self.inspection.currentData() if hasattr(self,'inspection') else 'image'
 
     def _observation_key(self):
         from dataclasses import asdict
@@ -697,13 +804,17 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         session=self.session
         return (id(session.state),id(session.group),id(session.image),asdict(self.conditions()),
                 deepcopy(session.scan_adjustments),max(0,self.body_choice.currentIndex()),
-                self.inspection.currentData() if hasattr(self,'inspection') else 'image')
+                self._inspection_key())
 
     def showEvent(self,event):
         super().showEvent(event)
-        if getattr(self,'_view_pending',False) and not self.busy:self.preview_timer.start(0)
+        if getattr(self,'_view_pending',False) and not self.busy:self.preview_timer.start()
 
     def hideEvent(self,event):
+        if hasattr(self,'inspector'):self.inspector.observation_notice.dismiss()
+        if getattr(self,'_observation_cancel',None) is not None:
+            self._observation_cancel.cancel()
+            self._view_pending=True
         if hasattr(self,'preview_timer') and self.preview_timer.isActive():
             self.preview_timer.stop();self._view_pending=True
         super().hideEvent(event)
@@ -751,6 +862,76 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,text('选择最终介质','Choose a final medium'),'','Material (*.npz)')
         if path:self.choose_optical_source(path)
 
+    def open_recovery(self):
+        if self.busy:return
+        state=self.session.state
+        from film_foundry.ui.inline_editor import present_inline_editor
+        if 'recover_negative' not in self.session.operations:
+            if 'clear_negative' in self.session.operations:
+                dialog=QtWidgets.QDialog(self);dialog.setWindowTitle(text('回收撕拉负片','Recover peel-apart negative'))
+                layout=QtWidgets.QVBoxLayout(dialog)
+                layout.addWidget(QtWidgets.QLabel(text('此旧版材料支持整片快速清除。','This legacy material supports whole-sheet quick cleaning.')))
+                buttons=QtWidgets.QDialogButtonBox()
+                buttons.addButton(text('快速清除并收下负片','Quick clean and keep'),QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)
+                buttons.addButton(text('取消','Cancel'),QtWidgets.QDialogButtonBox.ButtonRole.RejectRole)
+                layout.addWidget(buttons);buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject)
+                return present_inline_editor(self.centralWidget(),dialog,lambda:self._submit(
+                    lambda:self.session.process('clear_negative'),text('回收撕拉负片','Recover peel-apart negative'),body_index=1))
+            return
+        from film_foundry.ui.peel_recovery import RecoveryDialog
+        self.preview_timer.stop()
+        dialog=RecoveryDialog(state,self)
+        def keep():
+            if self.session.state is state and dialog.canvas.actions:
+                actions=list(dialog.canvas.actions)
+                if getattr(dialog,'proof_stock',None):
+                    self._recovery_proof_stock=(state.group_id,dialog.proof_stock)
+                self._submit(lambda:self.session.process('recover_negative',{'actions':actions}),
+                             text('回收撕拉负片','Recover peel-apart negative'),body_index=1)
+        return present_inline_editor(self.centralWidget(),dialog,keep)
+
+    def contact_print(self):
+        if self.busy or not self.session.group:return
+        from film_foundry.ui.inline_editor import present_inline_editor
+        from film_foundry.ui.optical_source_panel import OpticalSourcePanel
+        from film_foundry.ui.material_checkpoints import publish_page
+        from film_foundry.ui.recovery_paper import PaperSetup, show_contact_proof
+        group=self.session.group
+        body=next((b for b in group.bodies if b.role=='silver_negative' and b.usable_negative),None)
+        if body is None:return
+        name=text('撕拉片回收负片','Recovered peel-apart negative')
+        original=self.session.source_info.get('name') or self.session.source_name
+        if original:name+=' · '+Path(original).name
+        dialog=QtWidgets.QDialog(self);dialog.setWindowTitle(text('用回收负片印相','Contact print from recovered negative'))
+        layout=QtWidgets.QVBoxLayout(dialog);form=QtWidgets.QFormLayout();layout.addLayout(form)
+        target=QtWidgets.QComboBox()
+        for key,zh,en in [('paper','相纸','Photographic paper'),('cyanotype','蓝晒','Cyanotype'),('platinum','铂钯','Platinum / palladium')]:
+            target.addItem(text(zh,en),key)
+        form.addRow(text('接收材料','Receiving material'),target)
+        donor,previous=getattr(self,'_recovery_proof_stock',(None,None))
+        paper=PaperSetup(dialog,previous if donor==group.group_id else None)
+        layout.addWidget(paper)
+        panel=OpticalSourcePanel(name,[{'role':body.role,'mode':'transmission','body_id':body.body_id}],dialog,source=group,
+                                 paper_settings=lambda:paper.parameters() if target.currentData()=='paper' else None)
+        layout.addWidget(panel)
+        proof=QtWidgets.QPushButton(text('看纸样…','Preview paper print…'))
+        panel.actions.insertWidget(0,proof)
+        proof.clicked.connect(lambda:show_contact_proof(dialog,group,panel))
+        def change_target():
+            paper.setVisible(target.currentData()=='paper')
+            proof.setVisible(target.currentData()=='paper')
+        target.currentIndexChanged.connect(change_target)
+        panel.applied.connect(dialog.accept);panel.cancelled.connect(dialog.reject)
+        def begin():
+            body_id,relay=panel.selection()
+            page=create_material_window(target.currentData())
+            if page.kind=='paper':paper.apply(page)
+            publish_page(self,page,text('负片印相 · ','Contact print · ')+target.currentText())
+            size=page.work_size.value()
+            page._submit(lambda:page.session.open_medium_source(group,name=name,body_id=body_id,relay=relay,long_edge=size),
+                         text('载入负片透射曝光','Load negative transmission exposure'),body_index=0)
+        return present_inline_editor(self.centralWidget(),dialog,begin)
+
     def choose_optical_source(self,path,*,choices=None,body_id=None):
         if self.busy:return False
         from film_foundry.app.optical_cascade import source_choices
@@ -796,12 +977,16 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
     def restart(self,_approved=False):
         if not _approved:return self.replace_work(lambda:self.restart(True))
         previous=self.session;self.session=MaterialLabSession(self.kind)
-        self.session.image=previous.image;self.session.source_name=previous.source_name if previous.image is not None else "";self.session.source_path=previous.source_path
-        self.session.optical_source=previous.optical_source;self.session.optical_body_id=previous.optical_body_id;self.session.optical_relay=previous.optical_relay
-        self.session.optical_reference=previous.optical_reference
-        self.session.source_info=previous.source_info.copy()
+        if previous.image is not None:
+            self.session.image=previous.image
+            self.session.source_name=previous.source_name;self.session.source_path=previous.source_path
+            self.session.optical_source=previous.optical_source;self.session.optical_body_id=previous.optical_body_id
+            self.session.optical_relay=previous.optical_relay;self.session.optical_reference=previous.optical_reference
+            self.session.source_info=previous.source_info.copy()
         self.session.storage_precision=previous.storage_precision
-        self.viewer.source=None;self.viewer._sync_source();self._sync()
+        self.viewer.clear_image()
+        self._unexposed_preview_key = None
+        self._sync()
         if self.session.image is not None:self._submit(lambda:None,text("准备新材料…","Preparing new material…"),body_index=0)
 
     def load_dialog(self):
@@ -832,7 +1017,9 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
                 for controls in (self.operation_controls.get('clean',{}),self.finish_controls):
                     target=controls.get('target')
                     if target is not None:target.setCurrentIndex(target.findData('donor'))
-            if 'clear_negative' in self.session.operations:
+            if 'recover_negative' in self.session.operations and hasattr(self,'recover_button'):
+                self.recover_button.setFocus()
+            elif 'clear_negative' in self.session.operations:
                 self.config_tabs.setCurrentWidget(self.process_group)
                 self.workflow.choice.setCurrentIndex(self.workflow.choice.findData('clear_negative'))
                 self.operation_buttons['clear_negative'].setFocus()
@@ -882,6 +1069,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
                 self._closing=True;strip.reject();event.ignore();return
             strip.reject()
         if self.busy:
+            if self._observation_cancel is not None:self._observation_cancel.cancel()
             self._closing=True;self.status.setText(text("本次操作完成后关闭","Closing after this operation"));event.ignore();return
         self.processing_bar.reload_timer.stop()
         self.preview_timer.stop();self.pool.shutdown(wait=False,cancel_futures=True);self.closed.emit();event.accept()

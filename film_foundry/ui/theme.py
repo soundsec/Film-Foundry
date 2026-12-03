@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from film_foundry.ui.color_schemes import Theme, THEMES, THEME_KEYS, custom_theme, selection_rule, text_on
 from film_foundry.ui.preferences import load_preferences
+from film_foundry.ui.typography import role_size, ui_px
 
 
 _active_theme: str | None = None
@@ -39,13 +40,14 @@ def stylesheet(t: Theme) -> str:
         QWidget:disabled {{color:{t.disabled};}}
         QLabel {{background:transparent;}}
         QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox, QTextEdit, QPlainTextEdit {{
-            background:{t.input}; color:{text_on(t.input)}; border:1px solid {t.border}; padding:3px 5px;
+            background:{t.input}; color:{text_on(t.input)}; border:1px solid {t.border}; padding:{ui_px(3)}px {ui_px(5)}px;
             selection-background-color:{t.accent}; selection-color:{text_on(t.accent)};
         }}
         QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus,
         QTextEdit:focus, QPlainTextEdit:focus {{border-color:{t.accent};}}
         QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button,
-        QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{border:0; width:15px;}}
+        QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{border:0; width:19px;}}
+        QAbstractSpinBox, QComboBox {{padding-right:21px;}}
         QComboBox::drop-down:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hover,
         QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
@@ -65,9 +67,9 @@ def stylesheet(t: Theme) -> str:
         QCheckBox::indicator:disabled {{border-color:{t.disabled}; background:{t.surface};}}
         QCheckBox::indicator:checked:disabled {{background:{t.disabled}; image:url("{assets}/check_{disabled_mark}.svg");}}
         QCheckBox::indicator:indeterminate:disabled {{background:{t.disabled}; image:url("{assets}/partial_{disabled_mark}.svg");}}
-        QPushButton {{background:{t.button}; color:{text_on(t.button)}; border:1px solid {t.border}; padding:5px 9px;}}
+        QPushButton {{background:{t.button}; color:{text_on(t.button)}; border:1px solid {t.border}; padding:{ui_px(5)}px {ui_px(9)}px;}}
         QToolButton, QWidget#commandBar QPushButton, QPushButton[toolbarAction="true"] {{
-            background:transparent; color:{t.text}; border:1px solid transparent; padding:4px 6px;
+            background:transparent; color:{t.text}; border:1px solid transparent; padding:{ui_px(4)}px {ui_px(6)}px;
         }}
         QPushButton:hover, QToolButton:hover, QWidget#commandBar QPushButton:hover,
         QPushButton[toolbarAction="true"]:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
@@ -77,7 +79,7 @@ def stylesheet(t: Theme) -> str:
         QPushButton[toolbarAction="true"]:focus {{border-color:{t.accent};}}
         QPushButton:disabled, QToolButton:disabled {{background:{t.surface}; color:{t.disabled}; border:1px solid transparent;}}
         QWidget#commandBar QPushButton:disabled {{border-color:transparent; color:{t.disabled};}}
-        QToolButton#stageEndpoint {{background:{t.surface}; color:{text_on(t.surface)}; padding:1px 3px;}}
+        QToolButton#stageEndpoint {{background:{t.surface}; color:{text_on(t.surface)}; border:1px solid {t.border}; padding:1px 3px;}}
         QToolButton#stageEndpoint::menu-button {{border:0; width:12px;}}
         QToolButton#stageEndpoint::menu-arrow {{image:url("{assets}/chevron_down.svg"); width:8px; height:5px;}}
         QToolButton#stageEndpoint:checked {{background:{t.selected}; color:{text_on(t.selected)}; border-color:{t.border};}}
@@ -85,8 +87,17 @@ def stylesheet(t: Theme) -> str:
         QToolButton#stageEndpoint:disabled {{color:{t.disabled};}}
         QToolButton::menu-indicator {{subcontrol-position:right bottom;}}
         QWidget#commandBar {{background:{t.surface}; color:{text_on(t.surface)}; border-bottom:1px solid {t.border};}}
+        QWidget#commandBar QPushButton, QWidget#commandBar QToolButton {{border-right:1px solid {t.border};}}
+        QPushButton[toolbarAction="true"], QToolButton[toolbarAction="true"] {{
+            background:{t.button}; color:{text_on(t.button)}; border:1px solid {t.border}; padding:3px 6px;
+        }}
+        QAbstractButton[toolbarAction="true"]:hover {{background:{t.hover}; border-color:{t.muted};}}
+        QAbstractButton[toolbarAction="true"]:checked, QAbstractButton[toolbarAction="true"]:focus {{border-color:{t.accent};}}
         QWidget#commandBar QLabel, QWidget#commandBar QAbstractButton {{color:{text_on(t.surface)};}}
         QWidget#commandBar QToolButton:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
+        QWidget#commandBar QPushButton#libraryHome:enabled {{background:{t.accent}; color:{text_on(t.accent)}; border:1px solid {edge};}}
+        QWidget#commandBar QPushButton#libraryHome:hover {{background:{accent_hover}; color:{text_on(accent_hover)};}}
+        QWidget#commandBar QPushButton#libraryHome:focus {{border-color:{text_on(t.accent)};}}
         QGroupBox {{font-weight:600; border:0; border-top:1px solid {t.border};
                     margin-top:1em; padding-top:0.45em;}}
         QGroupBox[title=""] {{border:0; margin:0; padding:0;}}
@@ -99,7 +110,7 @@ def stylesheet(t: Theme) -> str:
         QToolButton#sectionToggle:focus {{border-color:{t.accent};}}
         QListWidget, QTreeWidget {{background:{t.surface}; color:{text_on(t.surface)}; border:0;}}
         QAbstractItemView {{selection-background-color:{t.selected}; selection-color:{text_on(t.selected)};}}
-        QListWidget::item {{padding:6px 8px;}}
+        QListWidget::item {{padding:{ui_px(6)}px {ui_px(8)}px;}}
         QListWidget#checkpointSteps::item {{padding:2px 8px;}}
         QTreeWidget::item {{padding:4px;}}
         QListWidget::item:hover, QTreeWidget::item:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
@@ -107,11 +118,11 @@ def stylesheet(t: Theme) -> str:
         QListWidget#workbenchNavigation::item {{border-left:2px solid transparent; padding:8px 10px;}}
         QListWidget#workbenchNavigation::item:selected {{border-left-color:{t.accent}; font-weight:600;}}
         QMenu {{background:{t.surface}; color:{text_on(t.surface)}; border:1px solid {t.border}; padding:2px;}}
-        QMenu::item {{padding:6px 22px;}}
+        QMenu::item {{padding:{ui_px(6)}px {ui_px(22)}px;}}
         QMenu::item:selected {{background:{t.selected}; color:{text_on(t.selected)};}}
         QMenu::item:disabled {{color:{t.disabled};}}
         QMenu::separator {{height:1px; background:{t.border}; margin:3px 5px;}}
-        QLabel#materialPageTitle {{font-size:18px; font-weight:600; padding:0 4px;}}
+        QLabel#materialPageTitle {{font-size:{role_size("heading")}px; font-weight:600; padding:0 4px;}}
         QLabel#pageTitle {{padding:2px 0;}}
         QLabel#sectionNote, QLabel#launcherNote {{color:{t.muted};}}
         QLabel#sectionTitle {{font-weight:600;}}
@@ -141,14 +152,19 @@ def stylesheet(t: Theme) -> str:
         QTabBar::tab:hover, QToolButton#editorTab:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
         QTabBar::tab:selected, QToolButton#editorTab:checked {{background:{t.background}; border-bottom-color:{t.accent}; color:{t.text};}}
         QTabBar::tab:disabled, QToolButton#editorTab:disabled {{color:{t.disabled};}}
+        QTabBar::scroller {{width:{ui_px(42)}px;}}
+        QTabBar QToolButton {{background:{t.surface}; border:1px solid {t.border}; padding:0;}}
+        QTabBar QToolButton:hover {{background:{t.hover};}}
         QToolButton#editorTab:focus {{background:{t.selected}; color:{text_on(t.selected)};}}
         QToolBox::tab {{background:{t.surface}; color:{text_on(t.surface)}; border:0; border-bottom:1px solid {t.border};
                         padding:0 8px; min-height:26px; text-align:left;}}
         QToolBox::tab:selected {{color:{text_on(t.surface)}; border-bottom-color:{t.accent}; font-weight:600;}}
         QScrollArea {{border:0;}}
-        QSlider::groove:horizontal {{height:2px; background:{t.border};}}
+        QSlider:horizontal {{min-height:20px;}}
+        QSlider::groove:horizontal {{height:4px; background:{t.border};}}
         QSlider::sub-page:horizontal {{background:{t.accent};}}
-        QSlider::handle:horizontal {{background:{t.text}; border:1px solid {t.surface}; width:6px; margin:-5px 0;}}
+        QSlider::handle:horizontal {{background:{t.text}; border:1px solid {t.surface}; width:12px; margin:-6px 0;}}
+        QSlider:focus::handle:horizontal {{border-color:{t.accent};}}
         QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {{background:{t.accent};}}
         QSlider::handle:horizontal:disabled, QSlider::sub-page:horizontal:disabled {{background:{t.disabled};}}
         QLabel#editorHeading {{font-weight:600; border-bottom:1px solid {t.border}; padding:5px 0;}}
@@ -179,6 +195,69 @@ def stylesheet(t: Theme) -> str:
     """
 
 
+class _DesktopStyle(QtWidgets.QProxyStyle):
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QtWidgets.QStyle.StyleHint.SH_ComboBox_Popup:return 0
+        if hint == QtWidgets.QStyle.StyleHint.SH_ToolTip_WakeUpDelay:return 1200
+        if hint == QtWidgets.QStyle.StyleHint.SH_ToolTip_FallAsleepDelay:return 0
+        return super().styleHint(hint,option,widget,returnData)
+
+
+class _DesktopInteractions(QtCore.QObject):
+    def eventFilter(self, target, event):
+        if (event.type()==QtCore.QEvent.Type.Show and isinstance(target,QtWidgets.QDialog)
+                and target.isWindow() and not target.isMaximized() and not target.isFullScreen()):
+            # Leave space for native decorations and the taskbar, including on a second monitor.
+            available=target.screen().availableGeometry()
+            frame=target.frameGeometry().size()-target.size()
+            limit=available.size()-frame.expandedTo(QtCore.QSize(8,38))
+            initial=target.size().boundedTo(limit).expandedTo(target.minimumSizeHint())
+            if initial!=target.size():
+                target.resize(initial)
+        if event.type()==QtCore.QEvent.Type.ToolTip and not self.parent().property('hoverHelp'):
+            event.accept()
+            return True
+        if (event.type()==QtCore.QEvent.Type.Show and isinstance(target,QtWidgets.QWidget)
+                and target.windowType()==QtCore.Qt.WindowType.Popup):
+            combo=target.parentWidget()
+            if isinstance(combo,QtWidgets.QComboBox) and combo.view().window() is target:
+                self.anchor_choices(combo,target)
+        return False
+
+    @staticmethod
+    def anchor_choices(combo,popup):
+        anchor=combo.mapToGlobal(QtCore.QPoint(0,combo.height()))
+        display=QtGui.QGuiApplication.screenAt(combo.mapToGlobal(combo.rect().center())) or combo.screen()
+        screen=display.availableGeometry()
+        room=screen.bottom()+1-anchor.y()
+        row_height=max(combo.fontMetrics().height(),combo.view().sizeHintForRow(combo.currentIndex()))+4
+        if room < row_height:
+            # At the bottom of a scrollable form, expose enough of the form
+            # beneath the control for a selectable row.
+            parent=combo.parentWidget()
+            while parent is not None:
+                if isinstance(parent,QtWidgets.QScrollArea):
+                    bar=parent.verticalScrollBar()
+                    bar.setValue(bar.value()+max(0,row_height-room))
+                    anchor=combo.mapToGlobal(QtCore.QPoint(0,combo.height()))
+                    room=screen.bottom()+1-anchor.y()
+                    if room>=row_height:break
+                parent=parent.parentWidget()
+        height=max(1,min(room,popup.height()))
+        popup.setMinimumSize(0,0)
+        popup.setGeometry(anchor.x(),anchor.y(),combo.width(),height)
+        combo.view().scrollTo(combo.view().currentIndex(),QtWidgets.QAbstractItemView.ScrollHint.EnsureVisible)
+        if room < row_height:
+            def no_space():
+                from film_foundry.ui.curve_editor import text
+                combo.hidePopup()
+                combo.setFocus()
+                QtWidgets.QToolTip.showText(combo.mapToGlobal(combo.rect().topLeft()),
+                    text('下方空间不足。可用方向键选择，或上移窗口后展开。',
+                         'Use the arrow keys to choose, or move the window up to open the list.'),combo)
+            QtCore.QTimer.singleShot(0,combo,no_space)
+
+
 def apply_theme(name: str, app: QtWidgets.QApplication | None = None) -> None:
     global _active_theme, _active_colors
     if name not in THEME_KEYS:
@@ -187,7 +266,11 @@ def apply_theme(name: str, app: QtWidgets.QApplication | None = None) -> None:
         from film_foundry.ui.qt import _application
         app = _application()
     if not app.property("film_foundry_theme_initialized"):
-        app.setStyle("Fusion")
+        from film_foundry.app.desktop_settings import load_settings
+        app.setProperty('hoverHelp',load_settings()['hover_help'])
+        app._hover_filter=_DesktopInteractions(app)
+        app.installEventFilter(app._hover_filter)
+        app.setStyle(_DesktopStyle("Fusion"))
     _active_theme = name
     _active_colors = t = _resolve(name)
     palette = QtGui.QPalette()

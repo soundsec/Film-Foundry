@@ -11,8 +11,8 @@
 | [Android 翻译与移植](../android/TRANSLATING.md) | 运行时导入 JSON 译本、复用桌面词条或随自定义 APK 分发 |
 | [材料、工艺与参数参考](REFERENCE.md) · [English](REFERENCE.en.md) | 统一材料模型、参数字典、光谱、事故、分色 HSL、性能与借鉴来源 |
 | [效果展示与配方](SHOWCASE.md) · [English](SHOWCASE.en.md) | [胶片感色](SHOWCASE.md#film-stocks)、[彩卷滤镜](SHOWCASE.md#lens-filters)、[黑白色镜](SHOWCASE.md#silver-filters)、[即时片、版材与印相](SHOWCASE.md#materials) |
-| [更新记录](CHANGELOG.md) · [English](CHANGELOG.en.md) | 当前开发快照、桌面 0.4.0、Android 0.1.0 与历史版本变更 |
+| [更新记录](CHANGELOG.md) · [English](CHANGELOG.en.md) | 桌面 0.5.0、Android 0.2.0 与历史版本变更 |
 | [手机指南](MOBILE_GUIDE.md) · [English](MOBILE_GUIDE.en.md) | Android 装卷、拍摄、冲洗、观片、扫描与资源管理 |
-| [手机图文介绍](MOBILE_SHOWCASE.md) · [English](MOBILE_SHOWCASE.en.md) | 手机工作流、文字打印、合成效果、图库、输出与支持范围 |
+| [手机图文介绍](MOBILE_SHOWCASE.md) · [English](MOBILE_SHOWCASE.en.md) | 胶卷工作流、单张材料样张、扫描与图库 |
 
-长文档顶部均附有章节目录。项目概览见[首页](../README.md)，授权与算法署名见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+[项目许可与第三方署名](../THIRD_PARTY_NOTICES.md)。

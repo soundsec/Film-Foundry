@@ -516,6 +516,8 @@ class DevelopRecipeConfig:
     dye_coupling_efficiency: float = 1.0
     auxiliary_removal: float = 1.0
     process_layer_balance: Vector3 = (1.0, 1.0, 1.0)
+    exposure_occlusion_insect_shape: dict | None = None
+    exposure_occlusion_insect_size: str = 'normal'
 
 
 # Legacy alias for older presets/tests. New code should use DevelopRecipeConfig;
@@ -630,6 +632,7 @@ class ExposureConfig:
     lens_filter: dict | None = None
     film_side: str = "emulsion"
     rear_optics: dict | None = None
+    invert_photo: bool = False
 
 
 @dataclass(slots=True)
@@ -714,7 +717,7 @@ class ProcessingConfig:
     # Native FP32 wet-front arithmetic in draft/standard; high keeps FP64.
     # Independent of archive precision. 'float64' explicitly opts out.
     contact_precision: str = "auto"
-    layered_response: bool = field(default=True, kw_only=True)
+    layered_response: bool = field(default=False, kw_only=True)
     independent_coating_grain: bool = field(default=False, kw_only=True)
     # A formation-only model choice, independent of scanner interpretation.
     reduced_profile: str = "builtin_reduced_fast_v4"
@@ -818,6 +821,12 @@ class FilmBorderConfig:
     lettering_size: str = "format_mm"
     transport_axis: str = "format"
     factory_repeat: str = "stock_frame"
+    sprocket_wear: float = 0.0  # Fractional emulsion loss at the transport-facing lips.
+    rebate_glow_model: str = "edge_scatter_v2"
+    rebate_pattern_seed: int | None = None  # Frozen at exposure for repeatable local edge variation.
+    imprint_gate_locked: bool = True
+    imprint_source_orientation: int = 1  # EXIF transform applied by the source decoder.
+    imprint_pair_gate: str | None = None  # Exposure window on a composed half-frame pair.
 
 
 @dataclass(slots=True)
@@ -927,6 +936,11 @@ class DarkroomConfig:
         film_data.setdefault("monochrome_exposure_model", _unversioned_monochrome_exposure(film_data))
         chemistry_data = section("chemistry")
         chemistry_data.update(section("develop"))
+        from film_foundry.contracts.insect_silhouette import insect_scale
+        insect_scale(chemistry_data.get('exposure_occlusion_insect_size', 'normal'))
+        if chemistry_data.get('exposure_occlusion_insect_shape') is not None:
+            from film_foundry.contracts.insect_silhouette import silhouette_pixels
+            silhouette_pixels(chemistry_data['exposure_occlusion_insect_shape'])
         # An absent version in a saved recipe means the historical global
         # approximation. Fresh dataclass recipes use the current bath model.
         from film_foundry.contracts.formation_history import validate_model, LEGACY, validate_fog_susceptibility
@@ -949,6 +963,8 @@ class DarkroomConfig:
         if 'reciprocity_response' in film_data:
             film_data['reciprocity_response'] = validate_reciprocity(film_data['reciprocity_response'])
         exposure_data = section('exposure')
+        if type(exposure_data.get('invert_photo', False)) is not bool:
+            raise ValueError('invert_photo must be a boolean')
         if exposure_data.get('rear_optics') is not None:
             from film_foundry.contracts.film_exposure import rear_optics
             exposure_data['rear_optics'] = rear_optics(exposure_data['rear_optics'])
@@ -969,7 +985,10 @@ class DarkroomConfig:
         if film_data.get("coating_stack") is not None:
             from film_foundry.contracts.coating_stack import validate_stack
             stack = validate_stack(film_data["coating_stack"])
-            processing_data.setdefault("layered_response", stack.pop("mode", "ordered") == "ordered")
+            if "mode" in film_data["coating_stack"]:
+                processing_data.setdefault("layered_response", stack.pop("mode") == "ordered")
+            else:
+                stack.pop("mode", None)
             processing_data.setdefault("independent_coating_grain", stack.pop("independent_grain", False))
             film_data["coating_stack"] = stack
         for switch in ("layered_response", "independent_coating_grain"):
@@ -1337,6 +1356,14 @@ SCAN_LOOK_FIELDS = (
 )
 
 
+def apply_scanner_preset(config: DarkroomConfig, scanner_config: DarkroomConfig) -> None:
+    """Apply the observation bank to an owned configuration."""
+    config.scanner = copy.deepcopy(scanner_config.scanner)
+    config.enable_subtractive = bool(scanner_config.enable_subtractive)
+    for field_name in SCAN_LOOK_FIELDS:
+        setattr(config.look, field_name, copy.deepcopy(getattr(scanner_config.look, field_name)))
+
+
 def merge_config_presets(
     film_config: DarkroomConfig | None = None,
     scanner_config: DarkroomConfig | None = None,
@@ -1368,9 +1395,6 @@ def merge_config_presets(
             setattr(merged.look, field_name, copy.deepcopy(getattr(develop_config.look, field_name)))
 
     if scanner_config is not None:
-        merged.scanner = copy.deepcopy(scanner_config.scanner)
-        merged.enable_subtractive = bool(scanner_config.enable_subtractive)
-        for field_name in SCAN_LOOK_FIELDS:
-            setattr(merged.look, field_name, copy.deepcopy(getattr(scanner_config.look, field_name)))
+        apply_scanner_preset(merged, scanner_config)
 
     return merged

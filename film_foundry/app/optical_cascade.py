@@ -128,6 +128,7 @@ def expose_on_film(source, config, relay=None, *, body_id=None, source_name='', 
     # relay_dose already multiplied photons by this time. Pass the same
     # clock separately for reciprocity, replacing a stale photo-workspace clock.
     config = deepcopy(config)
+    config.exposure.invert_photo = False
     config.exposure.duration_seconds = relay.exposure_seconds or None
     state = expose_linear_to_latent(image, config, rng=rng)
     return state, record

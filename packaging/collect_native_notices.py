@@ -5,7 +5,7 @@ from pathlib import Path
 import argparse,ast,json,shutil,os
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--toc',type=Path,required=True);p.add_argument('--python-root',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--toc',type=Path,required=True);p.add_argument('--python-root',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--cuda-component',action='store_true');a=p.parse_args()
  records=[]
  def walk(value):
   if isinstance(value,(list,tuple)):
@@ -34,12 +34,14 @@ def main():
     about=json.loads((cache/'info/about.json').read_text()) if (cache/'info/about.json').exists() else {}
     packages[owner]={'name':record['name'],'version':record['version'],'build':record['build'],'declared_license':record.get('license'),'home':about.get('home'),'development_url':about.get('dev_url'),'notices':notices}
   elif source_path.is_relative_to(a.python_root.resolve()):
-   owner='Python environment / wheel; see runtime/dependencies notices'
+   owner='Python environment / wheel; see accompanying package notices'
   elif source_path.is_relative_to(Path(os.environ['SystemRoot']).resolve()):
    owner='Windows system runtime'
   else:raise RuntimeError('Native dependency outside selected Python or Windows: '+target)
   files.append({'file':target.replace('\\','/'),'owner':owner})
  (a.output/'native-files.json').write_text(json.dumps({'files':files,'conda_packages':list(packages.values())},ensure_ascii=False,indent=2)+'\n',encoding='utf8')
- (a.output/'README.md').write_text('# Windows native dependency inventory\n\nGenerated from the actual PyInstaller binary table after restricting PATH to the selected Python environment and Windows. Relative packaged paths only; no hashes or private build paths.\n\n`native-files.json` records '+str(len(files))+' binaries and '+str(len(packages))+' matching Conda package records. `conda/` retains original notices from those exact cached package builds. Wheel notices are in the portable licenses/dependencies directory (or third_party_licenses/runtime/dependencies in source snapshots). The Qt system `icuuc.dll` is deliberately not bundled.\n\nPackage metadata can cover more tools than the DLLs actually included; retain the original notices rather than inferring that every package executable is shipped. Source availability and rebuild instructions must accompany binary publication where required; this inventory is not a source archive.\n',encoding='utf8')
+ wheel_notices = ('the .dist-info directories under the component runtime' if a.cuda_component else
+                 'the portable licenses/dependencies directory (or third_party_licenses/runtime/dependencies in source snapshots)')
+ (a.output/'README.md').write_text('# Windows native dependency inventory\n\nGenerated from the actual PyInstaller binary table after restricting PATH to the selected Python environment and Windows. Relative packaged paths only; no hashes or private build paths.\n\n`native-files.json` records '+str(len(files))+' binaries and '+str(len(packages))+' matching Conda package records. `conda/` retains original notices from those exact cached package builds. Wheel notices are in '+wheel_notices+'. The Qt system `icuuc.dll` is deliberately not bundled.\n\nPackage metadata can cover more tools than the DLLs actually included; retain the original notices rather than inferring that every package executable is shipped. Source availability and rebuild instructions must accompany binary publication where required; this inventory is not a source archive.\n',encoding='utf8')
  print(f'Recorded {len(files)} native files and {len(packages)} Conda notice sets')
 if __name__=='__main__':main()

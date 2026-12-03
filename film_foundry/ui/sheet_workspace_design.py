@@ -1,4 +1,19 @@
 """Family-specific workspace presentation; no processing formulas or defaults."""
+import math
+from film_foundry.core.material_family import ViewingConditions
+
+VIEW_TILT = 15.
+LIGHT_TILT = -30.
+
+
+def sheet_view(exposure_ev=0., view_angle=VIEW_TILT, light_angle=LIGHT_TILT):
+    def direction(degrees):
+        angle = math.radians(degrees)
+        return math.sin(angle), 0., math.cos(angle)
+    return ViewingConditions(exposure_ev=exposure_ev, view_direction=direction(view_angle),
+                             light_direction=direction(light_angle))
+
+
 SECTIONS={
  'wet':(('片基与银像','Support & silver',('support','exposure_response','particle_reflectance','base_transmission','maximum_density','external_silver_load','physical_development_seconds')),
         ('倒膜与缺陷','Pour & defects',('pour_direction','film_retraction','pour_rest_seconds','flow_ridges','edge_pooling','pinholes','coating_variation','edge_loss','texture')),

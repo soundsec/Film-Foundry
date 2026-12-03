@@ -2,6 +2,7 @@ package com.filmfoundry.workflow
 
 import com.filmfoundry.kernel.RgbVolume
 import com.filmfoundry.kernel.materials.MaterialFamily
+import com.filmfoundry.kernel.materials.MaterialView
 import com.filmfoundry.kernel.materials.PhoneMaterialKernel
 import com.filmfoundry.kernel.materials.PhoneMaterialObserve
 
@@ -20,21 +21,33 @@ object ExperimentalMaterialAccess {
 /** One still, one material, one observed image. It does not create a roll. */
 object ExperimentalMaterialShot {
     const val BASIC_LONG_EDGE = 1280
-    data class Choice(val id: String, val zh: String, val en: String, val family: MaterialFamily, val parameters: Map<String, Any?> = emptyMap())
-    val choices = listOf(
-        Choice("peel", "撕拉片", "Peel-apart", MaterialFamily.PEEL, mapOf("peel_travel_fraction" to 1.0)),
-        Choice("instant", "拍立得", "Instant", MaterialFamily.INSTANT),
-        Choice("silver", "银版", "Silver plate", MaterialFamily.SILVER),
-        Choice("paper", "黑白相纸", "Black-and-white paper", MaterialFamily.PAPER),
-        Choice("paper-flash", "预闪直接正像纸", "Preflashed direct-positive paper", MaterialFamily.PAPER, mapOf("kind" to "direct_positive", "preflash_dose" to .035)),
-        Choice("color-paper", "彩色相纸", "Color paper", MaterialFamily.PAPER, mapOf("kind" to "color")),
-        Choice("wet", "湿版负片", "Wet-plate negative", MaterialFamily.WET),
-        Choice("tintype", "锡版", "Tintype", MaterialFamily.WET, mapOf("support" to "tintype")),
-        Choice("cyanotype", "蓝晒", "Cyanotype", MaterialFamily.CYANOTYPE),
-        Choice("cyanotype-display", "日照褪蓝", "Light-faded cyanotype", MaterialFamily.CYANOTYPE),
-        Choice("platinum", "铂钯", "Platinum", MaterialFamily.PLATINUM),
-        Choice("platinum-out", "晒出型铂钯", "Printing-out platinum/palladium", MaterialFamily.PLATINUM, mapOf("humidity" to .8, "printout_strength" to 1.0)),
-    )
+    data class Choice(val id: String, val zh: String, val en: String, val family: MaterialFamily,
+                      val parameters: Map<String, Any?>, val steps: List<Pair<String, Map<String, Any?>>>) {
+        val familyId get() = family.id
+        fun familyName(zh: Boolean) = when (family) {
+            MaterialFamily.PEEL -> if (zh) "撕拉片" else "Peel-apart"
+            MaterialFamily.INSTANT -> if (zh) "拍立得" else "Integral instant"
+            MaterialFamily.SILVER -> if (zh) "银版" else "Silver plate"
+            MaterialFamily.PAPER -> if (zh) "相纸" else "Photographic paper"
+            MaterialFamily.WET -> if (zh) "湿版" else "Wet plate"
+            MaterialFamily.CYANOTYPE -> if (zh) "蓝晒" else "Cyanotype"
+            MaterialFamily.PLATINUM -> if (zh) "铂钯" else "Platinum / palladium"
+        }
+    }
+
+    val choices: List<Choice> = BuiltinSheetMaterials.choices.flatMap { stock ->
+        val extra = when (stock.id) {
+            "paper-direct_positive" -> stock.copy(id = "paper-flash", zh = "预闪直接正像纸", en = "Preflashed direct-positive paper",
+                parameters = stock.parameters + ("preflash_dose" to .035))
+            "cyanotype" -> stock.copy(id = "cyanotype-display", zh = "日照褪蓝", en = "Light-faded cyanotype",
+                steps = stock.steps + ("display_fade" to mapOf("seconds" to 14400.0)))
+            "platinum" -> stock.copy(id = "platinum-out", zh = "晒出型铂钯", en = "Printing-out platinum/palladium",
+                parameters = stock.parameters + mapOf("humidity" to .8, "printout_strength" to 1.0),
+                steps = stock.steps.filter { it.first != "develop" })
+            else -> null
+        }
+        listOfNotNull(stock, extra)
+    }
 
     fun rotateClockwise(width: Int, height: Int, rgb: FloatArray, degrees: Int): StillPixels {
         require(rgb.size == width * height * 3)
@@ -87,28 +100,14 @@ object ExperimentalMaterialShot {
     fun develop(image: StillPixels, choiceId: String, seed: Long = 1L): MaterialPicture {
         val choice = choices.firstOrNull { it.id == choiceId } ?: error("Unknown experimental material")
         val source = RgbVolume(image.width, image.height, linearRgb = image.values)
-        var state = PhoneMaterialKernel.expose(choice.family, source, choice.parameters, groupId = "experimental-${choice.id}", seed = seed)
-        for ((operation, parameters) in steps(choice)) state = PhoneMaterialKernel.process(state, operation, parameters)
-        val bodies = PhoneMaterialKernel.finish(state).bodies
+        val bodies = PhoneMaterialKernel.form(choice.family, source, choice.parameters, "experimental-${choice.id}", seed, choice.steps).bodies
         val print = bodies.first { it.role != "donor_residue" && it.role != "silver_negative" }
         val cover = bodies.firstOrNull { it.role == "donor_residue" }
         fun pixels(body: com.filmfoundry.interchange.MaterialBody): StillPixels {
-            val observed = PhoneMaterialObserve.observe(body)
+            val angle = if (choice.family == MaterialFamily.SILVER) Math.toRadians(25.0) else 0.0
+            val observed = PhoneMaterialObserve.observe(body, MaterialView(viewDirection = listOf(kotlin.math.sin(angle), 0.0, kotlin.math.cos(angle))))
             return StillPixels(observed.width, observed.height, observed.linearRgb)
         }
         return MaterialPicture(pixels(print), cover?.let(::pixels))
-    }
-
-    private fun steps(choice: Choice): List<Pair<String, Map<String, Any?>>> = when (choice.family) {
-        MaterialFamily.PEEL -> listOf("spread" to emptyMap(), "advance" to mapOf("seconds" to 180.0, "light_exposure" to .3), "separate" to mapOf("light_exposure" to .3))
-        MaterialFamily.INSTANT -> listOf("eject" to emptyMap(), "advance" to mapOf("seconds" to 10.0, "light_exposure" to 0.0),
-            "advance" to mapOf("seconds" to 170.0, "light_exposure" to .3), "finish" to emptyMap())
-        MaterialFamily.SILVER -> listOf("develop" to emptyMap(), "fix" to emptyMap(), "gild" to emptyMap(), "tarnish" to emptyMap())
-        MaterialFamily.PAPER -> listOf("develop" to emptyMap(), (if (choice.parameters["kind"] == "color") "bleach_fix" else "fix") to emptyMap(), "wash" to emptyMap())
-        MaterialFamily.WET -> listOf("develop" to emptyMap(), "fix" to emptyMap(), "wash" to emptyMap(), "dry" to mapOf("seconds" to 7200.0, "humidity" to 0.0), "varnish" to emptyMap())
-        MaterialFamily.CYANOTYPE -> if(choice.id=="cyanotype-display") listOf("wash" to emptyMap(), "oxidize" to emptyMap(),
-            "display_fade" to mapOf("seconds" to 14400.0)) else listOf("wash" to emptyMap(), "oxidize" to emptyMap())
-        MaterialFamily.PLATINUM -> if(choice.id=="platinum-out") listOf("clear" to emptyMap(), "wash" to emptyMap())
-            else listOf("develop" to emptyMap(), "clear" to emptyMap(), "wash" to emptyMap())
     }
 }

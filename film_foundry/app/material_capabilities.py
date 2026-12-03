@@ -72,6 +72,7 @@ def describe_family(name,*,state=None,material=None,group=None,exposure_availabl
             'parameters':parameters,**operation_semantics(name,operation)})
         if name in ('peel_apart_transfer_v1','integral_instant_v1'):
             if operation in ('environment','contaminate','clean'):operations[-1]['minimum_version']=3
+            if operation=='recover_negative':operations[-1]['minimum_version']=4
             if operation=='advance' and version>=3:operations[-1]['time_model']='incremental_competing_rates'
             if operation=='spread':parameters['reagent_load']['minimum_version']=reagent_version
             if operation=='spread' and name=='integral_instant_v1':parameters['shield_seconds']['minimum_version']=4

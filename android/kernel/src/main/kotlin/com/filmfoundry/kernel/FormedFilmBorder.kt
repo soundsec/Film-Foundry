@@ -27,6 +27,7 @@ class FormedFilmBorder private constructor(val layout: FilmRebateGeometry.Layout
     private val bandEnd=kotlin.math.ceil(layout.textBottom*layout.rebate).toInt()
     private val topCode=topPattern?.encode().orEmpty()
     private val bottomCode=bottomPattern?.encode().orEmpty()
+    private val barcodeMetadata by lazy(::barcodeRecord)
     private val glow by lazy {
         val beam = if (marks && markType=="laser" && markSpread>0)
             lamp.applyTo(floatArrayOf(1f,0f,0f))[0] else 0f
@@ -42,7 +43,9 @@ class FormedFilmBorder private constructor(val layout: FilmRebateGeometry.Layout
         return if(exposure==null) markKind(factory.origin+x,outward,top) else 0
     }
     private fun markKind(x: Int,outward: Int,top: Boolean): Int {
-        val start=bandStart;val end=bandEnd
+        val fullBand = composition?.free != null
+        val start=if (fullBand) 0 else bandStart
+        val end=if (fullBand) layout.rebate else bandEnd
         val flip=if(top) flipTop else flipBottom
         val plate=if(factory.plate.fromAdjacent(x)) adjacent else current
         val localX=factory.plate.localX(x)
@@ -153,15 +156,42 @@ class FormedFilmBorder private constructor(val layout: FilmRebateGeometry.Layout
         return printInk(stamp(optical,geometry),start)
     }
 
+    private fun barcodeRecord(): Map<String, Any?> {
+        val plate = composition?.free ?: return mapOf("symbology" to codeStyle,
+            "payload" to if(codeStyle!="code128c" || current.registeredPlate?.generatedSides.isNullOrEmpty()) null else FilmEdgeCode.payload(batch,factory.plate.frame),
+            "generated_sides" to current.registeredPlate?.generatedSides.orEmpty())
+        val frame = factory.plate.frame
+        val gate = if (factory.halfFrame) 500 else 1000
+        val start = factory.part * gate - Math.rint(window.offset * gate).toInt()
+        val end = start + gate
+        val payloads = linkedSetOf<String>()
+        val styles = linkedSetOf<String>()
+        val sides = linkedSetOf<String>()
+        if (marks) for (cell in Math.floorDiv(start, 1000)..Math.floorDiv(end - 1, 1000)) {
+            val a = maxOf(0, start - cell * 1000)
+            val b = minOf(1000, end - cell * 1000)
+            for ((side, components) in listOf("top" to plate.top, "bottom" to plate.bottom)) {
+                for (component in components.filter { it.kind == "barcode" }) {
+                    for ((left, owner) in component.placements((frame + cell).coerceIn(0, 9999))) {
+                        if (left >= b || left + component.width <= a) continue
+                        styles.add(component.option)
+                        sides.add(side)
+                        if (component.option == "code128c") payloads.add(FilmEdgeCode.payload(batch, owner))
+                    }
+                }
+            }
+        }
+        val symbology = styles.singleOrNull() ?: if (styles.isEmpty()) "none" else "mixed"
+        return mapOf("symbology" to symbology, "payload" to payloads.singleOrNull(), "payloads" to payloads.toList(), "generated_sides" to sides.toList())
+    }
+
     fun record(): Map<String,Any?> = mapOf("model" to FilmRebateGeometry.MODEL,"image_height" to layout.imageHeight,
         "transport_axis" to if(layout.vertical) "vertical" else "horizontal",
         "rebate_rows" to layout.rebate,"holes_per_row" to if(rows=="none") 0 else layout.holesPerRow,"label" to current.label,
         "perforation_windows_v1" to layout.windows(rows),
         "perforation_shift_frames" to window.shift.toDouble()/layout.width,
         "loading" to mapOf("offset_frames" to window.offset,"adjacent_frame_number" to window.adjacent.takeIf { window.shift!=0 }),
-        "barcode" to mapOf("symbology" to codeStyle,
-            "payload" to if(codeStyle!="code128c" || current.registeredPlate?.generatedSides.isNullOrEmpty()) null else FilmEdgeCode.payload(batch,factory.plate.frame),
-            "generated_sides" to current.registeredPlate?.generatedSides.orEmpty()),
+        "barcode" to barcodeMetadata,
         "order" to "image_perforations_factory_marks","spatial_reference" to if(exposure==null) "uniform_two_sample_v1" else "interpolated_edge_footprint_v2",
         "factory_pattern_top" to topCode,"factory_pattern_bottom" to bottomCode,
         "factory_pattern_linked" to linked,"factory_flip_top" to flipTop,"factory_flip_bottom" to flipBottom,
@@ -252,6 +282,32 @@ class FormedFilmBorder private constructor(val layout: FilmRebateGeometry.Layout
             field(3,optical.spectralPostProcessDensityRgb,a.spectralPostProcessDensityRgb,b.spectralPostProcessDensityRgb)))
     }
     companion object {
+        fun exposureSnapshot(recipe: Map<String,Any?>, layout: FilmRebateGeometry.Layout): Map<String,Any?> {
+            val config = recipe.getValue("film_border") as Map<*,*>
+            val identity = recipe["frame_identity"] as? Map<*,*>
+            val format = config["format_key"]?.toString() ?: "135"
+            return config.entries.associate { it.key.toString() to it.value } + mapOf(
+                "model" to "film_rebate_exposure_v1",
+                "formation_mode" to (config["formation_mode"] ?: "attached"),
+                "transport_axis" to if (layout.vertical) "vertical" else "horizontal",
+                "frame_number" to (config["frame_number"] ?: config["strip_frame_index"] ?: identity?.get("frame_index") ?: 1),
+                "rebate_height_ratio" to (config["rebate_height_ratio"] ?: if (format == "120" || StillFrameFormat.is120(format)) .075 else .23))
+        }
+
+        fun attachedSnapshot(recipe: Map<String,Any?>, width: Int, height: Int, capture: Map<*,*>?): Map<String,Any?>? {
+            val config = recipe["film_border"] as? Map<*,*> ?: return null
+            if (config["enabled"] != true || (config["formation_mode"] ?: "attached") != "attached") return null
+            val layout = FilmRebateGeometry.forStock(config,width,height)
+            val snapshot = exposureSnapshot(recipe,layout)
+            val leak = RebateLightLeak.fromCapture(width,height,capture,layout.vertical) ?: return snapshot
+            val count = minOf(layout.width,256)
+            val edges = listOf(true,false).map { top -> List(count) { i ->
+                val x = Math.rint(i.toDouble() * (layout.width - 1) / maxOf(1,count - 1)).toInt()
+                List(3) { c -> leak.incident(x,top,c).coerceIn(0f,4f) }
+            } }
+            return snapshot + ("edge_leak_rgb_v1" to edges)
+        }
+
         fun prepare(kernel: ReducedKernel,recipe: Map<String,Any?>,width: Int,height: Int,capture: Map<*,*>?=null, formedShape: Boolean=false): FormedFilmBorder? {
             val config=recipe["film_border"] as? Map<*,*> ?: return null
             if(config["enabled"]!=true) return null
@@ -272,8 +328,8 @@ class FormedFilmBorder private constructor(val layout: FilmRebateGeometry.Layout
             val codeStyle=config["factory_barcode"]?.toString() ?: "none"
             val marker=config["advance_marker_style"]?.toString() ?: "arrow"
             val leftward=config["advance_direction"]=="left"
-            val registered=config["strip_layout"]=="registered_strip_v2"
             val composition=EdgeComposition.parse(config["factory_composition"])
+            val registered=config["strip_layout"]=="registered_strip_v2" || composition?.free != null
             val sequence=(config["factory_barcode_seed"] as? Number)?.toInt() ?: 0
             val batch=(config["factory_batch"] as? Number)?.toInt() ?: 0
             val rows=config["sprocket_rows"]?.toString() ?: "both";require(rows in listOf("none","both","top","bottom"))

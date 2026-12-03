@@ -80,6 +80,7 @@ class WorkflowRequest:
     optical_relay: dict | None = None
     source_body_id: str | None = None
     path_seed_offset: int | None = None
+    include_scan_preview: bool = True
 
 
 @dataclass(frozen=True)
@@ -124,21 +125,26 @@ def run_request(request: WorkflowRequest) -> WorkflowResult:
         raise _workflow_error_from_exception(exc, path=input_path) from exc
 
 
+def prepare_frame_config(command, config, frame_identity):
+    """Apply the same frame/roll bindings to file and resident stage calls."""
+    if command in {'full','develop','expose','reexpose'} and frame_identity:
+        from dataclasses import replace
+        from film_foundry.app.frame_batch import numbered_border
+        identity=normalize_frame_identity(frame_identity)
+        if identity and 'frame_index' in identity:
+            config=replace(config, film_border=numbered_border(config.film_border,identity['frame_index'],actual_slot=True))
+    if command != 'scan' and frame_identity and frame_identity.get('roll_id'):
+        config=prepare_incident_config(config,roll_id=frame_identity['roll_id'])
+    return config
+
+
 def _execute_request(command: str, request: WorkflowRequest) -> WorkflowResult:
     input_path = Path(request.input_path)
     output_path = Path(request.output_path)
     from film_foundry.app.source_seed import validate_offset
     validate_offset(request.path_seed_offset)
-    config = request.config
-    if command in {'full','develop','expose','reexpose'} and request.frame_identity:
-        from dataclasses import replace
-        from film_foundry.app.frame_batch import numbered_border
-        identity=normalize_frame_identity(request.frame_identity)
-        if identity and 'frame_index' in identity:
-            config=replace(config, film_border=numbered_border(config.film_border,identity['frame_index'],actual_slot=True))
+    config = prepare_frame_config(command, request.config, request.frame_identity)
     seed_options = {'path_seed_offset': request.path_seed_offset} if request.path_seed_offset is not None else {}
-    if command != "scan" and request.frame_identity and request.frame_identity.get("roll_id"):
-        config=prepare_incident_config(config,roll_id=request.frame_identity["roll_id"])
     if command == 'reexpose':
         if request.scaled_override:
             raise ValueError('Set optical relay output_shape explicitly for re-exposure')
@@ -236,6 +242,7 @@ def _execute_request(command: str, request: WorkflowRequest) -> WorkflowResult:
         input_path,
         config,
         retain_stages=bool(request.retain_stages),
+        **({} if request.include_scan_preview else {"include_preview": False}),
         control=request.control,
     )
     return WorkflowResult(

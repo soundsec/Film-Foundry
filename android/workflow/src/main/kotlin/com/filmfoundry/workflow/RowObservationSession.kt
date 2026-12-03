@@ -13,6 +13,10 @@ object RowObservationSession {
         fun begin(width: Int,height: Int)
         fun rows(start: Int,count: Int,rgb: FloatArray)
     }
+    interface FilmStripOutput : Output {
+        fun filmGate(width: Int, height: Int) = Unit
+        fun filmRebate(vertical: Boolean, gate: IntRange)
+    }
     fun scan(io: RowMediumIo,path: String,recipe: Map<String,Any?>,output: Output,control: WorkflowControl=WorkflowControl(),
         memoryBudgetBytes: Long?=null,outputBytesPerPixel: Int=4,transmissionCompute: DensityTransmissionCompute?=null,handoff: RowMediumHandoff?=null): Map<String,Any?> {
         val frozen=MovieMasterCodec.snapshot(recipe)
@@ -47,12 +51,26 @@ object RowObservationSession {
                 }
             }
             val masterMetadata = source.opticalRows(0,1).metadata
-            val apertures = if (mode == "viewer_light_table") null else ScanPerforations.from(masterMetadata,width,height) { y ->
-                readBlock(y,1).opticalDensityRgb.values
+            val rebate = masterMetadata[FilmRebateGeometry.KEY] as? Map<*,*>
+            if (output is FilmStripOutput) {
+                if (rebate?.get("model") == FilmRebateGeometry.MODEL) {
+                    val vertical = rebate["transport_axis"] == "vertical"
+                    val gate = FilmRebateGeometry.gateRows(masterMetadata, if (vertical) width else height, columns = vertical)
+                    output.filmRebate(vertical, gate)
+                    output.filmGate(
+                        FilmRebateGeometry.gateRows(masterMetadata, source.width, columns = true).count(),
+                        FilmRebateGeometry.gateRows(masterMetadata, source.height).count(),
+                    )
+                } else output.filmGate(source.width, source.height)
             }
-            val lamp = apertures?.let { ScanPerforations.lamp(frozen) }
-            fun emit(start: Int, count: Int, rgb: FloatArray) {
-                if (lamp != null) apertures.show(rgb,start,count,lamp)
+            val apertures by lazy {
+                if (mode == "viewer_light_table") null else ScanPerforations.from(masterMetadata,width,height) { y ->
+                    readBlock(y,1).opticalDensityRgb.values
+                }
+            }
+            val lamp by lazy { ScanPerforations.lamp(frozen) }
+            fun emit(start: Int, count: Int, rgb: FloatArray, metadata: Map<String,Any?>) {
+                if (metadata["invert_transmission"] == false) apertures?.show(rgb,start,count,lamp)
                 output.rows(start,count,rgb)
             }
             if(!math.requiresNormalization) {
@@ -66,7 +84,7 @@ object RowObservationSession {
                     val linear=control.measured("scan","linear_compute") { math.linear(block) };metadata=linear.metadata
                     if(plan==null) plan=math.outputPlan(pixels) { error("No normalization should read scratch rows") }
                     control.measured("scan","tone_encode") { math.output(linear.outputRgb.values,plan!!) }
-                    control.measured("scan","image_rows") { emit(start,count,linear.outputRgb.values) }
+                    control.measured("scan","image_rows") { emit(start,count,linear.outputRgb.values,metadata) }
                 }
                 control.checkCancel()
                 return@use metadata+if(width==source.width && height==source.height) emptyMap() else mapOf("observation_grid" to mapOf(
@@ -107,7 +125,7 @@ object RowObservationSession {
                     spans(start,count) { offset,n -> consume(if(offset==0 && n*3==values.size) values else values.copyOfRange(offset*3,(offset+n)*3)) }
                 } } }
                 control.checkCancel();output.begin(width,height)
-                control.measured("scan","encode_output") { eachBlock { start,count,values -> control.measured("scan","tone_encode") { math.output(values,outputPlan) };control.measured("scan","image_rows") { emit(start,count,values) } } }
+                control.measured("scan","encode_output") { eachBlock { start,count,values -> control.measured("scan","tone_encode") { math.output(values,outputPlan) };control.measured("scan","image_rows") { emit(start,count,values,metadata) } } }
                 control.checkCancel()
                 metadata+if(width==source.width && height==source.height) emptyMap() else mapOf("observation_grid" to mapOf(
                     "model" to "scan_grid_v1","sampler" to if(source.width%width==0 && source.height%height==0) "box_average_v1" else "bilinear_v1",

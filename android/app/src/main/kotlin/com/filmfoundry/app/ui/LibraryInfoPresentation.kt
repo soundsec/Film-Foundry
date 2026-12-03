@@ -34,6 +34,7 @@ object LibraryInfoPresentation {
         else -> if(english) "Size not recorded" else "尺寸未记录"
     }
     fun nature(f: LibraryFacts,english: Boolean,photo: Boolean=false,material: Boolean=false): String {
+        if(f.singleShotMaterial) return if(english) "Single-shot material" else "单张实验材料"
         if(f.polarity !in listOf("positive","negative")) return when {
             photo -> if(english) "Source type not recorded" else "来源性质未记录"
             material -> if(english) "Stock type not recorded" else "材料性质未记录"

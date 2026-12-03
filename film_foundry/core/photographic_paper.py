@@ -10,7 +10,7 @@ import numpy as np
 from film_foundry.core import sheet_common as s, material_defects as defects
 from film_foundry.core.material_family import ViewingConditions
 from film_foundry.core import paper_response, paper_support as support, material_structure as ms, scaled_structure as scaled
-from film_foundry.core.material_arrays import freeze_array
+from film_foundry.core.material_arrays import freeze_array, uniform_field
 from film_foundry.core.execution_topology import reference_execution_enabled
 
 FAMILY='photographic_paper_v1'
@@ -54,10 +54,10 @@ def expose(image,material=PaperMaterial(),*,group_id,seed=0,schema_version=2):
     cover,paper=(scaled.paper_structure((h,w),seed,material) if schema_version>=2 and ms.enabled(material) else
                  s.coating((h,w),seed,material.coating_variation,material.edge_loss,material.texture))
     pools=np.repeat(cover[...,None],3,axis=2)
-    dose = image + material.preflash_dose if material.preflash_dose else image.copy()
+    dose = image + material.preflash_dose if material.preflash_dose else image.view()
     return PaperState(group_id,seed,material,'exposed',0.,{'dose':dose,'halide':pools,
-        'silver':np.zeros_like(pools),'removed_silver':np.zeros_like(pools),'dye':np.zeros_like(pools),
-        'coating':cover,'paper':paper*material.paper_reflectance,'residue':np.zeros_like(pools),
+        'silver':uniform_field(pools.shape),'removed_silver':uniform_field(pools.shape),'dye':uniform_field(pools.shape),
+        'coating':cover,'paper':paper*material.paper_reflectance,'residue':uniform_field(pools.shape),
         **(support.initial_fields((h,w),material) if schema_version==2 else {})},schema_version=schema_version)
 
 
@@ -165,7 +165,10 @@ def observe(body,view=ViewingConditions()):
     return s.illuminate(image,body,view)
 
 
-def preview(state,view=ViewingConditions()):return observe(_body(state).bodies[0],view)
+def preview_body(state):return _body(state).bodies[0]
+
+
+def preview(state,view=ViewingConditions()):return observe(preview_body(state),view)
 
 
 def handling(state,**parameters):

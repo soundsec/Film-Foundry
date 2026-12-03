@@ -37,9 +37,9 @@
     "halation_core_radius": 0.003,
     "halation_outer_radius": 0.012,
     "hd_gamma": [
-      0.78,
-      0.78,
-      0.78
+      0.96,
+      0.96,
+      0.96
     ],
     "density_min": [
       0.12,
@@ -47,21 +47,21 @@
       0.12
     ],
     "density_max": [
-      2.1,
-      2.1,
-      2.1
+      2.3,
+      2.3,
+      2.3
     ],
     "log_exposure_toe": [
-      -2.05,
-      -2.05,
-      -2.05
+      -1.66,
+      -1.66,
+      -1.66
     ],
     "log_exposure_shoulder": [
-      0.36,
-      0.36,
-      0.36
+      0.33,
+      0.33,
+      0.33
     ],
-    "hd_toe_width": 0.15,
+    "hd_toe_width": 0.13,
     "hd_shoulder_width": 0.2,
     "film_base_density_rgb": [
       0.12,

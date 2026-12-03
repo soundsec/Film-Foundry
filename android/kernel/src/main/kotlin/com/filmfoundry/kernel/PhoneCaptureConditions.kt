@@ -37,6 +37,34 @@ class PhoneCaptureConditions(private val width: Int,private val height: Int,val 
     private val printBrightness=printNumber("imprint_brightness",1f,4f)
     private val printX=printNumber("imprint_x",0f,1f)
     private val printY=printNumber("imprint_y",if(imprintSide=="top") 0f else 1f,1f)
+
+    private fun imprintOrientation(): Int {
+        if (!modern || camera["imprint_gate_locked"] != true) return 1
+        val exif = (settings["imprint_source_orientation"] as? Number)?.toInt() ?: 1
+        require(exif in 1..8) { "Invalid imprint source orientation" }
+        val film = settings["film"] as? Map<*, *>
+        val half = film?.get("format") in listOf("half", "half_frame", "6x4.5")
+        val vertical = if (half) width > height else height > width
+        if (vertical == (exif >= 5)) return exif
+        return if (half) intArrayOf(0, 8, 7, 6, 5, 2, 1, 4, 3)[exif]
+        else intArrayOf(0, 6, 5, 8, 7, 4, 3, 2, 1)[exif]
+    }
+
+    private fun placeImprint(mark: Mark, orientation: Int, w: Int, h: Int): Mark {
+        val (x0, y0, x1, y1) = mark
+        fun rect(left: Int, top: Int, right: Int, bottom: Int) = mark.copy(x0 = left, y0 = top, x1 = right, y1 = bottom)
+        return when (orientation) {
+            2 -> rect(w - x1, y0, w - x0, y1)
+            3 -> rect(w - x1, h - y1, w - x0, h - y0)
+            4 -> rect(x0, h - y1, x1, h - y0)
+            5 -> rect(y0, x0, y1, x1)
+            6 -> rect(h - y1, x0, h - y0, x1)
+            7 -> rect(h - y1, w - x1, h - y0, w - x0)
+            8 -> rect(y0, w - x1, y1, w - x0)
+            else -> mark
+        }
+    }
+
     // These are relative exposure additions, not display colours. Keep the core below the
     // material shoulder so observation does not turn every imprint style into clipped white.
     private val imprintColor=when(imprintStyle) { "laser_dot"->floatArrayOf(.22f,.014f,.002f);"lab_edge"->floatArrayOf(.012f,.20f,.004f);else->floatArrayOf(.18f,.055f,.002f) }
@@ -88,12 +116,28 @@ class PhoneCaptureConditions(private val width: Int,private val height: Int,val 
         val text=camera["imprint"]?.toString().orEmpty()
         val fontStyle=if(modern) camera["imprint_font"]?.toString() ?: "legacy" else "legacy"
         val font=PhoneImprintFont.forText(text,fontStyle)
-        val unit=if(font.width==7) max(1,min(width/420,height/198)) else if(font.width==5) max(1,min(width/300,height/126)) else if(modern) max(1,min(width/220,height/90)) else max(1,min(width/160,height/70))
+        val orientation = imprintOrientation()
+        val printWidth = if (orientation >= 5) height else width
+        val printHeight = if (orientation >= 5) width else height
+        val film = settings["film"] as? Map<*, *>
+        // Scene mirroring happens after capture effects. Keep a locked stamp in film coordinates.
+        val rearMirror = if (modern && camera["imprint_gate_locked"] == true && film?.get("film_side") == "base") {
+            when ((film["rear_optics"] as? Map<*, *>)?.get("mirror")) {
+                "vertical" -> 4
+                "none" -> 1
+                else -> 2
+            }
+        } else 1
+        fun printMark(mark: Mark) {
+            val placed = placeImprint(mark, orientation, printWidth, printHeight)
+            print.add(placeImprint(placed, rearMirror, width, height))
+        }
+        val unit=if(font.width==7) max(1,min(printWidth/420,printHeight/198)) else if(font.width==5) max(1,min(printWidth/300,printHeight/126)) else if(modern) max(1,min(printWidth/220,printHeight/90)) else max(1,min(printWidth/160,printHeight/70))
         // Normalized placement spans the available space for the entire string, with the
         // original margins. Missing coordinates reproduce existing receipts exactly.
         val textWidth=max(0,(text.length*(font.width+1)-1)*unit)
-        val left=if(modern) 3*unit+(max(0,width-6*unit-textWidth)*printX).toInt() else 3*unit
-        val y0=if(modern && camera.containsKey("imprint_y")) 4*unit+(max(0,height-(font.height+8)*unit)*printY).toInt() else if(imprintSide=="top") 4*unit else height-(font.height+4)*unit
+        val left=if(modern) 3*unit+(max(0,printWidth-6*unit-textWidth)*printX).toInt() else 3*unit
+        val y0=if(modern && camera.containsKey("imprint_y")) 4*unit+(max(0,printHeight-(font.height+8)*unit)*printY).toInt() else if(imprintSide=="top") 4*unit else printHeight-(font.height+4)*unit
         val segmented=fontStyle=="seven_segment_open" || fontStyle=="seven_segment_narrow"
         val openDigits=mutableMapOf<Char,ByteArray>()
         for((index,ch) in text.withIndex()) {
@@ -109,8 +153,8 @@ class PhoneCaptureConditions(private val width: Int,private val height: Int,val 
                         while(x<w && stamp[y*w+x]==level) x++
                         if(level>0) {
                             val dose=level/16f
-                            if(imprintStyle=="optical_amber") print.add(Mark(origin+first-1,y0+y-1,origin+x+1,y0+y+2,true,.045f*dose))
-                            print.add(Mark(origin+first,y0+y,origin+x,y0+y+1,false,dose))
+                            if(imprintStyle=="optical_amber") printMark(Mark(origin+first-1,y0+y-1,origin+x+1,y0+y+2,true,.045f*dose))
+                            printMark(Mark(origin+first,y0+y,origin+x,y0+y+1,false,dose))
                         }
                     }
                 }
@@ -118,9 +162,9 @@ class PhoneCaptureConditions(private val width: Int,private val height: Int,val 
             }
             for(y in 0 until font.height) for(x in 0 until font.width) if(font.lit(ch,x,y) && imprintStyle!="none") {
                 val x0=left+index*(font.width+1)*unit+x*unit
-                if(modern && imprintStyle=="optical_amber") print.add(Mark(x0-1,y0+y*unit-1,x0+unit+1,y0+(y+1)*unit+1,true,.045f))
+                if(modern && imprintStyle=="optical_amber") printMark(Mark(x0-1,y0+y*unit-1,x0+unit+1,y0+(y+1)*unit+1,true,.045f))
                 val gap=if(fontStyle=="dot_matrix" && unit>=3) 1 else 0
-                print.add(Mark(x0,y0+y*unit,x0+unit-gap,y0+(y+1)*unit-gap,fontStyle=="dot_matrix" || modern && imprintStyle=="laser_dot"))
+                printMark(Mark(x0,y0+y*unit,x0+unit-gap,y0+(y+1)*unit-gap,fontStyle=="dot_matrix" || modern && imprintStyle=="laser_dot"))
             }
         }
     }

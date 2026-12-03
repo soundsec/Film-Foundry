@@ -87,3 +87,20 @@ def test_composition_dialog_and_editor_preserve_resolved_material(tmp_path,monke
         assert result.film.process_response==dialog.config.film.process_response
         np.testing.assert_allclose(result.film.dye_absorption_matrix,dialog.config.film.dye_absorption_matrix,atol=.001)
     finally:editor.root.destroy();dialog.close()
+
+
+def test_portrait_stock_separates_skin_red_from_neutral_gray():
+    from film_foundry.tools.build_selection_examples import BundledPreview
+
+    preview = BundledPreview()
+    config = preview.film_config({"key": "portrait_color_negative"})
+    _, scan, _ = preview.film.render_target("color24", config, long_edge=256)
+    # Centers of the two skin swatches and a middle gray on the same chart.
+    def patch(x, y):
+        return np.median(scan[y-3:y+4, x-3:x+4], axis=(0, 1))
+
+    gray = patch(106, 148)
+    assert np.ptp(gray) < 0.05
+    for x in (21, 63):
+        red, green, blue = patch(x, 20)
+        assert red - green > 0.08 and green > blue

@@ -3,7 +3,8 @@ from copy import deepcopy
 from pathlib import Path
 
 from film_foundry.app.film_workspace import snapshot_film_workspace, save_film_workspace, load_film_workspace
-from film_foundry.app.workflow import iter_images, iter_latent_files, iter_developed_medium_files
+from film_foundry.app.workflow import iter_latent_files, iter_developed_medium_files, is_scanner_raw_tiff
+from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
 from film_foundry.ui.material_workspace_io import MaterialWorkspaceFiles
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.qt import QtWidgets, ObservableValue
@@ -71,13 +72,12 @@ class FilmWorkspaceFiles(MaterialWorkspaceFiles):
                 raise ValueError(text('整卷请使用电子胶卷存取；胶片工作包保存当前照片或介质来源。',
                     'Use electronic film rolls for roll sessions; this package saves photo or medium sources.'))
             mode = owner.pipeline_mode.get()
-            if mode in ('full', 'develop', 'expose'):
-                paths = (owner._selected_photos if owner.input_path.get() in owner._selected_photos
-                         else iter_images(Path(owner.input_path.get())))
-                active_path = owner.input_path.get()
+            active_path = owner._work_source_path()
+            if owner._is_photo_workflow():
+                paths = owner.overview.paths()
             else:
                 iterator = iter_latent_files if mode == 'develop_latent' else iter_developed_medium_files
-                paths = iterator(Path(owner.negative_path.get())); active_path = owner.negative_path.get()
+                paths = iterator(Path(active_path)) if active_path else []
             paths = [Path(p).absolute() for p in paths]
             active = paths.index(Path(active_path).absolute()) if Path(active_path).absolute() in paths else 0
             workspace = snapshot_film_workspace(owner._session_payload(), paths, active=active,
@@ -104,9 +104,13 @@ class FilmWorkspaceFiles(MaterialWorkspaceFiles):
         try:
             owner._active_roll = None
             owner._apply_session_payload(workspace.session)
-            owner._selected_photos = [str(p) for p in workspace.sources] if workspace.session['pipeline_mode'] in ('full','expose','develop') else []
+            mode = workspace.session['pipeline_mode']
+            photo_scan = mode == 'scan' and all(p.suffix.lower() in SUPPORTED_EXTENSIONS and not is_scanner_raw_tiff(p)
+                                                for p in workspace.sources)
+            owner._selected_photos = [str(p) for p in workspace.sources] if photo_scan or mode in ('full','expose','develop') else []
             if owner._selected_photos:
-                owner.input_path.set(owner._selected_photos[workspace.active])
+                field = owner.negative_path if photo_scan else owner.input_path
+                field.set(owner._selected_photos[workspace.active])
             owner._sync_selected_photos()
             owner.set_workspace_layout(workspace.layout, persist=False)
             self.source_names = dict(zip((str(p.resolve()) for p in workspace.sources), workspace.source_names))

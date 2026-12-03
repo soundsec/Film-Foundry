@@ -15,6 +15,7 @@ from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingC
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
 from film_foundry.core.material_family import cached_body_validation
+from film_foundry.core.material_arrays import uniform_field
 
 FAMILY="integral_instant_v1"
 
@@ -105,8 +106,9 @@ def _transfer_state(state,stage):
 
 def expose(image,material=InstantMaterial(),*,group_id,seed=0,schema_version=4):
     base=transfer.expose(image,material.transfer_material(),group_id=group_id,seed=seed,schema_version=_transfer_version(schema_version))
+    shape=base.fields["coverage"].shape
     return InstantState(group_id,seed,material,"exposed",0.,dict(base.fields)|{
-        "opacifier":np.ones_like(base.fields["coverage"]),"stabilization":np.zeros_like(base.fields["coverage"])},base.process_json,schema_version=schema_version)
+        "opacifier":uniform_field(shape,1.),"stabilization":uniform_field(shape)},base.process_json,schema_version=schema_version)
 
 
 def eject(state):
@@ -210,20 +212,20 @@ def finish(state):
     return replace(state,stage='finished',process_json=defects.record_event(state.process_json,'finish',reason='explicit_snapshot_with_residual_chemistry'))
 
 
-def _body(state):
+def preview_body(state):
     h,w=state.fields["coverage"].shape
     initial = dict(zip(inventory.INITIAL_FIELDS, inventory.capacities(state.fields,state.material))) if state.schema_version>=4 else {}
     # All layers remain in the one sealed medium, including the retained donor material.
     return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":integral","integral_print",f"integral_reflection_v{state.schema_version}",
-        dict(state.fields)|initial|{"paper":state.fields["paper_texture"] if state.schema_version>=2 else np.full((h,w),state.material.paper_reflectance,np.float32),
-                            "density_per_unit":np.full((h,w),state.material.maximum_density,np.float32)},
+        dict(state.fields)|initial|{"paper":state.fields["paper_texture"] if state.schema_version>=2 else uniform_field((h,w),state.material.paper_reflectance),
+                            "density_per_unit":uniform_field((h,w),state.material.maximum_density)},
                       presentation_json=json.dumps({"frame":state.material.border_style,**({'formation_stage':state.stage} if state.schema_version>=4 else {})}) if state.schema_version>=2 else "{}")
 
 
 def products(state):
     if state.stage not in ("stable","finished"):
         raise ValueError("Advance neutralization, or explicitly finish to keep the current reacting print" if state.schema_version>=4 else "Stabilize before committing the final integral print")
-    body=_body(state)
+    body=preview_body(state)
     extra = dict(completion=state.stage,reagent_budget=inventory.budget(state.fields,state.material)) if state.schema_version>=4 else {}
     return ProductGroup(state.group_id,(body,),json.dumps(dict(family=FAMILY,material=asdict(state.material),**extra,
         process=json.loads(state.process_json),seed=state.seed,process_seconds=state.elapsed_seconds,
@@ -301,7 +303,7 @@ def observe(body,view=ViewingConditions()):
     return frame_observation(body,(image*(1-opacity)+veil*opacity).astype(np.float32),view)
 
 
-def preview(state,view=ViewingConditions()):return observe(_body(state),view)
+def preview(state,view=ViewingConditions()):return observe(preview_body(state),view)
 
 
 class IntegralInstantFamily:

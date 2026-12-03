@@ -61,6 +61,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
         self.signals=_Signals();self.signals.result.connect(self._result);self.signals.finished.connect(self._finished)
         pool=self.pool;self.destroyed.connect(lambda *_:pool.shutdown(wait=False,cancel_futures=True))
         self.frames={};self.variants=[];self.reference=None;self.session=None
+        self.display_frames={};self.render_failed=False
         layout=QtWidgets.QVBoxLayout(self)
         from pathlib import Path
         note=QtWidgets.QLabel(text('来源：','Source: ')+Path(path).name+'\n'+text('固定来源与随机身份。可比较单个参数，或同时比较曝光和第二个参数。默认沿用正式处理设置，试算尺寸由下方长边决定。',
@@ -128,7 +129,13 @@ class FilmTestStripDialog(QtWidgets.QDialog):
         self.selection_label=QtWidgets.QLabel();view_row.addWidget(self.selection_label);view_row.addStretch();layout.addLayout(view_row)
         self.tiles=QtWidgets.QListWidget();self.tiles.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         self.tiles.setFlow(QtWidgets.QListView.Flow.LeftToRight);self.tiles.setWrapping(False);self.tiles.setMovement(QtWidgets.QListView.Movement.Static)
-        self.tiles.setIconSize(QtCore.QSize(120,70));self.tiles.setFixedHeight(126);self.tiles.setSpacing(4)
+        from film_foundry.ui.typography import ui_px
+        self.tiles.setIconSize(QtCore.QSize(120,70));self.tiles.setSpacing(ui_px(4))
+        line_height = self.tiles.fontMetrics().lineSpacing()
+        tile_height = self.tiles.iconSize().height() + 2*line_height + ui_px(10)
+        self.tile_size = QtCore.QSize(ui_px(138), tile_height)
+        scrollbar = self.tiles.style().pixelMetric(QtWidgets.QStyle.PixelMetric.PM_ScrollBarExtent)
+        self.tiles.setFixedHeight(tile_height + scrollbar + 2*self.tiles.spacing())
         self.tiles.currentRowChanged.connect(self.select);layout.addWidget(self.tiles)
         self.grid=QtWidgets.QTableWidget()
         self.grid.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -155,8 +162,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
 
     def compare_all(self):
         from film_foundry.ui.trial_comparison import TrialComparison
-        tiles = [(self.trial_label(value), ComparisonView.pixmap(self.frames[index]).transformed(
-            QtGui.QTransform().rotate(90*self.rotation)))
+        tiles = [(self.trial_label(value), self.display_frames[index])
             for index,(value,_) in enumerate(self.variants) if index in self.frames]
         if tiles:
             columns = len({v[0] for v,_ in self.variants}) if self.matrix.isChecked() else None
@@ -171,7 +177,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
                 native=FormalRegion(parent,self.session,choices,getattr(self,'formal_scaled',False),[pixmap for _,pixmap in tiles],bounds)
                 native.choice.setCurrentIndex(start)
                 present_inline_editor(parent,native)
-            dialog=TrialComparison(tiles,columns,self,formal=formal)
+            dialog=TrialComparison(tiles,columns,self,formal=formal,can_adopt=not self.render_failed)
             def choose(n,adopt):
                 i=indices[n];self.tiles.setCurrentRow(i)
                 if self.matrix.isChecked():self.grid.setCurrentCell(*divmod(i,columns))
@@ -182,7 +188,8 @@ class FilmTestStripDialog(QtWidgets.QDialog):
     def _invalidate(self,*_):
         self.all_trials.setEnabled(False)
         self.grid.clear();self.grid.setRowCount(0);self.grid.setVisible(self.matrix.isChecked());self.tiles.setVisible(not self.matrix.isChecked())
-        self.variants=[];self.frames={};self.reference=None;self.tiles.clear();self.viewer.clear_image()
+        self.variants=[];self.frames.clear();self.display_frames.clear();self.reference=None;self.session=None
+        self.render_failed=False;self.tiles.clear();self.viewer.clear_image()
         self.selection_label.clear()
         self.use_button.setEnabled(False);self.status.setText(text('设置范围后生成；原工作尚未改变。','Set the range and generate. Your work is unchanged.'))
 
@@ -209,7 +216,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
         for control in (self.axis,self.start,self.stop,self.count,self.edge,self.run_button,self.spacing,self.values,self.matrix,self.times,self.second,self.draft):
             control.setEnabled(not busy)
         self.axis.setEnabled(not busy and not self.matrix.isChecked())
-        self.cancel_button.setEnabled(busy);self.use_button.setEnabled(not busy and self.tiles.currentRow() in self.frames)
+        self.cancel_button.setEnabled(busy);self.use_button.setEnabled(not busy and not self.render_failed and self.tiles.currentRow() in self.frames)
 
     def generate(self):
         if self.busy:return
@@ -247,7 +254,9 @@ class FilmTestStripDialog(QtWidgets.QDialog):
                 self.grid.setRowHeight(r,70)
                 for c in range(len(values)):self.grid.setItem(r,c,QtWidgets.QTableWidgetItem())
         for value,_ in variants:
-            item=QtWidgets.QListWidgetItem(self.trial_label(value)+'\n'+text('等待','Waiting'));item.setSizeHint(QtCore.QSize(138,104));self.tiles.addItem(item)
+            label = self.trial_label(value)
+            item=QtWidgets.QListWidgetItem(label+'\n'+text('等待','Waiting'))
+            item.setSizeHint(self.tile_size);item.setToolTip(label);self.tiles.addItem(item)
         self.status.setText(text('正在计算当前参数参照…','Rendering the current-value reference…'))
         signals=self.signals
         reference_value = (axis.current,self.second.currentData().current) if self.matrix.isChecked() else axis.current
@@ -273,36 +282,57 @@ class FilmTestStripDialog(QtWidgets.QDialog):
 
     def _result(self,generation,index,value,pixels):
         if generation!=self.generation or self.closing:return
+        if index>=0 and pixels is self.reference:
+            picture=self.display_frames[-1]
+        else:
+            picture=ComparisonView.pixmap(pixels)
+            if self.rotation:picture=picture.transformed(QtGui.QTransform().rotate(self.rotation*90))
+        self.display_frames[index]=picture
         if index<0:self.reference=pixels;return
         self.frames[index]=pixels;item=self.tiles.item(index)
-        thumbnail=ComparisonView.pixmap(pixels).transformed(QtGui.QTransform().rotate(self.rotation*90))
-        item.setIcon(QtGui.QIcon(thumbnail));item.setText(self.trial_label(value))
+        item.setIcon(QtGui.QIcon(picture));item.setText(self.trial_label(value))
         if self.matrix.isChecked():
             r,c=divmod(index,self.grid.columnCount())
             cell=QtWidgets.QLabel()
             cell.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             cell.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            cell.setPixmap(thumbnail.scaled(120,64,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
+            cell.setPixmap(picture.scaled(120,64,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
             cell.setToolTip(self.trial_label(value))
             self.grid.setCellWidget(r,c,cell)
-            if self.grid.currentRow()<0:self.grid.setCurrentCell(r,c)
-        if self.tiles.currentRow()<0:self.tiles.setCurrentRow(index)
+        if self.tiles.currentRow()==index:self.select(index)
+        elif self.tiles.currentRow()<0:
+            if self.matrix.isChecked():self.grid.setCurrentCell(r,c)
+            else:self.tiles.setCurrentRow(index)
         self.status.setText(text(f'已完成 {len(self.frames)} / {len(self.variants)} 条',f'Rendered {len(self.frames)} / {len(self.variants)}'))
 
     def _finished(self,generation,error,cancelled):
         if generation!=self.generation:return
+        self.render_failed=bool(error)
         self._set_busy(False)
+        if error or cancelled:
+            for index,(value,_) in enumerate(self.variants):
+                if index in self.frames:continue
+                label=self.trial_label(value)+'\n'+text('未生成','Not rendered')
+                self.tiles.item(index).setText(label)
+                if self.matrix.isChecked():
+                    row,col=divmod(index,self.grid.columnCount())
+                    self.grid.item(row,col).setText(text('未生成','Not rendered'))
+            if self.tiles.currentRow() not in self.frames:self.select(self.tiles.currentRow())
         self.status.setText(text('失败：','Failed: ')+error if error else text('已停止；可采用已完成的试条。','Stopped; completed trials can be adopted.') if cancelled else text('点选试条放大查看；采用只改参数，可在工作台撤回。','Select a trial to inspect. Adoption changes settings only and can be undone in the workbench.'))
-        if error:self.use_button.setEnabled(False)
         if self.closing:self.reject()
 
     def select(self,index):
         if index in self.frames:
-            self.viewer.set_pair(self.reference,self.frames[index])
-            self.viewer.set_rotation(self.rotation)
+            self.viewer.set_pixmap_pair(self.display_frames[-1],self.display_frames[index])
             value=self.variants[index][0]
             self.selection_label.setText(text('选中 ','Selected ')+self.trial_label(value))
-        self.use_button.setEnabled(not self.busy and index in self.frames)
+        elif 0<=index<len(self.variants):
+            self.viewer.clear_image(text('等待计算','Waiting') if self.busy else text('未生成','Not rendered'))
+            self.selection_label.clear()
+        else:
+            self.viewer.clear_image()
+            self.selection_label.clear()
+        self.use_button.setEnabled(not self.busy and not self.render_failed and index in self.frames)
 
     def stop_render(self):
         self.cancel.cancel();self.cancel_button.setEnabled(False)
@@ -311,7 +341,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
 
     def adopt(self):
         index=self.tiles.currentRow()
-        if self.busy or index not in self.frames:return
+        if self.busy or self.render_failed or index not in self.frames:return
         try:
             self.session.check_source()
             self.apply_result(deepcopy(self.variants[index][1]),self.axis.currentData())
@@ -366,7 +396,7 @@ def open_test_strip(owner):
     dialog=FilmTestStripDialog(path,mode,base,frozen,apply,owner.film_workspace,path_seed_offset=offset_for(path,owner._path_seed_offsets))
     dialog.frame_settings=owner._focused_frame_settings(path)
     dialog.formal_scaled=bool(owner.run_as_preview.get())
-    if len(owner._selected_photos)>1:
+    if len(owner._work_photo_selection())>1:
         dialog.scope_note.setText(text('批量工作：只比较当前来源（含逐片曝光）；采用后更新整批共用配方。','Batch work: compares the focused source with its frame exposure offset; adoption updates the recipe shared by the batch.'));dialog.scope_note.show()
     owner._test_strip_dialog=dialog;owner._preview_timer.stop()
     def finished(*_):

@@ -34,15 +34,9 @@ def _application() -> QtWidgets.QApplication:
         app.setApplicationVersion(__version__)
         app.setWindowIcon(QtGui.QIcon(str(Path(__file__).resolve().parents[1] / "assets" / "film_foundry_icon.svg")))
         app.setQuitOnLastWindowClosed(True)
-        # Use CJK metrics as well as CJK glyphs. Segoe UI fallback glyphs can
-        # exceed the height Qt reserved for a Latin-only font on Windows.
-        if sys.platform == "win32":
-            families = QtGui.QFontDatabase.families()
-            if "Microsoft YaHei UI" in families:
-                app.setFont(QtGui.QFont("Microsoft YaHei UI", 10))
-            elif "Microsoft YaHei" in families:
-                app.setFont(QtGui.QFont("Microsoft YaHei", 10))
+    from film_foundry.ui.typography import initialize_typography
     from film_foundry.ui.theme import initialize_theme
+    initialize_typography(app)
     initialize_theme(app)
     return app
 
@@ -605,12 +599,17 @@ class GroupBox(Widget):
 
 
 def _apply_font(widget: QtWidgets.QWidget, font: Any) -> None:
+    from film_foundry.ui.typography import ui_font, ui_px
+
+    if isinstance(font, str):
+        widget.setFont(ui_font(font, widget.font()))
+        return
     if not isinstance(font, (tuple, list)) or len(font) < 2:
         return
     current = widget.font()
     if font[0]:
         current.setFamily(str(font[0]))
-    current.setPointSize(int(font[1]))
+    current.setPixelSize(max(1, ui_px(round(float(font[1]) * 4 / 3))))
     if len(font) >= 3:
         current.setBold("bold" in str(font[2]).lower())
     widget.setFont(current)

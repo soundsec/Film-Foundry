@@ -50,7 +50,7 @@ def test_hidden_in_all_catalogs_then_official_and_direct_sharing_always_works(tm
     seasons.try_unlock(seasons._phrase_bytes().decode("utf-8"))
     for variants in (True,False):
         assert films.issubset(workflow.film_preset_names(include_variants=variants))
-        assert scans.issubset(workflow.scanner_preset_names(include_variants=variants))
+        assert scans.isdisjoint(workflow.scanner_preset_names(include_variants=variants))
     for e in seasons.definition()["entries"]:
         film=workflow.film_preset_record(e["material_id"])
         scanner=workflow.scanner_preset_record(e["scanner_id"])
@@ -60,7 +60,7 @@ def test_hidden_in_all_catalogs_then_official_and_direct_sharing_always_works(tm
         assert preset_source_text(e["material_id"],workflow.USER_FILM_PRESET_DIR,workflow.FILM_PRESET_DIR)==tr("preset.source.builtin")
         assert seasons.matching_scanner(e["material_id"])==e["scanner_id"]
     assert films.issubset(film_editor.film_preset_names())
-    assert scans.issubset(scan_editor.scanner_preset_names())
+    assert scans.isdisjoint(scan_editor.scanner_preset_names())
 
 
 def test_desktop_unlock_and_material_selection_preserve_scan_style(tmp_path,monkeypatch):

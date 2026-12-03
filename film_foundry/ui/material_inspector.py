@@ -2,6 +2,7 @@
 import json
 import math
 from dataclasses import asdict
+import cv2
 
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
@@ -12,6 +13,8 @@ from film_foundry.contracts.material_recipe import KEY as RECIPE_KEY,STATUS_KEY
 class MaterialInspector(QtWidgets.QWidget):
     def __init__(self, owner, operation_labels):
         super().__init__();self.owner=owner;self.labels=operation_labels;self._identity=None
+        from film_foundry.ui.material_controls import ObservationNotice
+        self.observation_notice=ObservationNotice(owner.viewer)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
         from film_foundry.ui.material_edit_tools import MaterialEditTools
@@ -45,7 +48,7 @@ class MaterialInspector(QtWidgets.QWidget):
             'Read-only executed history, preferring the complete recipe. Does not recalculate, undo or advance processing. Older materials show only recorded events.'))
         self.histogram_button.toggled.connect(lambda checked:self.toggle(0,checked))
         self.history_button.toggled.connect(lambda checked:self.toggle(1,checked))
-        owner.viewer.pixels_changed.connect(self.set_pixels)
+        owner.viewer.histogram_pixels.connect(self.set_pixels)
 
     def toggle(self,index,checked):
         if checked:
@@ -73,9 +76,19 @@ class MaterialInspector(QtWidgets.QWidget):
     def set_pixels(self,pixels):
         # Statistics only: never feed this sampling into formation or export.
         stride=max(1,math.ceil(math.sqrt(pixels.shape[0]*pixels.shape[1]/1_000_000)))
-        rgb=pixels.reshape(-1,3)
-        endpoints=(rgb.min(axis=0)==0,rgb.max(axis=0)==255) if rgb.size else ([False]*3,[False]*3)
-        self.histogram.set_pixels(pixels[::stride,::stride],endpoints=endpoints)
+        if stride == 1:
+            # The full histogram already contains the exact channel endpoints.
+            self.histogram.set_pixels(pixels)
+            return
+        shadows=[False]*3
+        highlights=[False]*3
+        rows=max(1,262144//pixels.shape[1])
+        for start in range(0,pixels.shape[0],rows):
+            for channel,plane in enumerate(cv2.split(pixels[start:start+rows])):
+                if not shadows[channel]:shadows[channel]=bool(plane.min()==0)
+                if not highlights[channel]:highlights[channel]=bool(plane.max()==255)
+            if all(shadows) and all(highlights):break
+        self.histogram.set_pixels(pixels[::stride,::stride],endpoints=(shadows,highlights))
 
     def sync(self):
         session=self.owner.session
@@ -112,7 +125,13 @@ class MaterialInspector(QtWidgets.QWidget):
             label=text(*self.labels.get(operation,(operation,operation)))
             parent=QtWidgets.QTreeWidgetItem(self.history,[f'{index} · {label}',''])
             parameters=event.get('parameters',{}) if recipe else {k:v for k,v in event.items() if k!='operation'}
-            for name,value in parameters.items():QtWidgets.QTreeWidgetItem(parent,[name,self.value(value)])
+            for name,value in parameters.items():
+                if operation=='recover_negative' and name=='actions' and isinstance(value,list) and all(isinstance(a,dict) for a in value):
+                    strokes=sum(a.get('tool')=='brush' for a in value)
+                    quick=len(value)-strokes
+                    QtWidgets.QTreeWidgetItem(parent,[text('刷洗记录','Cleaning history'),
+                        text(f'手刷 {strokes} 笔 · 快速清除 {quick} 次',f'{strokes} strokes · {quick} quick cleans')])
+                else:QtWidgets.QTreeWidgetItem(parent,[name,self.value(value)])
             parent.setToolTip(0,text('操作配方中的实际参数','Actual parameters from the operation recipe') if recipe else text('已有事件；不推测缺失步骤或参数','Recorded event; missing steps or parameters are not inferred'))
 
     @staticmethod

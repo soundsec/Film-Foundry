@@ -12,16 +12,19 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.app.AlertDialog
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.filmfoundry.app.session.CameraSounds
 import com.filmfoundry.platform.SingleStillCamera
+import com.filmfoundry.platform.AndroidStorageAdapter
+import com.filmfoundry.platform.PrivateScanStore
 import com.filmfoundry.workflow.MaterialPicture
 import com.filmfoundry.platform.TransferFunctions
 import com.filmfoundry.workflow.ExperimentalMaterialShot
@@ -29,7 +32,7 @@ import com.filmfoundry.workflow.StillPixels
 import java.util.concurrent.Executors
 import kotlin.math.pow
 
-/** A plain one-shot camera. It is not part of the roll, library, or main navigation. */
+/** The one-shot camera publishes a finished print only when the user saves it. */
 class ExperimentalMaterialActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(MobileLanguages.configured(newBase))
     private val words by lazy { MobileLanguages.forContext(this) }
@@ -43,9 +46,15 @@ class ExperimentalMaterialActivity : ComponentActivity() {
     private var peelOrigin = 0f
     private lateinit var shutter: Button
     private lateinit var status: TextView
-    private lateinit var choices: LinearLayout
+    private lateinit var choices: Button
     private lateinit var processButton: Button
     private lateinit var retakeButton: Button
+    private lateinit var saveButton: Button
+    private val gallery by lazy { PrivateScanStore(AndroidStorageAdapter(applicationContext)) }
+    private val saving = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = Unit
+    }
+    private var finishedPhoto: Pair<String, Bitmap>? = null
     private var selected = ExperimentalMaterialShot.choices.first().id
     private var captured: StillPixels? = null
     private var busy = false
@@ -58,6 +67,7 @@ class ExperimentalMaterialActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, saving)
         camera = SingleStillCamera(this, this)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FILL_CENTER; implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
@@ -72,14 +82,8 @@ class ExperimentalMaterialActivity : ComponentActivity() {
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xCC000000.toInt()); setPadding(dp(16), dp(12), dp(16), dp(20)) }
         status = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f; text = text("拍一张，再选择材料", "Take one photo, then choose a material") }
         bottom.addView(status)
-        choices = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; visibility = View.GONE }
-        ExperimentalMaterialShot.choices.forEach { choice ->
-            choices.addView(Button(this).apply {
-                text = text(choice.zh, choice.en); isAllCaps = false; textSize = 13f
-                setOnClickListener { selected = choice.id; paintChoices() }
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
-        }
-        bottom.addView(HorizontalScrollView(this).apply { addView(choices); isHorizontalScrollBarEnabled = false }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        choices = Button(this).apply { isAllCaps = false; visibility = View.GONE; setOnClickListener { if (!busy) chooseMaterial() } }
+        bottom.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         retakeButton = Button(this).apply { text = text("重拍", "Retake"); isAllCaps = false; visibility = View.GONE; setOnClickListener { live() } }
         processButton = Button(this).apply { text = text("处理这张", "Process this photo"); isAllCaps = false; visibility = View.GONE; setOnClickListener { process() } }
@@ -92,10 +96,16 @@ class ExperimentalMaterialActivity : ComponentActivity() {
         actions.addView(shutter, LinearLayout.LayoutParams(dp(72), dp(72)).apply { marginStart = dp(16); marginEnd = dp(16) })
         actions.addView(processButton)
         bottom.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        saveButton = Button(this).apply {
+            text = text("保存到应用图库", "Save to app library")
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener { savePhoto() }
+        }
+        bottom.addView(saveButton)
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
         paintChoices()
-        (choices.parent as View).visibility = View.GONE
     }
 
     override fun onResume() {
@@ -165,15 +175,14 @@ class ExperimentalMaterialActivity : ComponentActivity() {
     private fun showCapture(volume: StillPixels) {
         busy = false
         captured = volume
-        stillView.setImageBitmap(display(volume))
+        stillView.setImageBitmap(materialPictureBitmap(volume))
         stillView.visibility = View.VISIBLE
         preview.visibility = View.GONE
         shutter.visibility = View.GONE
         choices.visibility = View.VISIBLE
-        (choices.parent as View).visibility = View.VISIBLE
         processButton.visibility = View.VISIBLE
         retakeButton.visibility = View.VISIBLE
-        status.text = text("选择一种材料，然后处理。结果只留在这个画面。", "Choose a material, then process. The result stays on this screen.")
+        status.text = text("选择材料，然后处理这张照片。", "Choose a material, then process the photo.")
     }
 
     private fun process() {
@@ -184,29 +193,68 @@ class ExperimentalMaterialActivity : ComponentActivity() {
         retakeButton.isEnabled = false
         status.text = text("正在处理…", "Processing…")
         val choice = selected
+        finishedPhoto = null
+        saveButton.visibility = View.GONE
+        peelView.animate().cancel()
+        peelView.visibility = View.GONE
         val seed = System.currentTimeMillis() and 0x7fffffff
         worker.execute {
             runCatching { ExperimentalMaterialShot.develop(source, choice, seed) }.fold(
-                onSuccess = { result -> runOnUiThread { if (!isDestroyed) showResult(result) } },
+                onSuccess = { result -> runOnUiThread { if (!isDestroyed) showResult(choice, result) } },
                 onFailure = { error -> runOnUiThread { if (!isDestroyed) fail(error) } },
             )
         }
     }
 
-    private fun showResult(result: MaterialPicture) {
+    private fun showResult(choice: String, result: MaterialPicture) {
         busy = false
         processButton.isEnabled = true
         retakeButton.isEnabled = true
-        stillView.setImageBitmap(display(result.image))
+        val print = materialPictureBitmap(result.image)
+        stillView.setImageBitmap(print)
+        finishedPhoto = choice to print
+        saveButton.isEnabled = true
         val cover = result.peelSheet
         if (cover != null) {
-            peelView.setImageBitmap(display(cover))
+            peelView.setImageBitmap(materialPictureBitmap(cover))
             peelView.translationY = 0f
             peelView.visibility = View.VISIBLE
             status.text = text("按住负片向上揭开", "Drag the negative upward to peel it off")
         } else {
             peelView.visibility = View.GONE
-            status.text = text("处理完成。这张图没有写入胶卷库或系统相册。", "Done. This picture was not added to a roll or the system album.")
+            saveButton.visibility = View.VISIBLE
+            status.text = text("处理完成", "Finished")
+        }
+    }
+
+    private fun savePhoto() {
+        val (choice, bitmap) = finishedPhoto ?: return
+        if (busy || peelView.visibility == View.VISIBLE) return
+        busy = true
+        saving.isEnabled = true
+        saveButton.isEnabled = false
+        retakeButton.isEnabled = false
+        processButton.isEnabled = false
+        status.text = text("正在保存…", "Saving…")
+        worker.execute {
+            val attempt = runCatching {
+                gallery.saveMaterialPhoto(choice, bitmap)
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                saving.isEnabled = false
+                busy = false
+                retakeButton.isEnabled = true
+                processButton.isEnabled = true
+                attempt.onSuccess {
+                    finishedPhoto = null
+                    setResult(RESULT_OK)
+                    status.text = text("已保存到图库 → 照片", "Saved to Library → Photos")
+                }.onFailure {
+                    saveButton.isEnabled = true
+                    status.text = text("保存失败，点按重试。", "Could not save. Tap to retry.")
+                }
+            }
         }
     }
 
@@ -223,7 +271,8 @@ class ExperimentalMaterialActivity : ComponentActivity() {
                 view.animate().translationY(if (off) -view.height.toFloat() else 0f).setDuration(180).withEndAction {
                     if (off) {
                         view.visibility = View.GONE
-                        status.text = text("负片已揭下。这张图没有写入胶卷库或系统相册。", "Negative peeled off. This picture was not added to a roll or the system album.")
+                        saveButton.visibility = View.VISIBLE
+                        status.text = text("已揭开，可保存接收正片", "Peeled. The receiver print is ready to save.")
                     }
                 }
                 return true
@@ -235,6 +284,11 @@ class ExperimentalMaterialActivity : ComponentActivity() {
     private fun live() {
         busy = false
         captured = null
+        finishedPhoto = null
+        saveButton.visibility = View.GONE
+        peelView.animate().cancel()
+        stillView.setImageDrawable(null)
+        peelView.setImageDrawable(null)
         stillView.visibility = View.GONE
         peelView.visibility = View.GONE
         peelView.translationY = 0f
@@ -242,7 +296,6 @@ class ExperimentalMaterialActivity : ComponentActivity() {
         shutter.visibility = View.VISIBLE
         shutter.isEnabled = true
         choices.visibility = View.GONE
-        (choices.parent as View).visibility = View.GONE
         processButton.visibility = View.GONE
         retakeButton.visibility = View.GONE
         processButton.isEnabled = true
@@ -259,31 +312,42 @@ class ExperimentalMaterialActivity : ComponentActivity() {
         status.text = error.message ?: text("处理没有完成", "Processing did not finish")
     }
 
+    private fun chooseMaterial() {
+        val groups = ExperimentalMaterialShot.choices.groupBy { it.familyId }.values.toList()
+        val names = groups.map { text(it.first().familyName(true), it.first().familyName(false)) }
+        AlertDialog.Builder(this).setTitle(text("选择材料", "Choose material")).setItems(names.toTypedArray()) { _, i ->
+            val group = groups[i]
+            AlertDialog.Builder(this).setTitle(names[i]).setSingleChoiceItems(
+                group.map { text(it.zh, it.en) }.toTypedArray(), group.indexOfFirst { it.id == selected }
+            ) { dialog, j ->
+                selected = group[j].id
+                paintChoices()
+                dialog.dismiss()
+            }.setNegativeButton(text("返回", "Back")) { _, _ -> chooseMaterial() }.show()
+        }.show()
+    }
+
     private fun paintChoices() {
-        for (i in 0 until choices.childCount) {
-            val button = choices.getChildAt(i) as Button
-            val choice = ExperimentalMaterialShot.choices[i]
-            button.setTextColor(if (choice.id == selected) Color.BLACK else Color.WHITE)
-            button.setBackgroundColor(if (choice.id == selected) Color.WHITE else 0xFF2A2A2A.toInt())
-        }
-    }
-
-    private fun display(volume: StillPixels): Bitmap {
-        val pixels = IntArray(volume.width * volume.height)
-        val rgb = volume.values
-        for (i in pixels.indices) {
-            val r = srgbByte(rgb[i * 3]); val g = srgbByte(rgb[i * 3 + 1]); val b = srgbByte(rgb[i * 3 + 2])
-            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        return Bitmap.createBitmap(pixels, volume.width, volume.height, Bitmap.Config.ARGB_8888)
-    }
-
-    private fun srgbByte(linear: Float): Int {
-        val x = linear.toDouble().coerceIn(0.0, 1.0)
-        val encoded = if (x <= 0.0031308) 12.92 * x else 1.055 * x.pow(1.0 / 2.4) - 0.055
-        return (encoded.coerceIn(0.0, 1.0) * 255.0 + 0.5).toInt()
+        val choice = ExperimentalMaterialShot.choices.first { it.id == selected }
+        choices.text = text(choice.zh, choice.en) + " ▾"
     }
 
     private fun text(zh: String, en: String) = words.text(zh,en)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+}
+
+internal fun materialPictureBitmap(volume: StillPixels): Bitmap {
+    val pixels = IntArray(volume.width * volume.height)
+    val rgb = volume.values
+    for (i in pixels.indices) {
+        val r = srgbByte(rgb[i * 3]); val g = srgbByte(rgb[i * 3 + 1]); val b = srgbByte(rgb[i * 3 + 2])
+        pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    return Bitmap.createBitmap(pixels, volume.width, volume.height, Bitmap.Config.ARGB_8888)
+}
+
+private fun srgbByte(linear: Float): Int {
+    val x = linear.toDouble().coerceIn(0.0, 1.0)
+    val encoded = if (x <= 0.0031308) 12.92 * x else 1.055 * x.pow(1.0 / 2.4) - 0.055
+    return (encoded.coerceIn(0.0, 1.0) * 255.0 + 0.5).toInt()
 }

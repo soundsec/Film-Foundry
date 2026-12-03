@@ -3,6 +3,7 @@ from copy import deepcopy
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.numeric_row import NumericRow, ParameterNumber, polish_form
+from film_foundry.ui.typography import ui_font, ui_px
 from film_foundry.contracts.process_steps import CONDITION_RANGES
 
 
@@ -19,7 +20,7 @@ class BathSequenceView(QtCore.QObject):
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         table.setShowGrid(False)
-        table.verticalHeader().setDefaultSectionSize(40)
+        table.verticalHeader().setDefaultSectionSize(max(ui_px(40), table.fontMetrics().height() + ui_px(10)))
         for column in range(3, table.columnCount()):
             table.hideColumn(column)
         table.setHorizontalHeaderLabels([text('步骤', 'Step'), text('分钟', 'Minutes'), '°C'] +
@@ -28,7 +29,7 @@ class BathSequenceView(QtCore.QObject):
         table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
         for col in (1, 2):
             table.horizontalHeader().setSectionResizeMode(col, QtWidgets.QHeaderView.ResizeMode.Fixed)
-            table.setColumnWidth(col, 76)
+            table.setColumnWidth(col, ui_px(76))
         index = layout.indexOf(table)
         layout.removeWidget(table)
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -42,7 +43,7 @@ class BathSequenceView(QtCore.QObject):
         polish_form(form)
         self.title = QtWidgets.QLabel()
         self.title.setObjectName('editorHeading')
-        font = self.title.font(); font.setBold(True); self.title.setFont(font)
+        self.title.setFont(ui_font("label"))
         form.addRow(self.title)
         actions=QtWidgets.QWidget(); action_layout=QtWidgets.QHBoxLayout(actions)
         action_layout.setContentsMargins(0,0,0,0)

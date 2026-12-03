@@ -91,6 +91,30 @@ def viewing_control(form,label,value,low,high):
     return control
 
 
+class ObservationNotice(QtWidgets.QLabel):
+    """Show feedback for a sustained preview without resizing the image area."""
+    def __init__(self,viewer):
+        super().__init__(text('更新观看中…','Updating view…'),viewer)
+        self.setObjectName('sourcePreviewNote')
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+        self.delay=QtCore.QTimer(self)
+        self.delay.setSingleShot(True);self.delay.setInterval(600)
+        self.delay.timeout.connect(self.reveal)
+
+    def pending(self):
+        if self.isHidden() and not self.delay.isActive():self.delay.start()
+
+    def reveal(self):
+        if self.parentWidget().isVisible():
+            self.adjustSize()
+            self.move(10,max(0,self.parentWidget().height()-self.height()-10))
+            self.show();self.raise_()
+
+    def dismiss(self):
+        self.delay.stop();self.hide()
+
+
 def sync_source_preview(window):
     session=window.session
     fresh=session.image is not None and session.state is None and session.group is None
@@ -100,11 +124,15 @@ def sync_source_preview(window):
         badge.setObjectName('sourcePreviewNote')
         badge.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         badge.move(10,10);badge.adjustSize();window.source_preview_badge=badge
-    if fresh:
-        window.source_preview_badge.setText(text('来源预览 · 尚未曝光','Source preview · not exposed'))
+    prepared = (session.image is not None and session.state is not None and window.kind in ('wet','plate')
+                and session.state.stage in ('blank','coated','polished','sensitized') and session.group is None)
+    if fresh or prepared:
+        label = (text('片面观察 · 待曝光 · 来源已就绪','Plate surface · awaiting exposure · source ready')
+                 if prepared else text('来源预览 · 尚未曝光','Source preview · not exposed'))
+        window.source_preview_badge.setText(label)
         window.source_preview_badge.adjustSize()
-    window.source_preview_badge.setVisible(fresh);window.source_preview_badge.raise_()
+    window.source_preview_badge.setVisible(fresh or prepared);window.source_preview_badge.raise_()
     key=(id(session.image),session.scan_adjustments.get('rotation_quarters',0)) if fresh else None
     if fresh and key!=getattr(window,'_unexposed_preview_key',None):
-        window.edit_tools.sync_source(as_result=True)
+        if window.busy or not window.edit_tools.sync_source(as_result=True):return
     window._unexposed_preview_key=key

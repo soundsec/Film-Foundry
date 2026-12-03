@@ -80,7 +80,9 @@ class CollectionControls(QtWidgets.QWidget):
         self.star.setText(text('★ 已收藏','★ Saved') if favorite else text('☆ 收藏','☆ Save'))
 
     def toggle(self):
-        record=self.record()
+        self.toggle_record(self.record())
+
+    def toggle_record(self,record):
         if not record:return
         identity=self.identity(record)
         try:self.store.update(identity,favorite=identity not in self.values.get('favorites',[]))

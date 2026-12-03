@@ -14,16 +14,17 @@ from film_foundry.ui.comparison_view import ComparisonView
 
 def projection(path, body_id, relay):
     from film_foundry.app.optical_cascade import load_source, project_medium, select_body, limit_projection
-    source=load_source(path,reflection=relay.mode=='reflection')
+    from film_foundry.core.material_family import ProductGroup
+    source=path if isinstance(path,ProductGroup) else load_source(path,reflection=relay.mode=='reflection')
     preview=limit_projection(select_body(source,body_id),relay,480)
     return project_medium(source,replace(preview,local_exposures=()),body_id=body_id)
 
 
-def paper_estimate(base, regions, material, seed, overrides, view, scan, control):
+def paper_estimate(base, regions, material, seed, overrides, view, scan, control, *, long_edge=240):
     from film_foundry.app.material_lab_session import MaterialLabSession
     from film_foundry.core.preview import resize_to_long_edge
     session = MaterialLabSession('paper')
-    session.image = resize_to_long_edge(base, 240).copy()
+    session.image = resize_to_long_edge(base, long_edge).copy()
     apply_local_exposures(session.image, regions)
     session.scan_adjustments = scan
     session.run_standard(material, seed, overrides, control=control)
@@ -55,9 +56,9 @@ class PrintExposures(QtWidgets.QDialog):
         self.multiplier=QtWidgets.QLabel();row.addWidget(self.multiplier);row.addStretch()
         self.status=QtWidgets.QLabel(text('正在读取接收面光照预览…','Loading receiver illumination…'));self.status.setWordWrap(True);layout.addWidget(self.status)
         self.buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
-        self.paper_receiver=getattr(parent,'receiver',None)
+        self.paper_parameters=parent.paper_parameters()
         self.paper_future=None
-        if getattr(self.paper_receiver,'kind',None)=='paper':
+        if self.paper_parameters is not None:
             self.estimate=self.buttons.addButton(text('纸面预估','Estimate paper print'),QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
             self.estimate.setEnabled(False)
             self.estimate.clicked.connect(self.estimate_paper)
@@ -90,15 +91,11 @@ class PrintExposures(QtWidgets.QDialog):
         self.finished.connect(stop);timer.timeout.connect(poll);timer.start(50)
 
     def estimate_paper(self):
-        from copy import deepcopy
-        owner=self.paper_receiver
         self.paper_regions=tuple(self.regions)
         self.estimate.setEnabled(False)
         self.status.setText(text('正在按当前相纸与工艺形成小样…','Processing the current paper and baths…'))
         self.paper_future=self.pool.submit(preview_budget.run,Priority.STRIP,paper_estimate,self.base,
-            self.paper_regions,owner._values(owner.material_controls),int(owner.seed.value()),
-            {op:owner._values(group) for op,group in owner.operation_controls.items()},
-            owner.conditions(),deepcopy(owner.session.scan_adjustments),self.control,check=self.control.check_cancel)
+            self.paper_regions,**self.paper_parameters,control=self.control,check=self.control.check_cancel)
         self.paper_timer.start(50)
 
     def paper_ready(self):

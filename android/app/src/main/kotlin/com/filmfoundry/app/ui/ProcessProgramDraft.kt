@@ -8,9 +8,24 @@ import com.filmfoundry.workflow.frozenRecipe
 /** Detached processing draft. Navigating baths does not apply a recipe or touch a material. */
 class ProcessProgramDraft(source: Map<String,Any?>,resolvedProgram: String?=null) {
     private val source=frozenRecipe(source)
-    private val rows=(ProcessSteps.read(this.source["process_steps"]) ?: this.source["program_key"]?.toString()
+    private val originalRows=(ProcessSteps.read(this.source["process_steps"]) ?: this.source["program_key"]?.toString()
         ?.takeIf { it !in listOf("auto","custom") }?.let(ProcessSteps::template)
-        ?: resolvedProgram?.let(ProcessSteps::template)).orEmpty().map(::frozenRecipe).toMutableList()
+        ?: resolvedProgram?.let(ProcessSteps::template)).orEmpty()
+    private val overrides = (this.source["bath_overrides"] as? List<*>)?.map { row ->
+        (row as Map<*, *>).entries.associate { it.key.toString() to it.value }
+    }.orEmpty()
+    private val mergedRows = attachOverrides(originalRows)
+    private val rows = (mergedRows ?: originalRows).map(::frozenRecipe).toMutableList()
+    private fun attachOverrides(base: List<Map<String, Any?>>): List<Map<String, Any?>>? {
+        val copy = base.toMutableList()
+        for (override in overrides) {
+            val index = (override["bath"] as Number).toInt() - 1
+            val bath = copy.getOrNull(index) ?: return null
+            if (bath["action"] != override["action"]) return null
+            copy[index] = bath + (override - "bath")
+        }
+        return copy
+    }
     val steps get()=rows.toList()
     var free=this.source["process_steps"]!=null || this.source["program_key"]=="custom";private set
     private val initialFree=free
@@ -20,7 +35,8 @@ class ProcessProgramDraft(source: Map<String,Any?>,resolvedProgram: String?=null
     /** Refresh a native program's presentation after a chemistry change; keep it native. */
     fun refreshResolved(program: String) {
         if(free) return
-        val resolved=ProcessSteps.template(program).map(::frozenRecipe)
+        val template=ProcessSteps.template(program)
+        val resolved=(attachOverrides(template) ?: template).map(::frozenRecipe)
         rows.clear();rows.addAll(resolved);selected=selected.coerceIn(0,rows.lastIndex)
     }
     fun setFree(enabled: Boolean,template: String) {
@@ -59,7 +75,11 @@ class ProcessProgramDraft(source: Map<String,Any?>,resolvedProgram: String?=null
         val values=source.toMutableMap()
         edits.forEach { (key,value)->if(value==null) values.remove(key) else values[key]=value }
         values["program_key"]=if(free) "custom" else source["program_key"]?.takeIf { it!="custom" } ?: "auto"
-        if(free) values["process_steps"]=rows.map(::frozenRecipe) else values.remove("process_steps")
+        if (free && (!initialFree || !RecipeJson.equivalent(initialRows, rows))) {
+            require(mergedRows != null) { "Imported bath overrides do not match the source steps" }
+            values.remove("bath_overrides")
+            values["process_steps"] = rows.map(::frozenRecipe)
+        } else if (!free) values.remove("process_steps")
         return RecipeDrafts.process(values)
     }
 }

@@ -180,6 +180,16 @@ class CameraEffectsDialog(private val activity: ComponentActivity,private val sh
             methodPicker.setSelection(CameraEffectsPreview.printStyles.indexOf(printStyle));fontPicker.setSelection(fonts.indexOf(font));changed()
         }
         val placement=PrintPlacementControls(shell,initial,compact=landscapePrint) { changed() };printPosition.addView(placement)
+        val gateLock = CheckBox(activity).apply {
+            text = c("日期与文字固定在片门上", "Fix date and text to the film gate")
+            isChecked = initial["imprint_gate_locked"] != false
+            setOnCheckedChangeListener { _, _ -> changed() }
+        }
+        printPosition.addView(gateLock)
+        val pairPrint = if (capture["format"] == "half") CheckBox(activity).apply {
+            text = c("半格每对只在首格打印", "Print on the first frame of each half-frame pair")
+            isChecked = initial["imprint_half_pair"] == true
+        }.also(printPosition::addView) else null
         imprint.addTextChangedListener(object: TextWatcher { override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int)=Unit;override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { changed() };override fun afterTextChanged(s: Editable?)=Unit })
         shell.action(effectsPanel,"重设机身漏光身份","New body leak identity") { body=java.security.SecureRandom().nextLong();changed() }
         shell.action(dirtPanel,"清理／重排片门脏物","Rearrange gate dirt") { gate=java.security.SecureRandom().nextLong();changed() }
@@ -190,7 +200,9 @@ class CameraEffectsDialog(private val activity: ComponentActivity,private val sh
             imprint.error=if(valid) null else error
             require(valid) { error }
             val camera=if(imprintOnly) initial else initial+mapOf("seed" to body,"gate_seed" to gate,"leak" to leak.progress/100.0,"leak_components" to components.map { it.toMap() })+dirt.mapValues { it.value.isChecked }
-            return CameraPrintSettings.update(camera+("imprint_font" to font),text,printStyle,if(placement.y<.5) "top" else "bottom",placement.brightness,placement.x,placement.y)
+            val settings = camera + mapOf("imprint_font" to font, "imprint_gate_locked" to gateLock.isChecked)
+            val printSettings = if (pairPrint == null) settings else settings + ("imprint_half_pair" to pairPrint.isChecked)
+            return CameraPrintSettings.update(printSettings,text,printStyle,if(placement.y<.5) "top" else "bottom",placement.brightness,placement.x,placement.y)
         }
         val handler=Handler(Looper.getMainLooper());val revision=java.util.concurrent.atomic.AtomicInteger();val closed=java.util.concurrent.atomic.AtomicBoolean();var inFlight=false
         var displayed: Bitmap?=null

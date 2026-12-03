@@ -8,6 +8,7 @@ from film_foundry.app.config_assets import load_curve_file, load_reference_tone
 from film_foundry.app.preset_catalog import REFERENCE_TONE_PRESETS
 from film_foundry.model.config import normalize_scanner_color_curve_rgb, normalize_scanner_tone_curve
 from film_foundry.ui.i18n import current_language
+from film_foundry.ui.plot_labels import PlotLabels
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.theme import colors, text_on
 
@@ -37,10 +38,11 @@ class CurveCanvas(QtWidgets.QWidget):
         return closest if distances[closest] < 16 else None
 
     def plot_rect(self):
-        return QtCore.QRectF(30, 12, self.width()-44, self.height()-40)
+        return PlotLabels(self).frame(("out",))
 
-    def position(self, point):
-        rect = self.plot_rect()
+    def position(self, point, rect=None):
+        if rect is None:
+            rect = self.plot_rect()
         lo, hi = self.editor.y_range()
         return QtCore.QPointF(rect.left()+point[0]*rect.width(), rect.bottom()-(point[1]-lo)/(hi-lo)*rect.height())
 
@@ -49,7 +51,8 @@ class CurveCanvas(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         theme=colors()
         p.fillRect(self.rect(), QtGui.QColor(theme.canvas))
-        rect = self.plot_rect()
+        labels = PlotLabels(self)
+        rect = labels.frame(("out",))
         bins=self.editor.histogram_bins
         if bins is not None:
             from film_foundry.ui.histogram import histogram_plot
@@ -69,24 +72,25 @@ class CurveCanvas(QtWidgets.QWidget):
             p.drawLine(QtCore.QPointF(rect.left()+f*rect.width(), rect.top()), QtCore.QPointF(rect.left()+f*rect.width(), rect.bottom()))
             p.drawLine(QtCore.QPointF(rect.left(), rect.top()+f*rect.height()), QtCore.QPointF(rect.right(), rect.top()+f*rect.height()))
         p.setPen(QtGui.QColor(text_on(theme.canvas)))
-        p.drawText(4, int(rect.top())+10, "out")
-        p.drawText(int(rect.right())-12, self.height()-6, "in")
-        p.drawText(int(rect.left()), self.height()-6, "0")
+        p.setFont(labels.font)
+        labels.beside(p, rect, rect.top(), "out")
+        labels.below(p, rect, 0, "0")
+        labels.below(p, rect, 1, "in", anchor=1)
         p.setPen(QtGui.QPen(QtGui.QColor(theme.diagonal), 1, QtCore.Qt.PenStyle.DashLine))
-        p.drawLine(self.position((0, 0)), self.position((1, 1)))
+        p.drawLine(self.position((0, 0), rect), self.position((1, 1), rect))
         curve_colors = [theme.red, theme.green, theme.blue] if self.editor.rgb else [theme.tone]
         for i, points in enumerate(self.editor.points):
-            path=QtGui.QPainterPath(self.position((0.,points[0][1])))
+            path=QtGui.QPainterPath(self.position((0.,points[0][1]), rect))
             for point in points:
-                path.lineTo(self.position(point))
-            path.lineTo(self.position((1.,points[-1][1])))
+                path.lineTo(self.position(point, rect))
+            path.lineTo(self.position((1.,points[-1][1]), rect))
             p.setPen(QtGui.QPen(QtGui.QColor(curve_colors[i]), 2))
             p.drawPath(path)
         points = self.editor.current_points()
         for i, point in enumerate(points):
             p.setBrush(QtGui.QColor(theme.point if i == self.editor.selected else theme.muted))
             p.setPen(QtGui.QColor(theme.canvas))
-            p.drawEllipse(self.position(point), 5, 5)
+            p.drawEllipse(self.position(point, rect), 5, 5)
 
     def mousePressEvent(self, event):
         self.setFocus()

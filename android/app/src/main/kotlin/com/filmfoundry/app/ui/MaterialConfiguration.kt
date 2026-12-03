@@ -54,6 +54,11 @@ class MaterialConfiguration(private val activity: ComponentActivity,private val 
             setSelection(if(source["image_polarity"]=="positive") 1 else 0)
         };shell.note(panel,"原生极性／材料用途","Native polarity / stock intent");panel.addView(polarity)
         shell.note(panel,"材料用途决定自动冲洗程序；片基密度独立配置，自由冲洗可交叉搭配。","Material intent selects the automatic process. Base density is configured separately; free processing allows cross-pairing.")
+        shell.action(panel,"胶片层结构…","Film coating stack…") {
+            runCatching { editCoatingStack(activity, shell, draft["coating_stack"], process.selectedItemPosition == 1) { stack ->
+                draft = if (stack == null) draft - "coating_stack" else draft + ("coating_stack" to stack)
+            } }.onFailure { Toast.makeText(activity, it.message, Toast.LENGTH_LONG).show() }
+        }
         val spectralStatus=TextView(activity);panel.addView(spectralStatus)
         fun caption() { spectralStatus.text=shell.copy("曝光谱：","Exposure spectrum: ")+(draft["spectral_exposure_profile"] as? Map<*,*>)?.get("model").let { it ?: shell.copy("矩阵","Matrix") }+
             shell.copy("；材料吸收谱：","; material spectrum: ")+(if(draft[SpectralOptics.MATERIAL_KEY] == null) shell.copy("关闭","off") else shell.copy("已定义","defined")) }

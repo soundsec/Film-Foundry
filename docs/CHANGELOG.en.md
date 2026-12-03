@@ -1,6 +1,6 @@
 # Changelog
 
-[0.4.0 Release Summary](#v040) · [Android 0.1.0](#android010) · [Desktop 0.4.0 Highlights](#v040-desktop) · [0.3.1 & 0.3 Series](#v031)
+[0.5.0 Release Summary](#v050) · [Android 0.2.0](#android020) · [0.4.0 Release Summary](#v040) · [Android 0.1.0](#android010) · [Desktop 0.4.0 Highlights](#v040-desktop) · [0.3.1 & 0.3 Series](#v031)
 
 [中文](CHANGELOG.md) · [Project home](../README.en.md)
 
@@ -8,43 +8,84 @@
 
 ---
 
-## 2026-11-28 · Desktop coating controls and runtime translations
+<a id="v050"></a>
 
-- The workbench owns layered exposure and independent grain. Material presets store the coating structure; saved latents retain their exposure records. The guide and sample plates show the two controls on one stock. [Workbench](DESKTOP_GUIDE.en.md#coatings) · [Comparison](SHOWCASE.en.md#coatings)
-- Desktop and Android can load a community translation from JSON at runtime. [Desktop](TRANSLATING.en.md) · [Android](../android/TRANSLATING.md)
+## Desktop 0.5.0 Alpha / Android 0.2.0 Release Summary
 
-## 2026-11-24 · Development Documentation & Sample Plates
+Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Android uses an independent version **0.2.0** (`versionCode 37`, signed with the release certificate).
 
-- Added CLI examples for saved recipes on the bilingual homepages, and organized folder batching, staged rescanning, material recipe replay, and Python/IDE script instructions in the desktop guide ([CLI](DESKTOP_GUIDE.en.md#cli) · [Scripts](DESKTOP_GUIDE.en.md#scripts)).
-- Unified showcase comparisons and CLI examples around our own red-fruit photograph, demonstrating panchromatic/orthochromatic/blue-sensitive silver stocks, six lens filters on color negative and reversal film, and instant film, plates, and printing papers ([Film stocks](SHOWCASE.en.md#film-stocks) · [Lens filters](SHOWCASE.en.md#lens-filters) · [Instant film, plates & prints](SHOWCASE.en.md#materials)).
+### Desktop 0.5.0 Highlights
 
-## 2026-11-19 · Source Snapshot
+- **Modular portable distribution & external JSON API**:
+  - The Windows x64 base package runs on CPU out of the box. NVIDIA CUDA acceleration is shipped as an optional `FilmFoundry-CUDA/` add-on folder placed beside `FilmFoundry.exe` and shared by the GUI and CLI.
+  - `FilmFoundryCLI.exe` adds a versioned JSON API (`api info`, one-shot `api run`, and persistent handle-reusing `api serve` JSONL sessions; see [External API](DESKTOP_GUIDE.en.md#external-api)) alongside folder batching and material replay.
+- **Gallery-first workbench, stock comparison & expanded presets**:
+  - Starts in a wall/grid/list gallery and opens workspaces and full editors inside one single/dual-sidebar window, with selective `FFC2:` collection sharing and 5-second parameter-only crash recovery.
+  - Daily film stocks expand to **16** (adding Soft Shoulder Portrait, Documentary Midtone, Orthochromatic, and Blue-Sensitive negatives, plus 8 seasonal stocks and extended variants), alongside **32 presets** across seven experimental material families (peel-apart, integral instant, daguerreotype, photographic paper, wet plate, cyanotype, platinum/palladium).
+  - Includes **94 built-in chooser previews**, pre-exposure **Invert exposure**, pinned **A/B comparison (640 px)**, and synchronized **three-scene views** (portrait, landscape, architecture).
+- **Layered emulsions, specialty capture & darkroom craft**:
+  - Author per-layer **spectral sensitivity curves (380–780 nm) and filter layers**, with independent workspace toggles for layered response and per-coating grain ([Layer controls](DESKTOP_GUIDE.en.md#coatings) · [Comparison](SHOWCASE.en.md#coatings)).
+  - Adds **base-first (reverse) film exposure** (with focus-shift modeling and a HARMAN RED 125 reference recipe), six **visible-light lens filters** and three-color separation/registration, native and post **18×24 mm half-frame pairing**, a custom **gate insect silhouette library**, and **FFPL2 free-layout factory edge plates** with ink and rebate glow options.
+  - Silver positive/negative peel-apart stocks support interactive **light-table negative brushing & recovery** with live paper proofs and direct optical relay into printing papers; color peel-apart and instant studios add interactive RGB dye-channel comparison.
+- **Metering tools, RAW/HDR input & UI scaling**:
+  - Adds 1D/2D test-strip matrices (`Ctrl+T`), multi-aperture density and exposure probes, measured grayscale characteristic curves, 100% full-scale local grain preview, material process checkpoints/branching, per-frame batch EV offsets, scan crop/straighten and base eyedropper, and optical dodge/burn masks.
+  - Accepts camera **DNG** (`rawpy` / LibRaw 16-bit linear decoding) and **Ultra HDR** gain-map JPEGs.
+  - **Appearance & Layout** offers **Standard / Large** UI text sizes, four built-in plus custom color themes, and runtime community JSON language packs (bundling 170-entry Japanese and French trial packs under `languages/`; see [Desktop Translation Guide](TRANSLATING.en.md)). *About Film Foundry* links to the repository, GitHub Issues, and feedback email.
 
-- **Android**: Added preview-first resizable scan drawer, direct/fine-tuning sliders, hold-to-compare preview, four color themes, and community translation template/packaging tools.
-- **Desktop**: Added automatic sample refresh in onboarding, manual re-measurement in characteristic curves, and pinned probe markers on the material canvas. See [Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md).
+<a id="android020"></a>
 
-## 2026-11-18 · Source Snapshot
+### Android 0.2.0 (Build 37) Highlights
 
-- **Desktop**: Added 2D test-strip matrices, density & exposure probes, measured characteristic curves, 100% full-scale local preview, experimental-material process checkpoints/branching, pinned parameters, per-frame batch exposure, scan crop/straighten and base eyedropper, dodge/burn masking, automatic crash recovery, and viewport-aware gallery thumbnail caching.
-- **Android**: Updated lightweight film formation, presets, and qualified GLES 3.1 continuous-bath acceleration; added hidden Settings one-shot camera for the seven experimental material families.
-- Source-only checkpoint; display versions remain Desktop 0.4.0 Alpha and Android 0.1.0 test. See [Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md).
+- **Installation & in-place upgrades**: Requires Android 8.0+. Ships standalone release-signed APKs for `arm64-v8a` (recommended for modern 64-bit ARM phones), `armeabi-v7a`, `x86_64`, `x86`, and `universal`. Devices on the matching signing channel can upgrade in place while retaining app data (see [Upgrade notes](../android/README.md)).
+- **Film formation, neutral scan parity & preset sync**:
+  - New rolls use lightweight `fast_v6` / detailed `detailed_v3` formation (stock H-D curves, dose-driven development, explicit timing response, adjacency/DIR, surface silvering, per-frame stain/reticulation) with qualified OpenGL ES 3.1 continuous-bath acceleration and CPU fallback. Auto-scan matches desktop `neutral_scan`, while existing rolls and interrupted legacy jobs replay their frozen versions.
+  - Synchronizes **29 film stocks** (16 daily + 5 variants + 8 seasonal) and **32 standard single-shot experimental materials** with desktop, plus three mobile-specific single-shot modes (preflashed direct-positive paper, light-faded cyanotype, printing-out Pt/Pd).
+- **Single-shot experimental camera & memory fix**:
+  - The hidden Settings single-shot camera (unlocked by applying `FILMFOUNDRY` in Recipes on release builds) processes all 35 experimental presets (with drag-to-peel on peel-apart film) and supports manual **Save to app library** with material provenance in **Library → Photos**.
+  - Reuses exclusive intermediate buffers during single-shot processing, fixing out-of-memory failures on 1280 px color materials.
+- **Capture, half-frame, cross-platform recipes & touch controls**:
+  - Same-roll switching among JPEG, uncompressed Bayer & 3-channel LinearRaw DNG, and compatible Ultra HDR; adds whole-roll **reverse loading**, orientation-aware **half-frame pair saving**, **gate-fixed date/text imprints** (with optional first-frame-per-pair printing), five customizable camera sounds, and a seal/rewind exit animation.
+  - Edits and exchanges film coating stacks (preserving stock coating tables), `FFPL2:` factory edge plates, and selective desktop `FFC2:` collections.
+  - Features a preview-first dockable scan drawer, direct/hold-to-fine-tune sliders, hold-to-compare previews, live synthetic process charts, four color themes, and runtime JSON language pack import ([Mobile Translation Guide](../android/TRANSLATING.md)).
 
-## 2026-11-10 · Source Checkpoint
+<details>
+<summary>Intermediate 0.4.0 → 0.5.0 development checkpoints (2026-11-10 to 2026-12-01)</summary>
 
-> Intermediate source checkpoint after 0.4.0 with no new binary installer or version bump. See [Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md) for full details.
+#### Desktop 0.5.0 & Android 0.2.0 Candidate (Build 35, 2026-12-01)
 
-### Desktop workbench & preset management
+- Enabled saving prints from all seven experimental families to **Library → Photos** on Android, carried stock coating definitions into the mobile editor and FFC2 exchange, preserved legacy rebate/grain behavior on older resumed tasks, and added repository/issues/email links to Settings.
+- Refreshed Windows 0.5.0 factory chooser previews, bundled optional Japanese/French trial packs, and added one-shot and persistent JSON CLI endpoints.
 
-- Introduced the gallery-first single-window workbench with single/dual sidebars, read-only high-resolution browsing, stacked origin/medium/scan lookup, and execution-time output selection.
-- Added side-by-side, split, and hold-for-original comparisons, rotation, undo/redo, histograms, and 8-band HSL.
-- Added unified Preset Manager with selective `FFC2:` collection sharing and independent *Keep* / *Apply* selection on import (processes embed bath solutions).
+#### 2026-11-30 · Desktop 0.5.0 Development Source
 
-### Materials, input codecs & compute
+- Bumped desktop source to 0.5.0 with repository, GitHub Issues, and email links in *About Film Foundry*.
+- Added orientation-aware half-frame pairing, gate-fixed imprints, coating-stack and `FFPL2` plate editing, and selective `FFC2` collection import on Android.
 
-- Unified Normal / Expected-effect / Principle controls on the film pipeline with expanded bath kinetics, edge-anchored rotary wetting, contamination/wash/hardening, surface silver/dye damage, time history, electronic rolls, and staged development checkpoints.
-- Integrated seven experimental material families (integral instant, peel-apart, daguerreotype, photographic paper, wet plate, cyanotype, platinum/palladium), shared scan output, and creative printmaking/plate separation.
-- Added desktop DNG (`rawpy` / LibRaw) and Ultra HDR JPEG gain-map input, field-level storage precision, and optional CUDA / OpenCL acceleration with CPU fallbacks.
-- Updated Android source with lightweight film formation, tone-dependent grain, simplified accidents, neutral auto-scan, and 8-band HSL (existing rolls keep frozen versions).
+#### 2026-11-28 · Desktop Coating Controls & Runtime Translations
+
+- Moved layered exposure and independent coating grain switches to the workbench while preserving coating tables in stock presets ([Workbench](DESKTOP_GUIDE.en.md#coatings) · [Comparison](SHOWCASE.en.md#coatings)).
+- Added runtime JSON community language pack loading on both desktop and Android ([Desktop](TRANSLATING.en.md) · [Android](../android/TRANSLATING.md)).
+
+#### 2026-11-24 · Documentation & Red-Fruit Sample Plates
+
+- Expanded CLI batching, staged rescanning, material replay, and Python/IDE script guides ([CLI](DESKTOP_GUIDE.en.md#cli) · [Scripts](DESKTOP_GUIDE.en.md#scripts)), and unified showcase comparisons around the project's red-fruit photograph ([Film stocks](SHOWCASE.en.md#film-stocks) · [Lens filters](SHOWCASE.en.md#lens-filters) · [Materials](SHOWCASE.en.md#materials)).
+
+#### 2026-11-19 · Source Snapshot
+
+- **Android**: Preview-first resizable scan drawer, direct/fine-tuning sliders, hold-to-compare preview, four color themes, and translation packaging CLI.
+- **Desktop**: Auto-refreshing onboarding sample, manual curve re-measurement, and pinned canvas probe markers ([Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md)).
+
+#### 2026-11-18 · Source Snapshot
+
+- **Desktop**: 2D test-strip matrices, density/exposure probes, measured characteristic curves, 100% full-scale local preview, material process checkpoints, pinned parameters, per-frame batch exposure, scan crop/straighten and base eyedropper, dodge/burn masking, crash recovery, and SQLite thumbnail caching.
+- **Android**: Updated lightweight film sensitivity, qualified GLES 3.1 continuous-bath compute, and hidden Settings one-shot experimental camera.
+
+#### 2026-11-10 · Source Checkpoint
+
+- **Workbench & presets**: Gallery-first single-window workbench, split/side-by-side/hold comparisons, 8-band HSL, and selective `FFC2:` Preset Manager.
+- **Materials, codecs & compute**: Unified three-tier film controls, seven experimental material families, desktop DNG and Ultra HDR input, field-level storage precision, and optional CUDA / OpenCL compute.
+
+</details>
 
 ---
 
@@ -89,7 +130,7 @@ Prepared 2026-11-02. Desktop display version is **0.4.0**; Android uses an indep
 
 v0.3.1 was a stability, compatibility, and general-performance maintenance release on top of v0.3.0 that established the unified silver-halide model and read-only scanning architecture:
 
-- **Unified silver-halide formation & read-only scanning**: Color/B&W negative and reversal films share conserved material pools and ordered operators so polarity emerges from process order; scanning reads `optical_density_rgb` with independent base-removal and inversion controls and never mutates developed media.
+- **Unified silver-halide formation & read-only scanning**: Color/B&W negative and reversal films share conserved material pools and ordered operators so polarity emerges from process order; scanning reads `optical_density_rgb` with independent base-removal and inversion controls.
 - **Tile consistency & common optimizations**: Material and scan tiling share frozen whole-image calibration to eliminate seams, alongside tighter array lifetimes, buffer reuse, and atomic multi-file commits.
 - **Outputs & robustness**: Added `.darkroom_negative.npz` / `.darkroom_positive.npz`, 16-bit scanner raw TIFF, transparent media, Layer Packs, EXIF orientation normalization, run manifests, and fail-closed validation.
 - **Compatibility notes**: Removed the legacy `half_frame_darkroom` package name and CLI; split `film/`, `develop/`, and `scanner/` presets are recommended while legacy full JSON files remain readable; `legacy_density` remains available only for explicit regression comparisons.

@@ -15,6 +15,8 @@ def settings_path():
 
 def load_settings():
     defaults = dict(workspace=str(app_root()), source_folders=[], recent_work=[], last_interrupted_batch=None, leave_policy='ask',
+                    import_selection='ask', material_preview_source='color24',
+                    hover_help=True, gallery_layout='wall', gallery_wall_density='medium', gallery_grid_density='medium',
                     fast_mode=False, quality='standard', expert=False, expert_mode='expected',
                     resize=False, long_edge=1600, sidebar_items={}, hidden_folders=[],
                     compute_backend='cpu', compute_threads=0)
@@ -24,6 +26,10 @@ def load_settings():
         if not isinstance(value, dict):
             raise ValueError('Invalid desktop settings')
         defaults.update({k: v for k, v in value.items() if k in defaults})
+    if defaults['import_selection'] not in ('ask', 'select', 'skip'):
+        defaults['import_selection'] = 'ask'
+    if defaults['material_preview_source'] not in ('color24', 'photo'):
+        defaults['material_preview_source'] = 'color24'
     if defaults['compute_backend'] not in ('cpu', 'auto', 'cuda', 'opencl'):
         defaults['compute_backend'] = 'cpu'
     if type(defaults['compute_threads']) is not int or defaults['compute_threads'] < 0:
@@ -45,6 +51,10 @@ def initialize_compute(values=None):
 
 
 def save_settings(value):
+    if value.get('import_selection', 'ask') not in ('ask', 'select', 'skip'):
+        raise ValueError('Unknown import selection preference')
+    if value.get('material_preview_source', 'color24') not in ('color24', 'photo'):
+        raise ValueError('Unknown material preview source')
     if value.get('compute_backend', 'cpu') not in ('cpu', 'auto', 'cuda', 'opencl'):
         raise ValueError('Unknown desktop compute backend')
     if type(value.get('compute_threads', 0)) is not int or value.get('compute_threads', 0) < 0:

@@ -967,14 +967,21 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         if(savedDraft!=null) restoreScanDraft(savedDraft) else refreshSimple()
         } finally { reloadingCatalog=false }
     }
-    fun useSharedRecipe(base: Map<String,Any?>) {
-        clearScanSessions()
-        preferLoadedRecipe=false
-        clearProcessOverrides();maskBleach.isChecked=false
-        inversionMode.setSelection(0);baseMode.setSelection(0)
-        scannerOverlay=emptyMap();manual.isChecked=false
-        finish.setSelection(3);incidents.reset();brightnessOverride=false;brightness.progress=40;updateGainReadout()
-        selectedProcessKey="current";scanner.setSelection(0);grid.setText(section(base,"scanner")["scan_grid_long_edge"]?.toString().orEmpty());updateProcessSummary();save();onObservationChanged()
+    fun useSharedRecipe(base: Map<String,Any?>, process: Boolean = true, scan: Boolean = true) {
+        if (process) {
+            preferLoadedRecipe=false
+            clearProcessOverrides();maskBleach.isChecked=false;incidents.reset()
+            selectedProcessKey="current"
+        }
+        if (scan) {
+            clearScanSessions()
+            inversionMode.setSelection(0);baseMode.setSelection(0)
+            scannerOverlay=emptyMap();manual.isChecked=false
+            finish.setSelection(3);brightnessOverride=false;brightness.progress=40;updateGainReadout()
+            scanner.setSelection(0);grid.setText(section(base,"scanner")["scan_grid_long_edge"]?.toString().orEmpty())
+        }
+        updateProcessSummary();save()
+        if (scan) onObservationChanged()
     }
     fun save() {
         prefs.edit().putBoolean("mask_bleach_extra",maskBleach.isChecked).putBoolean("mask_bleach_override",maskBleachOverride).putInt("mask_bleach_strength",maskStrength.progress).apply()

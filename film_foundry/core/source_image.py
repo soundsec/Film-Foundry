@@ -13,6 +13,38 @@ import numpy as np
 from PIL import Image
 
 
+@lru_cache(maxsize=128)
+def _imprint_orientation_tag(path,mtime_ns,size):
+    if path.suffix.lower() in ('.tiff','.tif','.dng'):
+        import tifffile
+        with tifffile.TiffFile(path) as file:
+            value=int(file.pages[0].tags.valueof('Orientation',default=1))
+    else:
+        from .io_utils import _read_exif_orientation
+        value=_read_exif_orientation(path)
+    return value if 1<=value<=8 else 1
+
+
+def source_imprint_orientation(path):
+    path = Path(path)
+    try:
+        stat = path.stat()
+        return _imprint_orientation_tag(path.resolve(), stat.st_mtime_ns, stat.st_size)
+    except (OSError,ValueError,IndexError):
+        return 1
+
+
+def bind_imprint_source(config,path):
+    from .film_border import edge_imprint_is_active
+    from dataclasses import replace
+    border = config.film_border
+    if not path or not border.imprint_gate_locked or border.imprint_pair_gate is not None or not edge_imprint_is_active(border):
+        return config
+    orientation = source_imprint_orientation(path)
+    if orientation==config.film_border.imprint_source_orientation:return config
+    return replace(config,film_border=replace(config.film_border,imprint_source_orientation=orientation))
+
+
 def _rawpy():
     try:
         import rawpy

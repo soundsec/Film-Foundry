@@ -63,48 +63,12 @@ class TrialView(QtWidgets.QGraphicsView):
         self.panel.sync_view(self)
 
 
-class TrialComparison(QtWidgets.QDialog):
-    chosen=QtCore.Signal(int,bool)
-    def __init__(self, tiles, columns, parent, *, formal=None):
+class LinkedComparison(QtWidgets.QDialog):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle(text('全部试条 · 同步对照','All trials · linked comparison'))
-        self.resize(1060,680)
-        self.center = (.5,.5)
+        self.center = (.5, .5)
         self.zoom = 1.
         self.views = []
-        root = QtWidgets.QVBoxLayout(self)
-        actions = QtWidgets.QHBoxLayout()
-        root.addLayout(actions)
-        self.crop = QtWidgets.QPushButton(text('框选局部','Select region'))
-        self.crop.setCheckable(True)
-        actions.addWidget(self.crop)
-        if formal:
-            native=QtWidgets.QPushButton(text('局部正式尺度…','Formal-scale region…'))
-            native.clicked.connect(lambda:formal(self,self.region))
-            actions.addWidget(native)
-        fit = QtWidgets.QPushButton(text('显示全幅','Fit all'))
-        fit.clicked.connect(self.fit)
-        actions.addWidget(fit)
-        actions.addWidget(QtWidgets.QLabel(text('滚轮缩放，拖动平移；所有试条同步。','Scroll to zoom and drag to pan across all trials.')))
-        actions.addStretch()
-        grid = QtWidgets.QGridLayout()
-        root.addLayout(grid,1)
-        columns = columns or math.ceil(math.sqrt(len(tiles)))
-        for index,(label,pixmap) in enumerate(tiles):
-            row,col = divmod(index,columns)
-            view = TrialView(self,pixmap)
-            bar=QtWidgets.QHBoxLayout()
-            select=QtWidgets.QPushButton(label);select.setCheckable(True)
-            if index==0:self.choices=QtWidgets.QButtonGroup(self)
-            self.choices.addButton(select,index)
-            select.clicked.connect(lambda _,i=index:self.chosen.emit(i,False))
-            use=QtWidgets.QPushButton(text('采用','Use'));use.clicked.connect(lambda _,i=index:self.chosen.emit(i,True))
-            bar.addWidget(select,1);bar.addWidget(use)
-            grid.addLayout(bar,row*2,col)
-            grid.addWidget(view, row*2+1, col)
-            grid.setRowStretch(row*2+1,1)
-            self.views.append(view)
-        self.fit()
 
     def set_region(self, region):
         self.region=QtCore.QRectF(region)
@@ -137,3 +101,45 @@ class TrialComparison(QtWidgets.QDialog):
         scale*=self.zoom
         view.setTransform(QtGui.QTransform.fromScale(scale,scale))
         view.centerOn(w*self.center[0],h*self.center[1])
+
+
+class TrialComparison(LinkedComparison):
+    chosen=QtCore.Signal(int,bool)
+    def __init__(self, tiles, columns, parent, *, formal=None, can_adopt=True):
+        super().__init__(parent)
+        self.setWindowTitle(text('全部试条 · 同步对照','All trials · linked comparison'))
+        self.resize(1060,680)
+        root = QtWidgets.QVBoxLayout(self)
+        actions = QtWidgets.QHBoxLayout()
+        root.addLayout(actions)
+        self.crop = QtWidgets.QPushButton(text('框选局部','Select region'))
+        self.crop.setCheckable(True)
+        actions.addWidget(self.crop)
+        if formal:
+            native=QtWidgets.QPushButton(text('局部正式尺度…','Formal-scale region…'))
+            native.clicked.connect(lambda:formal(self,self.region))
+            actions.addWidget(native)
+        fit = QtWidgets.QPushButton(text('显示全幅','Fit all'))
+        fit.clicked.connect(self.fit)
+        actions.addWidget(fit)
+        actions.addWidget(QtWidgets.QLabel(text('滚轮缩放，拖动平移；所有试条同步。','Scroll to zoom and drag to pan across all trials.')))
+        actions.addStretch()
+        grid = QtWidgets.QGridLayout()
+        root.addLayout(grid,1)
+        columns = columns or math.ceil(math.sqrt(len(tiles)))
+        for index,(label,pixmap) in enumerate(tiles):
+            row,col = divmod(index,columns)
+            view = TrialView(self,pixmap)
+            bar=QtWidgets.QHBoxLayout()
+            select=QtWidgets.QPushButton(label);select.setCheckable(True)
+            if index==0:self.choices=QtWidgets.QButtonGroup(self)
+            self.choices.addButton(select,index)
+            select.clicked.connect(lambda _,i=index:self.chosen.emit(i,False))
+            use=QtWidgets.QPushButton(text('采用','Use'));use.clicked.connect(lambda _,i=index:self.chosen.emit(i,True))
+            use.setEnabled(can_adopt)
+            bar.addWidget(select,1);bar.addWidget(use)
+            grid.addLayout(bar,row*2,col)
+            grid.addWidget(view, row*2+1, col)
+            grid.setRowStretch(row*2+1,1)
+            self.views.append(view)
+        self.fit()

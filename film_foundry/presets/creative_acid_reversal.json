@@ -125,104 +125,70 @@
     "time_min": 8.0
   },
   "scanner": {
-    "remove_base_mask": true,
+    "interpretation_mode": "positive",
+    "interpreter_key": "positive_transparency_scan",
+    "target_medium_process": "positive",
+    "input_polarity": "positive",
+    "output_polarity": "positive",
+    "scanner_light_color": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "light_table_ev": 0.35,
+    "light_table_temperature_k": 5400.0,
+    "positive_scan_color_control_strength": 0.12,
+    "projection_white_softness": 0.22,
+    "projection_black_adaptation": 0.1,
+    "scanner_response_matrix": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "scan_method": "positive_transparency",
+    "scan_base_percentile": 99.5,
+    "print_reference_density": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "print_gamma": 1.0,
     "print_mapping_mode": "printlike",
+    "print_color_bias": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "print_color_shift": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "highlight_color_bias": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "highlight_bias_threshold": 0.34,
+    "highlight_bias_softness": 0.22,
+    "scan_saturation": 1.0,
     "scan_normalize": true,
-    "scan_normalize_strength": 1.0,
+    "scan_normalize_strength": 0.08,
     "scan_normalize_mode": "luma",
     "scan_black_percentile": 0.25,
     "scan_white_percentile": 99.7,
-    "scan_saturation": 1.6,
-    "tone_curve": [
-      [
-        0,
-        0
-      ],
-      [
-        0.18,
-        0.1
-      ],
-      [
-        0.5,
-        0.46
-      ],
-      [
-        0.8,
-        0.88
-      ],
-      [
-        1,
-        1
-      ]
-    ],
-    "color_curve_rgb": [
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.12
-        ],
-        [
-          0.5,
-          0.37
-        ],
-        [
-          0.8,
-          0.86
-        ],
-        [
-          1,
-          1
-        ]
-      ],
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.32
-        ],
-        [
-          0.5,
-          0.67
-        ],
-        [
-          0.8,
-          0.94
-        ],
-        [
-          1,
-          1
-        ]
-      ],
-      [
-        [
-          0,
-          0
-        ],
-        [
-          0.2,
-          0.18
-        ],
-        [
-          0.5,
-          0.33
-        ],
-        [
-          0.8,
-          0.68
-        ],
-        [
-          1,
-          1
-        ]
-      ]
-    ],
     "invert_transmission": false
   }
 }

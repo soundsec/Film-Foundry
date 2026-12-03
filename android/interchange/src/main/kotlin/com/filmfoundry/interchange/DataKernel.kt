@@ -61,6 +61,7 @@ object DataKernel {
         "enable_halation",
         "enable_grain",
         "enable_subtractive",
+        "process_control_mode",
     )
 
     val LATENT_REQUIRED_ARRAYS = listOf("halide", "developability", "metallic_silver")

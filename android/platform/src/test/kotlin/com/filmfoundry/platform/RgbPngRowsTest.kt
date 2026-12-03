@@ -12,6 +12,47 @@ import org.junit.jupiter.api.io.TempDir
 
 class RgbPngRowsTest {
     @TempDir lateinit var root: Path
+    @Test fun pairedOutputPreservesSixteenBitRowsAndRotatesTheWholeStrip() {
+        val out=ByteArrayOutputStream()
+        RgbPngRows(out,{},16).use { png ->
+            RotatingPngRows(root.toFile(),png,90,{},16).use { rotated ->
+                writeHalfPair(root.toFile(),rotated,16,{}) { half,sink ->
+                    val height=if(half==0) 3 else 4
+                    if(half==0) sink.filmRebate(vertical=false,gate=1..1)
+                    sink.begin(2,height)
+                    repeat(height) { y -> sink.rows(y,1,FloatArray(6) { if(half!=0) .75f else if(y==0) .25f else .125f }) }
+                }
+                rotated.finish()
+            }
+            png.finish()
+        }
+        val raster=ImageIO.read(out.toByteArray().inputStream()).raster
+        assertEquals(4,raster.width);assertEquals(8,raster.height)
+        assertEquals(16383,raster.getSample(2,0,0))
+        assertEquals(8191,raster.getSample(2,1,0))
+        assertEquals(16383,raster.getSample(2,3,0))
+        assertEquals(8191,raster.getSample(1,0,0)) // bottom rail fills the entire first pitch
+        assertEquals(0,raster.getSample(1,4,0))
+        assertEquals(49151,raster.getSample(1,5,0))
+        assertEquals(49151,raster.getSample(0,5,0))
+        assertEquals(0,raster.getSample(1,7,0))
+        assertTrue(root.toFile().listFiles().orEmpty().isEmpty())
+    }
+    @Test fun mixedDirectionsRejectBeforeEmittingPairAndReleaseScratch() {
+        val bytes = ByteArrayOutputStream()
+        RgbPngRows(bytes).use { output ->
+            assertThrows(IllegalArgumentException::class.java) {
+                writeHalfPair(root.toFile(), output, 8, {}) { part, sink ->
+                    val w = if (part == 0) 4 else 3
+                    val h = if (part == 0) 3 else 4
+                    sink.begin(w, h)
+                    sink.rows(0, h, FloatArray(w * h * 3))
+                }
+            }
+            assertEquals(0, output.width)
+        }
+        assertTrue(root.toFile().listFiles().orEmpty().isEmpty())
+    }
     @Test fun decodedPixelsMatchFormerBitmapQuantizationAcrossChunkAndRowBoundaries() {
         val w=257;val h=193;val random=java.util.Random(37)
         val rgb=FloatArray(w*h*3){random.nextFloat()*1.4f-.2f};val before=rgb.copyOf()
@@ -75,5 +116,22 @@ class RgbPngRowsTest {
         for(y in 0 until h) for(x in 0 until w) for(c in 0..2) assertEquals((expected[(y*w+x)*3+c].coerceIn(0f,1f)*255).toInt(),(image.getRGB(x,y) ushr (16-c*8)) and 255)
         assertArrayEquals(source,files.read(result.opticalPath){it.readBytes()})
         assertTrue(storage.rowScratchRoot().listFiles().orEmpty().isEmpty());assertEquals(1,scans.count())
+        val second=result.copy(resultId="result-2",sourceFrameIndex=2,opticalPath="two.darkroom_negative.npz")
+        files.write(second.opticalPath) { it.write(source) }
+        val pair=scans.saveStreamed(result,recipe,paired=second) {
+            store.scanPng(result.opticalPath,recipe,it,pairedPath=second.opticalPath)
+        }
+        val diptych=files.read(pair.imagePath) { ImageIO.read(it) }
+        val pitch=h+2 // Landscape gates keep one row of margin on either end of each half.
+        assertEquals(w,diptych.width);assertEquals(2*pitch,diptych.height)
+        for(y in 0 until h) for(x in 0 until diptych.width) {
+            assertEquals(image.getRGB(x,y),diptych.getRGB(x,y+1))
+            assertEquals(image.getRGB(x,y),diptych.getRGB(x,pitch+y+1))
+        }
+        for (y in listOf(0, pitch-1, pitch, 2*pitch-1))
+            for (x in 0 until w) assertEquals(java.awt.Color.BLACK.rgb, diptych.getRGB(x,y))
+        assertEquals(pair.id,scans.findNewest(result.resultId,pair.recipeShare,pairedResultId=second.resultId)?.id)
+        assertEquals(saved.id,scans.findNewest(result.resultId,pair.recipeShare)?.id)
+        assertTrue(storage.rowScratchRoot().listFiles().orEmpty().isEmpty())
     }
 }

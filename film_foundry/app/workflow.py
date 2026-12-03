@@ -59,6 +59,7 @@ from film_foundry.core.latent_io import (
     save_exposed_latent,
 )
 from film_foundry.core.incident_identity import bind_incident_frame
+from film_foundry.core.source_image import bind_imprint_source
 from film_foundry.core.frame_identity import (
     attach_frame_identity,
     frame_identity_from_mapping,
@@ -92,7 +93,7 @@ from film_foundry.model.session import (
 from film_foundry.app.paths import app_root, resource_root
 from film_foundry.app.preset_catalog import (
     CORE_DEVELOP_PRESETS, CORE_FILM_PRESETS, CORE_SCANNER_PRESETS,
-    is_internal_preset_name, public_builtin_preset_names,
+    SPECIAL_FILM_PRESETS, film_catalog_sort_key, is_internal_preset_name, public_builtin_preset_names,
 )
 from film_foundry.app.seasonal_collection import collection_ids, visible_builtin_names
 
@@ -499,6 +500,7 @@ def develop_image_file(
     config: DarkroomConfig,
     *,
     scaled_override: bool = False,
+    source_loader=None,
     frame_identity: dict | None = None,
     control: WorkflowControl | None = None,
     path_seed_offset: int | None = None,
@@ -506,13 +508,15 @@ def develop_image_file(
     """Develop one input image and write the polarity-aware medium bundle."""
     identity = normalize_frame_identity(frame_identity)
     config=bind_incident_frame(config, identity=identity, path=input_path, source_offset=path_seed_offset)
+    config=bind_imprint_source(config,input_path)
     runtime_config, execution_axes = prepare_develop_runtime_config(
         config,
         scaled_override=scaled_override,
     )
     long_edge = processing_long_edge(config, scaled_override=scaled_override)
     _workflow_stage(control, "develop", "loading")
-    image, input_color = load_formal_photo(input_path, runtime_config, execution_axes, long_edge)
+    loader = source_loader or load_formal_photo
+    image, input_color = loader(input_path, runtime_config, execution_axes, long_edge)
     develop_rng, resolved_seed = rng_and_resolved_seed_for_develop(input_path, runtime_config, path_seed_offset=path_seed_offset)
     _workflow_stage(control, "develop", "developing")
     medium = develop_negative(image, runtime_config, rng=develop_rng, input_encoding=input_color["encoding"])
@@ -545,6 +549,42 @@ def iter_latent_files(path: Path) -> list[Path]:
     return []
 
 
+def expose_photo_state(
+    input_path: Path,
+    config: DarkroomConfig,
+    *,
+    scaled_override: bool = False,
+    source_loader=None,
+    frame_identity: dict | None = None,
+    control: WorkflowControl | None = None,
+    path_seed_offset: int | None = None,
+):
+    """Form one latent state and its archive identity from a photo source."""
+    identity_overlay = normalize_frame_identity(frame_identity)
+    config=bind_incident_frame(config, identity=identity_overlay, path=input_path, source_offset=path_seed_offset)
+    config=bind_imprint_source(config,input_path)
+    runtime_config, execution_axes = prepare_develop_runtime_config(
+        config,
+        scaled_override=scaled_override,
+    )
+    long_edge = processing_long_edge(config, scaled_override=scaled_override)
+    _workflow_stage(control, "expose", "loading")
+    loader = source_loader or load_formal_photo
+    image, input_color = loader(input_path, runtime_config, execution_axes, long_edge)
+    expose_rng, _resolved_seed = rng_and_resolved_seed_for_develop(
+        input_path, runtime_config, path_seed_offset=path_seed_offset
+    )
+    _workflow_stage(control, "expose", "exposing")
+    expose = expose_linear_to_latent if input_color["encoding"] == "linear_rgb" else expose_image_to_latent
+    state = expose(image, runtime_config, rng=expose_rng)
+    identity = latent_identity_from_film(runtime_config.film)
+    identity["input_color"] = input_color
+    if runtime_config.chemistry.incident_identity_seed is not None:
+        identity["capture_incident_identity"]={"model":"roll_batch_incident_identity_v1","seed":int(runtime_config.chemistry.incident_identity_seed)}
+    attach_frame_identity(identity, identity_overlay)
+    return state, identity
+
+
 def expose_image_file(
     input_path: Path,
     latent_root: Path,
@@ -556,57 +596,30 @@ def expose_image_file(
     path_seed_offset: int | None = None,
 ) -> Path:
     """Expose one input image to an undeveloped latent archive."""
-    identity_overlay = normalize_frame_identity(frame_identity)
-    config=bind_incident_frame(config, identity=identity_overlay, path=input_path, source_offset=path_seed_offset)
-    runtime_config, execution_axes = prepare_develop_runtime_config(
-        config,
-        scaled_override=scaled_override,
+    state, identity = expose_photo_state(
+        input_path, config, scaled_override=scaled_override, frame_identity=frame_identity,
+        control=control, path_seed_offset=path_seed_offset,
     )
-    long_edge = processing_long_edge(config, scaled_override=scaled_override)
-    _workflow_stage(control, "expose", "loading")
-    image, _input_color = load_formal_photo(input_path, runtime_config, execution_axes, long_edge)
-    expose_rng, _resolved_seed = rng_and_resolved_seed_for_develop(
-        input_path, runtime_config, path_seed_offset=path_seed_offset
-    )
-    _workflow_stage(control, "expose", "exposing")
-    expose = expose_linear_to_latent if _input_color["encoding"] == "linear_rgb" else expose_image_to_latent
-    state = expose(image, runtime_config, rng=expose_rng)
-    del image
     latent_path = latent_path_for(input_path, latent_root)
     if latent_path.resolve() == Path(input_path).resolve():
         raise ValueError("Latent output path must not overwrite the source input file.")
-    identity = latent_identity_from_film(runtime_config.film)
-    identity["input_color"] = _input_color
-    if runtime_config.chemistry.incident_identity_seed is not None:
-        identity["capture_incident_identity"]={"model":"roll_batch_incident_identity_v1","seed":int(runtime_config.chemistry.incident_identity_seed)}
-    attach_frame_identity(identity, identity_overlay)
     _workflow_stage(control, "expose", "saving")
     save_exposed_latent(latent_path, state, identity=identity)
     return latent_path
 
 
-def develop_latent_file(
+def develop_loaded_latent(
     input_path: Path,
-    developed_root: Path,
-    config: DarkroomConfig,
+    state,
+    metadata: dict,
+    runtime_config: DarkroomConfig,
     *,
-    scaled_override: bool = False,
     frame_identity: dict | None = None,
     control: WorkflowControl | None = None,
     path_seed_offset: int | None = None,
-) -> tuple[DevelopedNegative, Path, dict[str, str]]:
-    """Develop an owned in-memory working state; preserve the source archive.
-
-    Output bundles are committed by the existing transactional exporter. Old
-    archives explicitly marked consumed remain rejected by the latent reader.
-    """
+) -> tuple[DevelopedNegative, DarkroomConfig, int]:
+    """Develop an owned latent working state with a prepared recipe."""
     override = normalize_frame_identity(frame_identity)
-    runtime_config, _execution_axes = prepare_develop_runtime_config(
-        config,
-        scaled_override=scaled_override,
-    )
-    _workflow_stage(control, "develop_latent", "loading")
-    state, metadata = load_exposed_latent(input_path)
     inherited = frame_identity_from_mapping(metadata)
     runtime_config=bind_incident_frame(runtime_config, identity=override or inherited,
         stored_seed=state.incident_frame_seed, path=input_path, source_offset=path_seed_offset)
@@ -625,6 +638,27 @@ def develop_latent_file(
     attach_frame_identity(
         medium.metadata,
         override if override is not None else inherited,
+    )
+    return medium, runtime_config, resolved_seed
+
+
+def develop_latent_file(
+    input_path: Path,
+    developed_root: Path,
+    config: DarkroomConfig,
+    *,
+    scaled_override: bool = False,
+    frame_identity: dict | None = None,
+    control: WorkflowControl | None = None,
+    path_seed_offset: int | None = None,
+) -> tuple[DevelopedNegative, Path, dict[str, str]]:
+    """Develop an owned in-memory working state and preserve the source archive."""
+    runtime_config, _ = prepare_develop_runtime_config(config, scaled_override=scaled_override)
+    _workflow_stage(control, "develop_latent", "loading")
+    state, metadata = load_exposed_latent(input_path)
+    medium, runtime_config, resolved_seed = develop_loaded_latent(
+        input_path, state, metadata, runtime_config, frame_identity=frame_identity,
+        control=control, path_seed_offset=path_seed_offset,
     )
     developed_path = developed_path_for(input_path, developed_root, medium)
     _workflow_stage(control, "develop_latent", "saving")
@@ -728,8 +762,10 @@ def _preset_record(kind: str, key: str, path: Path) -> dict[str, str] | None:
     def describe(target):
         config = DarkroomConfig.from_json(target)
         if kind == 'film':
+            color = material_color_category(config)
             return {'name': str(config.film.name).strip() or target.stem,
-                    'polarity': material_polarity_category(config), 'color': material_color_category(config)}
+                    'polarity': material_polarity_category(config), 'color': color,
+                    'group': 'special' if config.film.color_process == 'chromogenic_monochrome' else color}
         if kind == 'develop':
             return {'name': str(config.chemistry.developer_name).strip() or target.stem}
         return {'name': target.stem.replace('_', ' ').title(), 'polarity': scanner_preset_polarity(config)}
@@ -742,15 +778,23 @@ def _preset_record(kind: str, key: str, path: Path) -> dict[str, str] | None:
     return {'key': key, **record}
 
 
-def film_preset_record(key: str) -> dict[str, str] | None:
-    return _preset_record('film', key, film_preset_path(key))
+def film_preset_record(key: str, *, path: Path | None = None) -> dict[str, str] | None:
+    path = film_preset_path(key) if path is None else path
+    record = _preset_record('film', key, path)
+    if record is not None:
+        from film_foundry.app.seasonal_collection import preset_path
+        if path.parent == FILM_PRESET_DIR and path.stem in SPECIAL_FILM_PRESETS:
+            record["group"] = "special"
+        elif path.parent != USER_FILM_PRESET_DIR and key in collection_ids("film") and path == preset_path("film", key):
+            record["group"] = "special"
+    return record
 
 
 def film_preset_catalog(polarity: str | None = None, *, include_variants: bool = True) -> list[dict[str, str]]:
     records = [record for key in film_preset_names(include_variants=include_variants) if (record := film_preset_record(key)) is not None]
     if polarity is not None:
         records = [record for record in records if record["polarity"] == polarity]
-    return sorted(records, key=lambda record: (record["color"], record["name"].casefold(), record["key"].casefold()))
+    return sorted(records, key=film_catalog_sort_key)
 
 
 def develop_preset_record(key: str) -> dict[str, str] | None:
@@ -780,7 +824,7 @@ def scanner_preset_catalog(polarity: str | None = None, *, include_variants: boo
 def scanner_preset_names(*, include_variants: bool = True) -> list[str]:
     names = visible_builtin_names(public_builtin_preset_names(SCANNER_PRESET_DIR, "scanner"), "scanner")
     if not include_variants:
-        names.intersection_update(CORE_SCANNER_PRESETS | collection_ids("scanner"))
+        names.intersection_update(CORE_SCANNER_PRESETS)
     names.update(path.stem for path in USER_SCANNER_PRESET_DIR.glob("*.json"))
     return sorted(names)
 
@@ -812,15 +856,22 @@ _SHARE_PAYLOAD_SOURCES = {
     "enable_halation": "enable_halation",
     "enable_grain": "enable_grain",
     "enable_subtractive": "enable_subtractive",
+    "process_control_mode": "process_control_mode",
 }
 
 
 def recipe_share_payload(config: DarkroomConfig) -> dict[str, object]:
     """Recipe fields carried by a share code. Runtime/output axes stay local."""
+    process_control_mode = config.process_control_mode
     if config.process_control_mode=='principle':
         from film_foundry.core.process_controls import condition_driven_config
         config=condition_driven_config(config)
     data = asdict(config)
+    data["process_control_mode"] = process_control_mode
+    if config.chemistry.exposure_occlusion_insect_size == 'normal':
+        data['chemistry'].pop('exposure_occlusion_insect_size')
+    if config.chemistry.exposure_occlusion_insect_shape is None:
+        data['chemistry'].pop('exposure_occlusion_insect_shape')
     data["film"] = portable_film_parameters(data["film"])
     if data["film"].get("coating_stack") is not None:
         # Retain the FFC2 wire placement used by existing readers. The recipe
@@ -831,17 +882,21 @@ def recipe_share_payload(config: DarkroomConfig) -> dict[str, object]:
             stack["independent_grain"] = True
     payload: dict[str, object] = {}
     for field in CONFIG_SHARE_FIELDS:
+        if field == "process_control_mode" and process_control_mode == "normal":
+            continue
         # Older frontends reject unknown top-level sections. Do not introduce
         # a capture-clock extension into recipes that do not use it.
         if field == 'exposure':
             capture = data['exposure']
+            if not config.exposure.invert_photo:
+                capture.pop('invert_photo')
             if capture['rear_optics'] is None:
                 capture.pop('rear_optics')
             if config.exposure.film_side == 'emulsion':
                 capture.pop('film_side')
             if config.exposure.lens_filter is None:
                 capture.pop('lens_filter')
-                if config.exposure.duration_seconds is None and not capture.get('film_side') and 'rear_optics' not in capture:
+                if config.exposure.duration_seconds is None and not capture.get('film_side') and 'rear_optics' not in capture and not config.exposure.invert_photo:
                     continue
         source = _SHARE_PAYLOAD_SOURCES[field]
         payload[field] = data[source]
@@ -900,23 +955,9 @@ save_negative = save_developed_medium
 load_negative = load_developed_medium
 
 
-def _observe_transmission_raw(
-    path: Path,
-    config: DarkroomConfig,
-    interpretation: str,
-    preview_long_edge: int | None = None,
-    *,
-    raw_sidecar,
-    reference,
-):
-    apply_optical_observation_snapshot(
-        config,
-        scanner_raw_optical_observation_from_sidecar(raw_sidecar),
-    )
+def _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, alternate_edge):
     scanner_raw = load_linear_rgb_tiff(path)
-    source_kind = transmission_raw_source_kind(path, raw_sidecar)
     border_width = scanner_raw_border_width_from_sidecar(raw_sidecar, scanner_raw.shape)
-    collect = reference is None or config.scanner.include_clear_base_border
     if border_width is not None:
         inner, border_samples = split_scanner_raw_border(
             scanner_raw,
@@ -930,9 +971,33 @@ def _observe_transmission_raw(
             border_percent=config.output.scanner_raw_border_percent,
             border_min_px=config.output.scanner_raw_border_min_px,collect_samples=collect,
         )
-    if preview_long_edge is not None:
-        inner = resize_to_long_edge(inner, preview_long_edge)
-        scanner_raw = resize_to_long_edge(scanner_raw, preview_long_edge)
+    def view(long_edge):
+        frame = resize_to_long_edge(inner, long_edge)
+        preview = None
+        if include_preview:
+            preview = frame if inner is scanner_raw else resize_to_long_edge(scanner_raw, long_edge)
+        if long_edge and frame is inner and preview is not scanner_raw and inner is not scanner_raw and np.shares_memory(inner, scanner_raw):
+            frame = frame.copy()
+        return frame, border_samples, preview
+    return view(edge), view(alternate_edge) if alternate_edge else None
+
+
+def _observe_transmission_raw(
+    path: Path, config: DarkroomConfig, interpretation: str, preview_long_edge: int | None = None,
+    *, raw_sidecar, reference, include_preview=True, preview_session=None, alternate_edge=None, revision=None,
+):
+    apply_optical_observation_snapshot(config, scanner_raw_optical_observation_from_sidecar(raw_sidecar))
+    source_kind = transmission_raw_source_kind(path, raw_sidecar)
+    collect = reference is None or config.scanner.include_clear_base_border
+    def load(edge, other):
+        return _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, other)
+    if preview_session is None:
+        inputs, _ = load(preview_long_edge, None)
+    else:
+        settings = ('raw', collect, include_preview, config.output.scanner_raw_border_percent, config.output.scanner_raw_border_min_px)
+        inputs = preview_session.scan_raster(path, preview_long_edge, settings, load,
+                                             alternate_edge=alternate_edge, revision=revision)
+    inner, border_samples, preview = inputs
     scanned = scan_scanner_raw_direct(
         inner,
         config,
@@ -946,7 +1011,7 @@ def _observe_transmission_raw(
     )
     if reference is not None and scanned.metadata.get('base_balance_source')=='known_base_transmittance':
         scanned.metadata['base_balance_source']='recorded_clear_base'
-    return scanned, source_kind, path, scanner_raw
+    return scanned, source_kind, path, preview
 
 
 def observe_medium_file(
@@ -954,8 +1019,11 @@ def observe_medium_file(
     config: DarkroomConfig,
     *,
     retain_stages: bool = False,
+    include_preview: bool = True,
     control: WorkflowControl | None = None,
     preview_long_edge: int | None = None,
+    preview_session=None,
+    alternate_edge=None,
 ):
     """Observe developed NPZ, transmission raw or an ordinary captured image.
 
@@ -970,18 +1038,30 @@ def observe_medium_file(
     """
     _workflow_stage(control, "scan", "loading")
     config = copy.deepcopy(config)
+    if preview_session is not None and preview_long_edge is not None and config.processing.memory_budget_mb is not None:
+        preview_session.clear()
+        preview_session = None
+    if preview_long_edge is None:
+        preview_session = None
     interpretation = str(config.scanner.interpretation_mode or "auto")
     if is_scanner_raw_tiff(path):
         if config.scanner.spectral_observation_profile is not None:
             raise ValueError("Spectral observation requires a material NPZ, not an already captured RGB TIFF.")
         _workflow_stage(control, "scan", "scanning")
-        sidecar=load_scanner_raw_sidecar(path)
+        revision, sidecar = preview_session.scan_sidecar(path) if preview_session else (None, load_scanner_raw_sidecar(path))
         return _observe_transmission_raw(path,config,interpretation,preview_long_edge,
-                                         raw_sidecar=sidecar,reference=scanner_raw_base_reference(sidecar))
+                                      raw_sidecar=sidecar,reference=scanner_raw_base_reference(sidecar),include_preview=include_preview,
+                                      preview_session=preview_session,alternate_edge=alternate_edge,revision=revision)
     if path.suffix.lower() in SUPPORTED_EXTENSIONS:
         from film_foundry.core.color import srgb_to_linear, linear_to_srgb
-        pixels, input_color = load_formation_image(path, decode_long_edge=preview_long_edge,
-                                                   input_icc_policy=config.input_icc_policy)
+        def decode(edge, other):
+            # Each JPEG draft size is independently decoded for its exact native sampling.
+            return load_formation_image(path, decode_long_edge=edge, input_icc_policy=config.input_icc_policy), None
+        if preview_session is None:
+            (pixels, input_color), _ = decode(preview_long_edge, None)
+        else:
+            pixels, input_color = preview_session.scan_raster(path, preview_long_edge, ('photo', config.input_icc_policy),
+                                                              decode, alternate_edge=alternate_edge)
         linear = pixels if input_color['encoding']=='linear_rgb' else srgb_to_linear(pixels)
         if interpretation in ('auto',''):
             explicit_base = config.scanner.remove_base_mask and (config.scanner.base_reference_rgb is not None or config.scanner.base_sample_rect is not None)
@@ -989,7 +1069,9 @@ def observe_medium_file(
             config.scanner.invert_transmission = False
         _workflow_stage(control, 'scan', 'scanning')
         scanned=scan_scanner_raw_direct(linear,config,interpretation,source_path=path,raw_source_kind='image_rgb')
-        scanned.metadata['input_color']=input_color
+        scanned.metadata['input_color']=copy.deepcopy(input_color) if preview_session else input_color
+        if not include_preview:
+            return scanned,'image_rgb',path,None
         preview=linear_to_srgb(pixels) if input_color['encoding']=='linear_rgb' else pixels
         return scanned,'image_rgb',path,preview
     scanner_raw_path = transmission_raw_path_for_medium(path)
@@ -998,14 +1080,15 @@ def observe_medium_file(
         # A captured raster cannot relight the holes or meter the photographed gate.
         use_companion = not has_formed_film_rebate(path)
     if use_companion:
-        sidecar=load_scanner_raw_sidecar(scanner_raw_path)
+        revision, sidecar = preview_session.scan_sidecar(scanner_raw_path) if preview_session else (None, load_scanner_raw_sidecar(scanner_raw_path))
         reference=scanner_raw_base_reference(sidecar)
         # A bare companion TIFF cannot supply the selected archive's known
         # material base. Observe the archive directly when calibration needs it.
         if reference is not None or not path.is_file() or not config.scanner.remove_base_mask:
             _workflow_stage(control,"scan","scanning")
             return _observe_transmission_raw(scanner_raw_path,config,interpretation,preview_long_edge,
-                                             raw_sidecar=sidecar,reference=reference)
+                                             raw_sidecar=sidecar,reference=reference,include_preview=include_preview,
+                                             preview_session=preview_session,alternate_edge=alternate_edge,revision=revision)
     if path.suffix.lower() != ".npz":
         raise ValueError(
             f"不支持的扫描来源：{path}。请选择介质 .npz 或受支持的图像文件，不要选择 sidecar .json。"
@@ -1021,16 +1104,21 @@ def observe_medium_file(
                 preview_long_edge=preview_long_edge, retain_stages=retain_stages,
             )
             enforce_memory_budget(estimate, config.processing.memory_budget_mb, config.processing.memory_budget_policy)
-    negative = load_developed_medium(path)
-    if preview_long_edge is not None:
+    if preview_long_edge is None:
+        negative = load_developed_medium(path)
+    elif preview_session is not None:
+        negative = preview_session.scan_medium(path, preview_long_edge, alternate_edge=alternate_edge)
+    else:
         from film_foundry.app.preview_inputs import preview_medium
-        negative = preview_medium(negative, preview_long_edge)
+        negative = preview_medium(load_developed_medium(path), preview_long_edge)
     from film_foundry.core.formation_observer import observer
     if observer.get() is not None:
         observer.get().medium(negative)
     scan = scan_medium_direct if retain_stages else scan_medium_output
     _workflow_stage(control, "scan", "scanning")
     scanned = scan(negative, config, interpretation)
+    if not include_preview:
+        return scanned, "density_npz", path, None
     runtime_config = scanned.metadata.get("runtime_config")
     preview_film = runtime_config.film if isinstance(runtime_config, DarkroomConfig) else config.film
     if negative.optical_density_rgb is not None:
@@ -1040,8 +1128,10 @@ def observe_medium_file(
     return scanned, "density_npz", path, preview
 
 
-def scan_from_file(path: Path, config: DarkroomConfig, *, retain_stages: bool = False, preview_long_edge: int | None = None):
+def scan_from_file(path: Path, config: DarkroomConfig, *, retain_stages: bool = False, preview_long_edge: int | None = None,
+                   preview_session=None, alternate_edge=None):
     options = {} if preview_long_edge is None else {"preview_long_edge": preview_long_edge}
+    if preview_session is not None:options.update(preview_session=preview_session,alternate_edge=alternate_edge)
     scanned, source_kind, _source_path, preview = observe_medium_file(path, config, retain_stages=retain_stages, **options)
     return scanned, source_kind, preview
 

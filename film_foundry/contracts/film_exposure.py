@@ -87,6 +87,8 @@ def rear_optics(value=None):
 
 
 def validate_config(config):
+    if type(config.exposure.invert_photo) is not bool:
+        raise ValueError('invert_photo must be a boolean')
     validate_film_side(config.exposure.film_side)
     if config.exposure.rear_optics is not None:
         rear_optics(config.exposure.rear_optics)

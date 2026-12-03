@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import weakref
 
+from film_foundry.core.file_cache import FileRevisionCache
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.preferences import preferences_path
 from film_foundry.ui.curve_editor import text
@@ -24,9 +25,22 @@ def _read(path):
         if isinstance(value, dict) and value.get('version') == 1:
             return {key: value[key] if isinstance(value.get(key), dict) else {}
                     for key in ('windows', 'panels')}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         pass
     return {'windows': {}, 'panels': {}}
+
+
+_layouts = FileRevisionCache(8)
+
+
+def _saved_layout(path, *, for_write=False):
+    try:
+        return _layouts.get(path, _read)
+    except FileNotFoundError:
+        return {'windows': {}, 'panels': {}}
+    except OSError:
+        if for_write:raise
+        return {'windows': {}, 'panels': {}}
 
 
 def _write(path, value):
@@ -57,16 +71,20 @@ class LayoutMemory(QtCore.QObject):
         self.responsive = set()
         self.pending = {}
         self.geometry = None
+        self.drag_handle = None
         self.timer = QtCore.QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(350)
-        self.timer.timeout.connect(self.flush)
+        self.timer.timeout.connect(self._flush_if_idle)
         self.restore_timer = QtCore.QTimer(self)
         self.restore_timer.setSingleShot(True)
         self.restore_timer.timeout.connect(self._apply_all)
         self.resize_timer=QtCore.QTimer(self);self.resize_timer.setSingleShot(True)
         self.resize_timer.timeout.connect(self._apply_responsive)
-        saved = _read(self.path)['windows'].get(key)
+        document = _saved_layout(self.path)
+        self.saved_panels = document['panels']
+        saved = document['windows'].get(key)
+        self.saved_geometry = saved
         if isinstance(saved, str) and len(saved) <= 1024:
             try:
                 window.restoreGeometry(QtCore.QByteArray(bytes.fromhex(saved)))
@@ -83,7 +101,9 @@ class LayoutMemory(QtCore.QObject):
         splitter.installEventFilter(self)
         splitter.splitterMoved.connect(lambda *_: self.remember(name))
         for index in range(1, splitter.count()):
-            splitter.handle(index).setToolTip(text('拖动调整面板比例；自动记忆，可在全局设置中重置。',
+            handle = splitter.handle(index)
+            handle.installEventFilter(self)
+            handle.setToolTip(text('拖动调整面板比例；自动记忆，可在全局设置中重置。',
                 'Drag to resize panels. Saved automatically; reset in Global settings.'))
         self.apply(name)
 
@@ -92,7 +112,12 @@ class LayoutMemory(QtCore.QObject):
         key = self.key + '.' + name + '.' + variant()
         if active == key and not force:
             return
-        saved = self.pending.get(key, _read(self.path)['panels'].get(key))
+        self.saved_panels = _saved_layout(self.path)['panels']
+        self._apply_sizes(name, key, force=force)
+
+    def _apply_sizes(self, name, key, *, force):
+        splitter, variant, defaults, _ = self.panels[name]
+        saved = self.pending.get(key, self.saved_panels.get(key))
         valid = (isinstance(saved, list) and len(saved) == splitter.count()
                  and all(type(x) is int and 0 <= x <= 100000 for x in saved) and sum(saved) > 0)
         sizes = saved if valid else defaults()
@@ -109,10 +134,22 @@ class LayoutMemory(QtCore.QObject):
         sizes = splitter.sizes()
         if active and sum(sizes) > 0:
             self.pending[active] = sizes
-            self.timer.start()
+            if self.drag_handle is None:self.timer.start()
+
+    def _flush_if_idle(self):
+        if self.drag_handle is None:self.flush()
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if isinstance(watched, QtWidgets.QSplitterHandle):
+            if kind == QtCore.QEvent.Type.MouseButtonPress and event.button()==QtCore.Qt.MouseButton.LeftButton:
+                self.drag_handle=watched
+                self.timer.stop()
+            elif watched is self.drag_handle and kind in (QtCore.QEvent.Type.MouseButtonRelease,
+                    QtCore.QEvent.Type.UngrabMouse,QtCore.QEvent.Type.Hide):
+                self.drag_handle=None
+                if self.pending or self.geometry is not None:self.timer.start()
+            return False
         if kind == QtCore.QEvent.Type.Show:
             self.restore_timer.start(0)
         if kind == QtCore.QEvent.Type.Resize and any(watched is self.panels[name][0] for name in self.responsive):
@@ -124,7 +161,9 @@ class LayoutMemory(QtCore.QObject):
                     self.geometry = bytes(self.window.saveGeometry()).hex()
                     self.timer.start()
         if watched is self.window and kind == QtCore.QEvent.Type.Close:
-            if self.window.isWindow():self.geometry = bytes(self.window.saveGeometry()).hex()
+            if self.window.isWindow() and not self.window.isMinimized():
+                geometry = bytes(self.window.saveGeometry()).hex()
+                self.geometry = geometry if geometry != self.saved_geometry else None
             # Embedded pages may be destroyed without their own close event.
             # Flush their last drag before a containing window can delete them.
             for memory in self.window.findChildren(LayoutMemory):memory.flush()
@@ -134,12 +173,17 @@ class LayoutMemory(QtCore.QObject):
         self.timer.stop()
         if not self.pending and self.geometry is None:
             return
-        value = _read(self.path)
-        value['panels'].update(self.pending)
-        if self.geometry is not None and self.window.isWindow():
-            value['windows'][self.key] = self.geometry
         try:
-            _write(self.path, value)
+            value = _saved_layout(self.path, for_write=True)
+            dirty = any(value['panels'].get(key) != sizes for key, sizes in self.pending.items())
+            value['panels'].update(self.pending)
+            if self.geometry is not None and self.window.isWindow():
+                dirty |= value['windows'].get(self.key) != self.geometry
+                value['windows'][self.key] = self.geometry
+            if dirty:
+                _write(self.path, value)
+            if self.geometry is not None and self.window.isWindow():self.saved_geometry=self.geometry
+            self.saved_panels = value['panels']
         except OSError as exc:
             logging.getLogger(__name__).warning('Could not save window layout: %s', exc)
             return
@@ -156,8 +200,10 @@ class LayoutMemory(QtCore.QObject):
 
     def reset(self):
         self.timer.stop()
+        self.drag_handle = None
         self.pending.clear()
         self.geometry = None
+        self.saved_geometry = None
         if self.window.isWindow():
             self.window.setWindowState(QtCore.Qt.WindowState.WindowNoState)
             available = self.window.screen().availableGeometry()
@@ -167,15 +213,16 @@ class LayoutMemory(QtCore.QObject):
         self.restore_timer.start(0)
 
     def _apply_all(self):
-        for name in self.panels:self.apply(name, force=True)
+        self.saved_panels = _saved_layout(self.path)['panels']
+        for name, (_, variant, _, _) in self.panels.items():
+            self._apply_sizes(name, self.key + '.' + name + '.' + variant(), force=True)
 
     def _apply_responsive(self):
-        saved=_read(self.path)['panels']
         for name in self.responsive:
             splitter,_,_,key=self.panels[name]
-            value=self.pending.get(key,saved.get(key))
+            value=self.pending.get(key,self.saved_panels.get(key))
             if isinstance(value,list) and len(value)==splitter.count() and all(type(x) is int and 0<=x<=100000 for x in value) and sum(value)>0:continue
-            self.apply(name,force=True)
+            self._apply_sizes(name,key,force=True)
 
 
 def reset_layouts():

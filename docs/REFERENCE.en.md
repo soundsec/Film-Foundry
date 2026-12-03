@@ -4,7 +4,7 @@
 
 This reference documents Film Foundry's unified material formation model, read-only scanning boundary, spectral extensions, parameter dictionary, and performance strategy. For interactive controls and CLI usage, see the [Desktop User Guide](DESKTOP_GUIDE.en.md).
 
-> **Model scope & boundaries**: Film Foundry is an interpretable reduced-order creative model, not a quantitative chemical simulator or a calibrated replica of commercial film stocks, chemistries, or scanners. Published process literature guides physical/chemical directionality; numerical coefficients remain adjustable engineering parameters.
+> **Model scope**. Published process literature guides the direction of material and bath responses. The adjustable coefficients support creative work and comparisons under matched conditions. Quantitative reproduction of a particular stock requires measured calibration.
 
 ## Table of Contents
 
@@ -15,6 +15,7 @@ This reference documents Film Foundry's unified material formation model, read-o
 - [Diagnostic and Accident Recipes](#diagnostic): sensitivity benchmarks, stain, uneven development, and silver retention
 - [8-Band HSL Color Mixer](#color-mixer): output-stage per-hue hue, saturation, and lightness control
 - [Performance and Compute Strategy](#performance): precomputation, stage reuse, tiling, memory, and GPU acceleration
+- [Film Edge Formation](#film-edges): attached rebates, native whole-strip formation, 35 mm sprocket panorama, and continuous half-frame plates
 - [Acknowledgements and References](#acknowledgements)
 - [Source Scope and Release Status](#source)
 
@@ -124,7 +125,8 @@ Explicit dye damage                                               -> Dye-pool op
 Scanning & grading                                                -> Read-only observation
 ```
 
-- **Exposure-side optics & marks**: Dust/debris vary per frame; hair/insects share stable gate identity across a batch. Light leaks add non-negative pre-latent exposure (supporting secondary shapes, external masks, and manual placement). Support light piping (off by default) decays inward solely from declared frame edges. Halation supports legacy warm RGB return or experimental three-scale layer-selective return. Desktop and mobile store the developed rebate in the optical medium. The plate fixes the stock name, barcode, frame number and advance symbol in their slots. Loading offset moves the whole strip in units of one frame width; zero aligns it to the gate. Code 128 C encodes a four-digit batch and a four-digit frame number. A split code can be read across adjacent frames in feed order. Custom factory edge patterns encode as `FFEM1:<W>x<H>:<hex>` (up to 128×32, row-major MSB-first), with independent top and bottom slots under Plate design. Set the start and end of the text, frame number, direction and code as percentages of frame width. Custom edge text accepts English letters and spaces and prints in uppercase. Text and numbers use square grid, rounded sans or light proportional lettering. Desktop and mobile offer a factory lamp colour and exposure control (−4 to +4 EV). Camera leaks and factory light both expose the emulsion on the rebate. The scan shows the transmitted scanner lamp through each perforation, including its brightness and colour. A custom stencil occupies the text slot. Mask printing and focused exposure develop with the emulsion. The focused spot has adjustable spread. Laser etching removes emulsion at the mark and retains the support and surviving backing.
+- **Exposure-side optics & marks**: Dust/debris vary per frame; hair/insects share stable gate identity across a batch. Light leaks add non-negative pre-latent exposure (supporting secondary shapes, external masks, and manual placement). Support light piping (off by default) decays inward solely from declared frame edges. Halation supports legacy warm RGB return or experimental three-scale layer-selective return. Desktop and mobile store the developed rebate in the optical medium. The plate fixes the stock name, barcode, frame number and advance symbol in their slots. Loading offset moves the whole strip in units of one frame width; zero aligns it to the gate. Code 128 C encodes a four-digit batch and a four-digit frame number. A split code can be read across adjacent frames in feed order. Custom factory edge patterns encode as `FFEM1:<W>x<H>:<hex>` (up to 128×32, row-major MSB-first), with independent top and bottom slots under Plate design. On desktop, Plate design offers narrow, tall and spaced layouts. Add text, numbers, codes, symbols and drawn glyphs. Drag to move or resize at the lower right, or enter X, Y, width and height. One factory pitch and one rebate height each span 1000 units. Loading offset is independent. Save and exchange layouts using .ffplate files or FFPL2: codes. Custom edge text accepts English letters and spaces and prints in uppercase. Text and numbers use square grid, rounded sans or light proportional lettering. Desktop and mobile offer a factory lamp colour and exposure control (−4 to +4 EV). Camera leaks and factory light both expose the emulsion on the rebate. Direct transmission shows the scanner lamp through the perforations. In a negative scan, this light passes through the same optional base correction, inversion and output tone curve as the image. A custom stencil occupies the text slot. Mask printing and focused exposure develop with the emulsion. The focused spot has adjustable spread. Laser etching removes emulsion at the mark and retains the support and surviving backing.
+Each barcode has its own repeat interval (0.125–16 factory frames), anchored to frame 1. Use 0.5 for two starts per frame or 2 for alternating frames. One standard half-frame stock pitch spans two exposures. The interval sets start-to-start spacing and width sets the footprint of one code.
 - **Ink printing and rebate light bleed**. Under Film edges & perforations, select Ink printing in the lettering tab to set how much red, green and blue light passes through the ink. Rebate light bleed in the format tab starts at 0%. Raising it adds a small warm exposure along the outer edge and around perforations. Laser-exposed strokes also scatter light nearby. Ink edges stay sharp.
 - **In-picture printing** offers the original laser dots, optical projection and lab printing. “Use original laser dots” selects the original face and lamp. Dot-matrix and seven-segment faces can also be paired with lamp colours. The narrow-gap face follows the original stroke proportions, with a fine seam at each joint. A wide-gap face is also available. New imprints start at +1.25 EV. Saved exposures retain their original settings. Highlight return follows the stock and lamp dose.
 - **Grain, adjacency, DIR, and post-formation effects**: Emulsion grain scales with formed density and tapers toward D-max; optional independent metallic silver grain acts only on retained silver. First-development adjacency and color DIR interimage (both off by default) estimate local reaction rates read-only before running a single formal development pass. Chemical stain, surface silver plating, reticulation (never auto-triggered by single-bath temperature), and explicit dye damage do not retroactively alter already-generated grain.
@@ -399,6 +401,23 @@ Film Foundry separates user-controlled approximation axes from bit-exact common 
 
 ---
 
+<a id="film-edges"></a>
+
+## Film Edge Formation
+
+Select a formation mode under **Film edges & perforations → Format & perforations** on desktop or inside roll-loading settings on mobile (frozen into new rolls at exposure):
+
+| Mode | Image area | Rebate behavior |
+| --- | --- | --- |
+| Attached (default) | Preserves source dimensions and adds two strips parallel to film travel | Factory exposure follows the stock and baths; gate-edge leaks continue into the rebate |
+| Whole strip | Places the source inside a wider unexposed strip | Scene, factory marks, grain, and spatial incidents develop together in unified coordinates |
+| 35 mm in 120 | Keeps source dimensions and framing | Exposes the image across the rebate and between perforations |
+
+- **Film travel & continuous half-frame plates**: Full-frame 135 travels along the `36 mm` edge; half-frame travels along the `18 mm` edge (placing four perforations along each short side—left/right on landscape half-frames, top/bottom on portraits). Each factory plate spans eight perforations, so exposures 23 and 24 take the first and second four-perforation windows of factory frame 12, allowing stock lettering and barcodes to cross the join under loading offsets. Exposure across perforations requires full-frame 135 stock in a wider gate; ordinary 120 stock is unperforated.
+- **Format-relative sizing**: New rolls scale lettering relative to physical film format—full- and half-frame 35 mm share the same stock height while lettering occupies a smaller fraction of a 120 frame (desktop also retains a legacy sizing toggle; already-developed media keep their pixels).
+
+---
+
 <a id="acknowledgements"></a>
 
 ## Acknowledgements and References
@@ -419,8 +438,8 @@ All material models, process operators, and compute pipelines in Film Foundry ar
 
 The public source repository includes the desktop Python application, shared data contracts, presets, test suite, and assets, alongside all five Android modules (`:interchange`, `:kernel`, `:workflow`, `:platform`, `:app`), Gradle wrapper, synthetic fixtures, and device-check tools. Signing keys, local SDK paths, private photos, and internal dev notes are excluded.
 
-- **Display versions**: Desktop **0.4.0 Alpha**, Android **0.1.0 test** ([Changelog](CHANGELOG.en.md#v040) · [Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md)).
-- **Entry point & parity**: Canonical Python package is `film_foundry`. Desktop defaults to CPU with optional CUDA/OpenCL; mobile uses CPU with optional GLES assistance; both share interchange contracts without promising pixel-identical cross-platform output.
+- **Current versions**: Desktop **0.5.0**, Android **0.2.0** ([Changelog](CHANGELOG.en.md#v050) · [Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md)).
+- **Entry point & parity**: Canonical Python package is `film_foundry`. Desktop defaults to CPU with optional CUDA/OpenCL; mobile uses CPU with optional GLES assistance.
 
 ### Basic verification
 
@@ -433,17 +452,3 @@ python -m pytest
 ### Licensing and redistribution
 
 See [Third-Party Notices](../THIRD_PARTY_NOTICES.md) and [third_party_licenses/README.md](../third_party_licenses/README.md) for algorithm attributions and upstream dependency licenses. 8-bit antibanding uses attributed `lowbias32`, and Android bundles runtime dependency notices inside the APK. Any binary redistribution must provide matching project source and applicable dependency license materials.
-
-## Film edge formation
-
-Choose a mode in Film edges & perforations or in the phone’s roll-loading settings.
-
-| Mode | Image area | Rebate |
-| --- | --- | --- |
-| Attached (default) | Adds two strips parallel to film travel | Factory exposure follows the stock and baths. Gate-edge leaks continue into the rebate. |
-| Whole strip | Places the source inside a larger strip | The scene and factory marks develop together with grain and spatial defects. |
-| 35 mm in 120 | Keeps the source dimensions and framing | The scene exposes the material between and around the perforations. |
-
-Full-frame 135 travels along the 36 mm edge. Half frame travels along the 18 mm edge, with four perforations on each short side. A landscape half frame has vertical edges. One factory plate spans eight perforations. Exposures 23 and 24 take the first and second four-perforation windows of factory frame 12. Stock lettering and barcodes can cross the join. Exposure through the perforations is available with full-frame 135 stock in a wider gate. Ordinary 120 stock is unperforated.
-
-New rolls size lettering relative to the film format. Full- and half-frame 35 mm share the same stock height. Lettering occupies a smaller fraction of a 120 frame. Desktop also offers the legacy sizing option.

@@ -6,6 +6,7 @@ density, and observation preferences are not stored in the formation state.
 from copy import deepcopy
 import math
 import numpy as np
+from film_foundry.core.computation_control import checkpoint
 from film_foundry.model.config import ScannerConfig,normalize_scanner_tone_curve,normalize_scanner_color_curve_rgb,normalize_color_mixer
 from film_foundry.core.scanner import render_positive_transparency_scan,scan_normalization_range,apply_scan_normalization_range,encode_scan_output
 
@@ -49,19 +50,23 @@ def scanner_for_material(value=None):
 
 
 def render_material_scan(image,adjustments=None,*,border=(0,0,0,0)):
+    checkpoint()
     values=normalize_adjustments(adjustments);turns=values.pop('rotation_quarters',0);scanner=scanner_for_material(values)
     from film_foundry.core.image_orientation import rotate_output
     if not values:
         from film_foundry.core.material_parallel import run_rows
         def encode(start,stop):
+            checkpoint()
             image[start:stop]=encode_scan_output(image[start:stop],scanner,consume_input=True)
         run_rows(image.shape[0],image.shape[1],encode)
         return rotate_output(image,turns)
     image=render_positive_transparency_scan(image,scanner,consume_input=True)
     if scanner.scan_normalize and scanner.scan_normalize_strength>0:
+        checkpoint()
         top,bottom,left,right=border
         sample=image[top:image.shape[0]-bottom,left:image.shape[1]-right]
         low,high=scan_normalization_range(sample,black_percentile=scanner.scan_black_percentile,
             white_percentile=scanner.scan_white_percentile,mode='luma')
         image=apply_scan_normalization_range(image,low,high,strength=scanner.scan_normalize_strength,consume_input=True)
+    checkpoint()
     return rotate_output(encode_scan_output(image,scanner,consume_input=True),turns)

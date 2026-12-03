@@ -33,7 +33,9 @@ def _legacy_windows(medium, record, width, height, rebate):
 
 def show_open_gate(output, medium, scanner):
     """Composite only the aperture footprint before output crop/straightening."""
-    if medium is None:
+    # In an inverted scan the stored zero-density aperture has already gone
+    # through the same base balance, inversion and print curve as the picture.
+    if medium is None or scanner.invert_transmission:
         return output
     record = medium.metadata.get(FORMED_FILM_REBATE_KEY) or medium.metadata.get(
         "developed_medium", {}).get(FORMED_FILM_REBATE_KEY)
