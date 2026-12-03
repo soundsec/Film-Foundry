@@ -13,6 +13,6 @@
 | [效果展示与配方](SHOWCASE.md) · [English](SHOWCASE.en.md) | [胶片感色](SHOWCASE.md#film-stocks)、[彩卷滤镜](SHOWCASE.md#lens-filters)、[黑白色镜](SHOWCASE.md#silver-filters)、[即时片、版材与印相](SHOWCASE.md#materials) |
 | [更新记录](CHANGELOG.md) · [English](CHANGELOG.en.md) | 桌面 0.5.0、Android 0.2.0 与历史版本变更 |
 | [手机指南](MOBILE_GUIDE.md) · [English](MOBILE_GUIDE.en.md) | Android 装卷、拍摄、冲洗、观片、扫描与资源管理 |
-| [手机图文介绍](MOBILE_SHOWCASE.md) · [English](MOBILE_SHOWCASE.en.md) | 胶卷工作流、单张材料样张、扫描与图库 |
+| [手机图文介绍](MOBILE_SHOWCASE.md) · [English](MOBILE_SHOWCASE.en.md) | 胶卷工作流、材料样张、扫描与图库 |
 
 [项目许可与第三方署名](../THIRD_PARTY_NOTICES.md)。

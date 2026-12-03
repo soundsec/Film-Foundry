@@ -2,7 +2,7 @@
 
 [中文使用指南](../docs/MOBILE_GUIDE.md) · [English guide](../docs/MOBILE_GUIDE.en.md) · [翻译与移植指南](TRANSLATING.md)
 
-Film Foundry Android（版本 **0.2.0**，版本码 **37**）是面向 **Android 8.0+** 的独立移动端实现：与桌面端共享潜影/光学介质 NPZ 格式与 `FFC2:` 配方，同时采用专为移动设备设计的降阶数值核。界面围绕 **拍摄、胶卷库、图库、设置** 四页组织，现阶段以 **ARM64 手机**为实机测试范围（同时提供多架构与 `universal` 构建）。
+Film Foundry Android（版本 **0.2.0**）是面向 **Android 8.0+** 的独立移动端实现：与桌面端共享潜影/光学介质 NPZ 格式与 `FFC2:` 配方，同时采用专为移动设备设计的降阶数值核。界面围绕 **拍摄、胶卷库、图库、设置** 四页组织，现阶段以 **ARM64 手机**为实机测试范围（同时提供多架构与 `universal` 构建）。
 
 ---
 
@@ -64,7 +64,7 @@ Release 签名从当前进程环境变量读取以下四项（源码与仓库不
 
 ### 从 0.1.0 升级到 0.2.0
 
-两版包名均为 `com.filmfoundry.mobile`，内部版本码从 `34` 升至 `37`，正式发布包与本地调试包各自沿用原有签名证书：
+两版包名均为 `com.filmfoundry.mobile`，正式发布包与本地调试包各自沿用原有签名证书：
 
 - **同签名覆盖升级**：已安装 0.1.0 正式版的用户可直接覆盖安装 0.2.0 正式签名 APK，无需先卸载。主流 64 位 ARM 手机选 `arm64-v8a`，不确定架构选 `universal`。开发机同渠道升级可使用 `adb -s DEVICE install -r APK`（[Android 应用签名](https://developer.android.com/studio/publish/app-signing#considerations) · [ADB 安装选项](https://developer.android.com/tools/adb#pm)）。
 - **跨签名渠道切换**：若手机此前安装的是调试签名包而准备改用正式签名包（反之亦然），Android 系统不允许直接覆盖。由于应用私有胶卷与底片不参与系统自动备份，卸载重装前请务必先手动导出重要的原片、潜影、光学底片与成片（参见[手机资源导出](../docs/MOBILE_GUIDE.md)）。
@@ -101,16 +101,13 @@ python android/tools/run_device_tests.py --serial DEVICE --build --capture-ui
 
 ## Android 0.2.0 能力概览
 
-- **预设与跨端同步**：与桌面同步 **29 款胶卷**（16 款日常、5 款扩展变体、8 款四季合集）与 **32 款标准单张实验材料**，另保留预闪直接正像纸、日照褪蓝与晒出型铂钯 3 种手机单张玩法。修改桌面预设后，在仓库根目录依次执行以下脚本再构建 APK：
+- **预设与跨端同步**：桌面与手机共享 16 款日常胶卷和 5 款扩展变体。更新常规胶片预设后，可在仓库根目录运行以下命令，再构建 APK：
   ```powershell
   python android/tools/sync_phone_presets.py
-  python android/tools/sync_seasonal_collection.py
-  python android/tools/sync_sheet_presets.py
   ```
 - **胶片形成与版本冻结**：新装轻量卷（`phone_formation_fast_v6`）与详细卷（`phone_formation_detailed_v3`）按材料 H-D 曲线、乳剂最低密度与密度跨度形成潜影与底片，支持显式时间响应（储存失速/生雾、单次快门互易律、潜影等待、残盐受光）以及配方声明的邻接效应与 DIR 层间抑制。支持编辑与交换胶片层表、`FFPL2:` 自由厂印排版、整卷反装、半格双拼及固定片门日期打印；所有已装旧卷、旧潜影与旧任务严格按冻结版本回放。
 - **GLES 3.1 连续药浴加速**：轻量胶片顺序药浴已接入可选 OpenGL ES 3.1 计算路径，经边界样本精度核对且计入传输仍快于 CPU 时启用，失败自动回退 CPU（硬件自测已包含连续药浴项）。颗粒、空间场、预览与实验材料形成仍由 CPU 执行。
 - **分级存储精度**：胶片潜影、化学库存与权威光学母版保持 FP32；实验材料的部分独立外观字段默认采用标准 IEEE binary16 存储（`MaterialStoragePrecision.Policy.FULL` 可选全 FP32 保留），守恒化学池保持 FP32，不启用 FP8。
-- **七类实验材料与隐藏单张相机**：`:kernel` 内置七类实验材料（撕拉片、一体式即时片、银版、相纸、湿版、蓝晒、铂钯）的 `phone_material_reduced_v4` 形成与独立观察，产物采用与桌面兼容的 `.ffmaterial.npz` 封装，工作图不设 4MP 上限。可通过设置页隐藏单张相机试拍（正式包在配方 FFC2 栏输入 `FILMFOUNDRY` 解锁，调试包直接显示），完成后点「保存到应用图库」即可存入「图库 → 照片」并保留材料来源（撕拉片需先向上揭膜再保存接收正片）。
 - **相机音效与退卷动画**：内置快门、反光板、过片上弦、卷片马达、倒片马达五条合成提示音，设置页支持试听、逐条替换为自定义音频或恢复内置（自动过片播马达、手动过片播上弦声，慢门按实际快门速度分离前后帘）；封卷提供可跳过的退卷退出动画。
 
-> **English summary**: Build with **JDK 17** and **Android SDK 37** using `.\gradlew.bat :app:assembleDebug` (add `-PsplitApks=true` for per-ABI and universal APKs). Release builds read signing credentials strictly from the four `FILM_RELEASE_*` environment variables. Android 0.2.0 updates film formation to fast v6 / detailed v3 with timing, adjacency/DIR, and qualified GLES 3.1 continuous-bath acceleration (with CPU fallback), adds uncompressed Bayer & interleaved 3-channel LinearRaw DNG decoding, maintains shared field contracts in `film_foundry/contracts/material_state_fields.json`, and includes `phone_material_reduced_v4` experimental materials behind a hidden Settings one-shot camera (unlocked with `FILMFOUNDRY` in release builds).
+> **English summary**: Build with **JDK 17** and **Android SDK 37** using `.\gradlew.bat :app:assembleDebug` (add `-PsplitApks=true` for per-ABI and universal APKs). Release builds read signing credentials strictly from the four `FILM_RELEASE_*` environment variables. Android 0.2.0 updates film formation to fast v6 / detailed v3 with timing, adjacency/DIR, and qualified GLES 3.1 continuous-bath acceleration (with CPU fallback), adds uncompressed Bayer & interleaved 3-channel LinearRaw DNG decoding, and maintains shared field contracts in `film_foundry/contracts/material_state_fields.json`.

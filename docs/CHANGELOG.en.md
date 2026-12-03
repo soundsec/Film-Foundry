@@ -12,7 +12,7 @@
 
 ## Desktop 0.5.0 Alpha / Android 0.2.0 Release Summary
 
-Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Android uses an independent version **0.2.0** (`versionCode 37`, signed with the release certificate).
+Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Android uses an independent version **0.2.0** (signed with the release certificate).
 
 ### Desktop 0.5.0 Highlights
 
@@ -21,7 +21,7 @@ Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Androi
   - `FilmFoundryCLI.exe` adds a versioned JSON API (`api info`, one-shot `api run`, and persistent handle-reusing `api serve` JSONL sessions; see [External API](DESKTOP_GUIDE.en.md#external-api)) alongside folder batching and material replay.
 - **Gallery-first workbench, stock comparison & expanded presets**:
   - Starts in a wall/grid/list gallery and opens workspaces and full editors inside one single/dual-sidebar window, with selective `FFC2:` collection sharing and 5-second parameter-only crash recovery.
-  - Daily film stocks expand to **16** (adding Soft Shoulder Portrait, Documentary Midtone, Orthochromatic, and Blue-Sensitive negatives, plus 8 seasonal stocks and extended variants), alongside **32 presets** across seven experimental material families (peel-apart, integral instant, daguerreotype, photographic paper, wet plate, cyanotype, platinum/palladium).
+  - Daily film stocks expand to **16** (adding Soft Shoulder Portrait, Documentary Midtone, Orthochromatic, and Blue-Sensitive negatives), alongside **32 presets** across seven experimental material families (peel-apart, integral instant, daguerreotype, photographic paper, wet plate, cyanotype, platinum/palladium).
   - Includes **94 built-in chooser previews**, pre-exposure **Invert exposure**, pinned **A/B comparison (640 px)**, and synchronized **three-scene views** (portrait, landscape, architecture).
 - **Layered emulsions, specialty capture & darkroom craft**:
   - Author per-layer **spectral sensitivity curves (380–780 nm) and filter layers**, with independent workspace toggles for layered response and per-coating grain ([Layer controls](DESKTOP_GUIDE.en.md#coatings) · [Comparison](SHOWCASE.en.md#coatings)).
@@ -34,15 +34,12 @@ Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Androi
 
 <a id="android020"></a>
 
-### Android 0.2.0 (Build 37) Highlights
+### Android 0.2.0 Highlights
 
 - **Installation & in-place upgrades**: Requires Android 8.0+. Ships standalone release-signed APKs for `arm64-v8a` (recommended for modern 64-bit ARM phones), `armeabi-v7a`, `x86_64`, `x86`, and `universal`. Devices on the matching signing channel can upgrade in place while retaining app data (see [Upgrade notes](../android/README.md)).
 - **Film formation, neutral scan parity & preset sync**:
   - New rolls use lightweight `fast_v6` / detailed `detailed_v3` formation (stock H-D curves, dose-driven development, explicit timing response, adjacency/DIR, surface silvering, per-frame stain/reticulation) with qualified OpenGL ES 3.1 continuous-bath acceleration and CPU fallback. Auto-scan matches desktop `neutral_scan`, while existing rolls and interrupted legacy jobs replay their frozen versions.
-  - Synchronizes **29 film stocks** (16 daily + 5 variants + 8 seasonal) and **32 standard single-shot experimental materials** with desktop, plus three mobile-specific single-shot modes (preflashed direct-positive paper, light-faded cyanotype, printing-out Pt/Pd).
-- **Single-shot experimental camera & memory fix**:
-  - The hidden Settings single-shot camera (unlocked by applying `FILMFOUNDRY` in Recipes on release builds) processes all 35 experimental presets (with drag-to-peel on peel-apart film) and supports manual **Save to app library** with material provenance in **Library → Photos**.
-  - Reuses exclusive intermediate buffers during single-shot processing, fixing out-of-memory failures on 1280 px color materials.
+  - The mobile and desktop film catalogs now share 16 everyday stocks and five additional variants.
 - **Capture, half-frame, cross-platform recipes & touch controls**:
   - Same-roll switching among JPEG, uncompressed Bayer & 3-channel LinearRaw DNG, and compatible Ultra HDR; adds whole-roll **reverse loading**, orientation-aware **half-frame pair saving**, **gate-fixed date/text imprints** (with optional first-frame-per-pair printing), five customizable camera sounds, and a seal/rewind exit animation.
   - Edits and exchanges film coating stacks (preserving stock coating tables), `FFPL2:` factory edge plates, and selective desktop `FFC2:` collections.
@@ -51,9 +48,9 @@ Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Androi
 <details>
 <summary>Intermediate 0.4.0 → 0.5.0 development checkpoints (2026-11-10 to 2026-12-01)</summary>
 
-#### Desktop 0.5.0 & Android 0.2.0 Candidate (Build 35, 2026-12-01)
+#### Desktop 0.5.0 & Android 0.2.0 Candidate (2026-12-01)
 
-- Enabled saving prints from all seven experimental families to **Library → Photos** on Android, carried stock coating definitions into the mobile editor and FFC2 exchange, preserved legacy rebate/grain behavior on older resumed tasks, and added repository/issues/email links to Settings.
+- Android now carries stock coating definitions into the mobile editor and FFC2 exchange, preserved legacy rebate/grain behavior on older resumed tasks, and added repository/issues/email links to Settings.
 - Refreshed Windows 0.5.0 factory chooser previews, bundled optional Japanese/French trial packs, and added one-shot and persistent JSON CLI endpoints.
 
 #### 2026-11-30 · Desktop 0.5.0 Development Source
@@ -78,7 +75,7 @@ Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Androi
 #### 2026-11-18 · Source Snapshot
 
 - **Desktop**: 2D test-strip matrices, density/exposure probes, measured characteristic curves, 100% full-scale local preview, material process checkpoints, pinned parameters, per-frame batch exposure, scan crop/straighten and base eyedropper, dodge/burn masking, crash recovery, and SQLite thumbnail caching.
-- **Android**: Updated lightweight film sensitivity, qualified GLES 3.1 continuous-bath compute, and hidden Settings one-shot experimental camera.
+- **Android**: Updated lightweight film sensitivity and added OpenGL ES 3.1 acceleration for continuous baths on supported devices.
 
 #### 2026-11-10 · Source Checkpoint
 
@@ -93,7 +90,7 @@ Prepared 2026-12-03. Desktop version is **0.5.0** (Windows x64 portable); Androi
 
 ## 0.4.0 Alpha Release Summary / Android 0.1.0 Test
 
-Prepared 2026-11-02. Desktop display version is **0.4.0**; Android uses an independent version **0.1.0** (`versionCode 34`).
+Prepared 2026-11-02. Desktop display version is **0.4.0**; Android uses an independent version **0.1.0**.
 
 ### Desktop maintenance
 

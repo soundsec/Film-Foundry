@@ -4,11 +4,11 @@
 
 先选胶片与画幅，拍完一卷再决定用哪些药浴形成负片或反转片。底片做好后，通过扫描调整成片。
 
-**Android 0.2.0（版本码 37） · Android 8.0+ · 中文 / English（支持导入社区语言包） · 四套外观主题**
+**Android 0.2.0 · Android 8.0+ · 中文 / English（支持导入社区语言包） · 四套外观主题**
 
 ![从装卷到成片的五步流程示意](images/mobile-0.2.0/workflow.zh.svg)
 
-[拍摄](#capture) · [单张材料样张](#sheet-samples) · [冲洗](#develop) · [扫描](#scan) · [图库](#library) · [安装与支持范围](#install)
+[拍摄](#capture) · [材料样张](#sheet-samples) · [冲洗](#develop) · [扫描](#scan) · [图库](#library) · [安装与支持范围](#install)
 
 ---
 
@@ -44,7 +44,7 @@
 
 <a id="sheet-samples"></a>
 
-### 单张实验材料
+### 同一张照片，三种材料
 
 用 Android 0.2.0 的材料引擎处理同一张 720 × 477 的红果照片。可以先看两款即时材料里红果的颜色，再看同一片绿叶在蓝晒里留下的深浅。
 
@@ -55,8 +55,6 @@
 | 浓彩拍立得 | 蓝晒 |
 | --- | --- |
 | ![浓彩拍立得](images/mobile-0.2.0/integral-rich_colour.png) | ![蓝晒](images/mobile-0.2.0/cyanotype.png) |
-
-[打开实验相机并保存成片](MOBILE_GUIDE.md#sheet-camera)。
 
 ---
 
@@ -129,7 +127,7 @@
 - **安装架构**：提供 `arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86` 与 `universal` 通用包，均可独立安装。现阶段实机验证集中在 **ARM64 手机**，暂无 iOS 版本。[编译与架构说明](../android/README.md)
 - **采集格式**：JPEG 为常规入口；RAW 支持未压缩 8 / 16 位 Bayer DNG 与三通道交错 LinearRaw DNG；Ultra HDR 需 Android 14+、兼容 sRGB 基图与真实增益图。压缩 DNG 与广色域 P3 暂未完整支持，扫描输出仍为 SDR 照片。
 - **GPU 加速**　在「计算与加速」运行硬件自测后，符合条件的步骤可使用 OpenGL ES 3.1，其余步骤由 CPU 执行。
-- **跨端互通**　桌面与手机共享 29 款胶卷和 32 款标准单张材料，可交换潜影、光学底片 NPZ 和 FFC2 配方。
+- **跨端互通**　桌面与手机共享 16 款日常胶卷和 5 款扩展变体。潜影与光学底片可通过 NPZ 交换，配方可通过 FFC2 分享。
 
 ### 图片说明
 

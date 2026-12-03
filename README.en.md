@@ -9,7 +9,7 @@ Film Foundry is an image-creation tool organized around **imaging materials and 
 **Desktop 0.5.0 · Android 0.2.0** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#v050)
 
 - **Windows x64 portable (unsigned Alpha)**: Extract the complete base folder and open `FilmFoundry.exe` (runs on CPU by default). For NVIDIA GPU acceleration, place the optional `FilmFoundry-CUDA` folder beside the executable and select CUDA in Compute settings.
-- **Android mobile (0.2.0, build 37)**: Requires Android 8.0 or later. Install `arm64-v8a` on modern 64-bit ARM phones, or `universal` if unsure. [Release downloads](https://github.com/soundsec/Film-Foundry/releases)
+- **Android mobile (0.2.0)**: Requires Android 8.0 or later. Install `arm64-v8a` on modern 64-bit ARM phones, or `universal` if unsure. [Release downloads](https://github.com/soundsec/Film-Foundry/releases)
 
 ## Mobile
 
@@ -17,7 +17,7 @@ Film Foundry is an image-creation tool organized around **imaging materials and 
 
 ![Mobile workflow illustration: load, shoot, develop, scan, and organize](docs/images/mobile-0.2.0/workflow.en.svg)
 
-Shoot a roll with manual or automatic advance, multiple exposures, reverse loading, or paired half-frames. After development, adjust the light and curves for each scan. For a single sheet, try the experimental camera. The three prints below use the same source photograph.
+Shoot a roll with manual or automatic advance, multiple exposures, reverse loading, or paired half-frames. After development, adjust the light and curves for each scan. The samples below show how the same red fruit and leaves render on three materials.
 
 | Warm daylight peel-apart | Rich colour instant | Cyanotype |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 日常使用无需阅读本目录。此处集中保留从公开源码构建 **Windows x64 便携版 EXE**、**可选 CUDA 加速组件** 与 **Android APK** 所需的脚本、配置与随包说明模板，不含任何签名私钥、密码或开发机路径。
 
-> **当前对应版本**：桌面 **0.5.0**（锁定 DNG、TIFF、Ultra HDR 与色彩管理运行库） · Android **0.2.0**（`versionCode = 37`）。
+> **当前对应版本**：桌面 **0.5.0**（锁定 DNG、TIFF、Ultra HDR 与色彩管理运行库） · Android **0.2.0**。
 
 ---
 
@@ -40,12 +40,10 @@ python -m pip install -e ".[cuda]"
 
 Android 构建使用仓库内置的 Gradle Wrapper，要求 **JDK 17**（请勿使用 Android Studio 自带的 JBR 25）与 **Android SDK 37**。
 
-若修改过桌面端胶片或实验材料预设，构建前请先在仓库根目录同步手机内置预设资源：
+若修改过常规胶片预设，可在仓库根目录刷新手机内置胶卷目录：
 
 ```powershell
 python android/tools/sync_phone_presets.py
-python android/tools/sync_seasonal_collection.py
-python android/tools/sync_sheet_presets.py
 ```
 
 ### 调试包与分架构构建

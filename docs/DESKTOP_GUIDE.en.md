@@ -240,7 +240,7 @@ Under **Materials & presets → Preset library**, you can search and filter mate
 
 ## Material, Development, and Scanner Catalog
 
-Desktop and mobile share the same daily film catalog: **16 daily film stocks** (24 with the seasonal collection unlocked), **5 daily development programs**, **5 daily scanner/interpreter presets**, and **32 presets** across seven non-film experimental material families. Enable **Show more film variants / style variants / bath recipes** for all 21 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
+Desktop and mobile share **16 everyday film stocks**. The desktop workbench also offers **5 daily development programs**, **5 daily scanner presets**, and **32 presets** across seven non-film material families. Enable **Show more film variants / style variants / bath recipes** for all 21 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
 
 | Film category | Daily stocks (16) |
 | --- | --- |

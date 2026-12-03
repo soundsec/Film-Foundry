@@ -34,7 +34,7 @@ To try the current desktop source, install root dependencies and run `python run
 - **Comparison & analysis**: Adds 2D film test-strip matrices (synchronized zoom/pan and one-click adoption), multi-point variable-aperture density probes, measured grayscale characteristic curves, and 100% full-scale local grain previews computed at formal output dimensions.
 - **Recovery & checkpoints**: Adds 5-second parameter-only crash recovery (`last_work.json`, configurable 1 / 3 / 5 rotating slots, archiving unresolved sessions on new work without storing images or large arrays), plus `.ffworkspace` process checkpoints and step-prefix branching for all seven experimental material families.
 - **Workflow & customization**: Adds per-family pinned controls, per-frame batch exposure EV offsets, scan crop/straighten and base eyedropper, optical dodge/burn masking with 240 px paper previews, viewport-aware library thumbnail loading with SQLite disk cache, custom themes, and importable desktop language packs ([Desktop translation guide](TRANSLATING.en.md)).
-- **Mobile**: Updates lightweight film sensitivity and presets, adds qualified GLES 3.1 continuous-bath acceleration with CPU fallback, and adds a hidden Settings one-shot camera for the seven experimental materials (existing rolls remain frozen on their original formation version).
+- **Mobile**: Updated film sensitivity and presets. Lightweight development can use OpenGL ES 3.1 for continuous baths, with CPU fallback. Existing rolls retain their original formation model.
 
 ---
 

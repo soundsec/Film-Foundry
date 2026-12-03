@@ -13,6 +13,6 @@
 | [Examples & Recipes](SHOWCASE.en.md) | [Film sensitivity](SHOWCASE.en.md#film-stocks), [Color film filters](SHOWCASE.en.md#lens-filters), [B&W filters](SHOWCASE.en.md#silver-filters), [Instant film, plates & prints](SHOWCASE.en.md#materials) |
 | [Changelog](CHANGELOG.en.md) | Desktop 0.5.0, Android 0.2.0, and earlier releases |
 | [Mobile Guide](MOBILE_GUIDE.en.md) · [中文](MOBILE_GUIDE.md) | Android loading, capture, development, viewing, scanning, and resource management |
-| [Mobile Illustrated Overview](MOBILE_SHOWCASE.en.md) · [中文](MOBILE_SHOWCASE.md) | Roll workflow, single-sheet samples, scanning, and the photo library |
+| [Mobile Illustrated Overview](MOBILE_SHOWCASE.en.md) · [中文](MOBILE_SHOWCASE.md) | Roll workflow, material samples, scanning, and the photo library |
 
 [Licenses and third-party credits](../THIRD_PARTY_NOTICES.md).

@@ -9,7 +9,7 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 **桌面 0.5.0 · Android 0.2.0** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#v050)
 
 - **Windows x64 便携版（Alpha，未签名）**：完整解压基础包后双击 `FilmFoundry.exe` 即可使用（默认 CPU）；如需 NVIDIA GPU 加速，将可选组件 `FilmFoundry-CUDA` 文件夹放到 EXE 同级目录并在计算设置中开启。
-- **Android 手机版（0.2.0，版本码 37）**：支持 Android 8.0 及以上系统，主流 64 位 ARM 手机安装 `arm64-v8a`，不确定架构时选 `universal`。[前往 Releases 下载](https://github.com/soundsec/Film-Foundry/releases)
+- **Android 手机版（0.2.0）**：支持 Android 8.0 及以上系统，主流 64 位 ARM 手机安装 `arm64-v8a`，不确定架构时选 `universal`。[前往 Releases 下载](https://github.com/soundsec/Film-Foundry/releases)
 
 ## 手机版
 
@@ -17,7 +17,7 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 
 ![手机版：从装卷、拍摄到冲洗、扫描与整理的流程示意](docs/images/mobile-0.2.0/workflow.zh.svg)
 
-装卷后可以手动或自动过片，也可以多重曝光、反装胶片或拍半格双拼。封卷冲洗后，用扫描光源和曲线调整成片。想玩单张材料，可以从实验相机开始。下面三张来自同一幅红果照片。
+装卷后可以手动或自动过片，也可以多重曝光、反装胶片或拍半格双拼。封卷冲洗后，用扫描光源和曲线调整成片。下面的样张对比了同一幅红果照片在三种材料上的颜色与层次。
 
 | 暖日彩色撕拉片 | 浓彩拍立得 | 蓝晒 |
 | --- | --- | --- |

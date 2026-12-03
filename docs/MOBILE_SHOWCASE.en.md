@@ -4,11 +4,11 @@
 
 Choose a stock and format before shooting. After sealing the roll, choose the baths that will form a negative or slide. The scan controls the final photograph.
 
-**Android 0.2.0 (build 37) · Android 8.0+ · Chinese / English (community language packs) · Four themes**
+**Android 0.2.0 · Android 8.0+ · Chinese / English (community language packs) · Four themes**
 
 ![Workflow illustration: load, shoot, develop, scan, and keep](images/mobile-0.2.0/workflow.en.svg)
 
-[Capture](#capture) · [Single-shot samples](#sheet-samples) · [Development](#develop) · [Scanning](#scan) · [Library](#library) · [Installation and support](#install)
+[Capture](#capture) · [Material samples](#sheet-samples) · [Development](#develop) · [Scanning](#scan) · [Library](#library) · [Installation and support](#install)
 
 ---
 
@@ -34,7 +34,7 @@ Set leaks, gate debris, ageing, and imprinting independently. Choose grain, MTF 
 
 <a id="sheet-samples"></a>
 
-### Single-shot materials
+### One photograph on three materials
 
 The Android 0.2.0 material engine processed the same 720 × 477 photograph with each preset. Compare the color of the fruit in the two instant prints, then follow the leaves into the blue and white of the cyanotype.
 
@@ -45,8 +45,6 @@ The Android 0.2.0 material engine processed the same 720 × 477 photograph with 
 | Rich colour instant | Cyanotype |
 | --- | --- |
 | ![Rich colour instant](images/mobile-0.2.0/integral-rich_colour.png) | ![Cyanotype](images/mobile-0.2.0/cyanotype.png) |
-
-[Open the experimental camera and save a print](MOBILE_GUIDE.en.md#sheet-camera).
 
 ---
 
@@ -103,7 +101,7 @@ Export the rolls, film, and photos you want to keep before uninstalling or chang
 - **APK architectures**: Available as `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` packages, each installable standalone. Device validation currently focuses on **ARM64 phones**; there is no iOS version. [Build and architecture instructions](../android/README.md)
 - **Capture formats**: JPEG is standard. RAW supports uncompressed 8/16-bit Bayer DNG and interleaved 3-channel LinearRaw DNG; Ultra HDR requires Android 14+, a compatible sRGB base, and a real gain map. Compressed DNG and wide-gamut P3 are not fully supported, and scanned outputs remain SDR photographs.
 - **GPU acceleration**. Under *Compute & acceleration*, run the self-test to select eligible OpenGL ES 3.1 operations. The remaining stages use the CPU.
-- **Desktop interchange**. Both platforms share 29 film stocks, 32 standard single-sheet presets, latent and optical NPZ files, and FFC2 recipe collections.
+- **Desktop interchange**. Desktop and phone share 16 everyday film stocks and five additional variants. Exchange latent images and developed film as NPZ files, and recipes as FFC2 codes.
 
 ### Image notes
 

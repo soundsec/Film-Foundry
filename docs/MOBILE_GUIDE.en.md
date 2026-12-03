@@ -6,7 +6,7 @@
 
 ## Android installation
 
-**Android 0.2.0 (build 37)** runs on Android 8.0 or later. Install `arm64-v8a` on a 64-bit ARM phone or choose `universal` if you are unsure. Packages for `armeabi-v7a`, `x86_64`, and `x86` are also available. Each device needs one APK. [Source and build instructions](../android/README.md)
+**Android 0.2.0** runs on Android 8.0 or later. Install `arm64-v8a` on a 64-bit ARM phone or choose `universal` if you are unsure. Packages for `armeabi-v7a`, `x86_64`, and `x86` are also available. Each device needs one APK. [Source and build instructions](../android/README.md)
 
 - **Permissions & backups**: Camera permission is used for capture and live transmission viewing. Background processing uses a foreground service and notifications; older Android versions may request storage permission for system-gallery export. App-private rolls and film are excluded from Android auto-backup, so export important resources before uninstalling or switching devices.
 - **Supported capture formats**:
@@ -37,7 +37,7 @@
 ### Home layout & roll loading
 
 - The Camera home screen separates **Loaded roll**, **Camera & capture settings**, and **Next-roll defaults**. The loaded roll displays its frozen stock, format, capacity, and progress. **ISO & shutter** controls subsequent sensor exposures without altering the film material. Next-roll defaults (grain, ageing, MTF softness, halation, sprockets, and factory edge lettering) freeze into a roll only when loaded.
-- The loader shows 16 daily stocks by default. Select **Show more stock variants** for all 21 regular stocks and variants. The seasonal collection adds eight more. Negatives appear first, then reversals, each sorted into Color, B&W and Special.
+- The loader shows 16 daily stocks by default. Select **Show more stock variants** for all 21 regular stocks and variants. Negatives appear first, then reversals, each sorted into Color, B&W and Special.
 - The roll-loading dialog summarizes grain, ageing, and film-edge settings; **Adjust grain / ageing / film edges…** updates that summary without losing your chosen stock, format, or length.
 - Tap **?** in the landscape finder at any time to reopen the interactive control guide highlighting each available button in place.
 
@@ -112,7 +112,6 @@ The four bottom tabs are **Camera / Rolls / Library / Settings**:
 | Scanned photos | Individual or batch | Browse, rate/favorite, export, and trace source |
 
 - **Deleting a source**. Deleting a roll ends redevelopment. Deleting developed film ends rescanning. Photos already in the library are kept in both cases.
-- <a id="sheet-camera"></a>**Single-shot experimental prints**: In release builds, open **Settings → Recipes → Import & share recipes**, enter `FILMFOUNDRY`, and tap **Apply share code**. Open **Settings → Experimental materials**, take a shot, and process it. Tap **Save to app library** to store an 8-bit PNG (up to 1280 px on the long edge; peel the cover first on peel-apart film to save the receiver print) under **Library → Photos**, where **Source** identifies the material and allows system-album export.
 - **Views, filtering, and display cache**: Cycle Library layouts among 3-column grid, 5-column grid, and detailed list; sort by creation time, file size, or roll name; filter by roll, favorites, and rating comparisons; choose paged or continuous scrolling (pan past a zoomed photo's horizontal edge to advance). Zooming into developed film loads high-resolution optical rows asynchronously within memory limits, and rendered light-table/projection views use a separate disk cache clearable under **Processing → Display cache**.
 - **Reset buttons (↺)**: Tap **↺** beside any parameter to restore its preset/inherited value; group resets affect only that group; *Preset curves* restores style curves while channel **↺** resets to linear; light-table lamp resets to `0 EV / 5500 K`.
 
