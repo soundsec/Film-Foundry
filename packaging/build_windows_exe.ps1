@@ -114,7 +114,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $ProjectRoot 'COPYING') -Destination $ComponentRoot
     }
     & $Python (Join-Path $ScriptDir 'prepare_source_release.py') $PortableRoot --portable-docs
-    if ($LASTEXITCODE -ne 0) { throw 'Public documentation copy failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Portable guide or language pack copy failed.' }
     foreach ($Notice in @('LICENSE','COPYING')) {
         Copy-Item -LiteralPath (Join-Path $ProjectRoot $Notice) -Destination $PortableRoot
     }

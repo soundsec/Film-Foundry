@@ -26,16 +26,18 @@ ROOT_FILES = (
     "THIRD_PARTY_NOTICES.md", "pyproject.toml", "requirements.txt",
     "environment.yml", "run_film_foundry_launcher.py", "run_material_windows.py",
 )
+PORTABLE_GUIDES = ("Quickstart.zh.pdf", "Quickstart.en.pdf")
 PUBLIC_BUILD_FILES = (
     "README.md", "build_windows_exe.ps1", "FilmFoundry.spec",
     "collect_windows_licenses.ps1", "collect_native_notices.py",
     "PORTABLE_README.txt", "CUDA_README.txt", "cuda_component.py", "prepare_source_release.py",
     "requirements-build.txt", "environment-build.yml",
+    "build_quickstart.py", *PORTABLE_GUIDES,
 )
 
 
 def copy_source_file(source: Path, target: Path) -> None:
-    if source.suffix.lower() in {".png",".jpg",".webp",".ico",".npz",".bin",".jar",".dng",".sqlite3"}:
+    if source.suffix.lower() in {".png",".jpg",".webp",".ico",".npz",".bin",".jar",".dng",".sqlite3",".pdf"}:
         shutil.copy2(source,target)
     else:
         # Stable text diffs across Windows and Unix; no code reformatting.
@@ -60,7 +62,7 @@ def public_links(content: str) -> str:
     return content
 
 
-def copy_public_docs(source: Path, target: Path, *, include_root: bool = True) -> int:
+def copy_public_docs(source: Path, target: Path) -> int:
     destination=target/"docs";destination.mkdir(parents=True,exist_ok=True)
     count=0
     for name in PUBLIC_DOCS:
@@ -68,14 +70,9 @@ def copy_public_docs(source: Path, target: Path, *, include_root: bool = True) -
         path=next((path for path in candidates if path.is_file()),None)
         if path is not None:
             content=public_links(path.read_text(encoding="utf-8-sig"))
-            if not include_root:
-                content=content.replace("(../README.md)", "(../README.txt)").replace("(../README.en.md)", "(../README.txt)")
-                content=content.replace("(../THIRD_PARTY_NOTICES.md)", "(../licenses/THIRD_PARTY_NOTICES.md)")
-                for folder in ("third_party_licenses", "packaging", "android", "film_foundry"):
-                    content=content.replace(f"(../{folder}/", f"(https://github.com/soundsec/Film-Foundry/blob/main/{folder}/")
             (destination/name).write_text(content,encoding="utf-8",newline="\n")
             count+=1
-    for name in (("README.md","README.en.md","THIRD_PARTY_NOTICES.md") if include_root else ()):
+    for name in ("README.md","README.en.md","THIRD_PARTY_NOTICES.md"):
         path=source/name
         if path.is_file():
             (target/name).write_text(public_links(path.read_text(encoding="utf-8-sig")),encoding="utf-8",newline="\n")
@@ -105,11 +102,20 @@ def copy_languages(source: Path, target: Path, *, portable: bool = False) -> int
     destination.mkdir(exist_ok=True)
     guide = public_links((source / "languages/README.md").read_text(encoding="utf-8"))
     if portable:
-        guide = guide.replace("(../android/TRANSLATING.md)", "(https://github.com/soundsec/Film-Foundry/blob/main/android/TRANSLATING.md)")
+        for section in ("docs", "android"):
+            guide = guide.replace(f"(../{section}/", f"(https://github.com/soundsec/Film-Foundry/blob/main/{section}/")
     (destination / "README.md").write_text(guide, encoding="utf-8", newline="\n")
     for name in ("ja_JP.json", "fr_FR.json"):
         copy_source_file(source / "languages" / name, destination / name)
     return 3
+
+
+def copy_portable_guides(source: Path, target: Path) -> int:
+    destination = target / "docs"
+    destination.mkdir(exist_ok=True)
+    for name in PORTABLE_GUIDES:
+        shutil.copy2(source / "packaging" / name, destination / name)
+    return len(PORTABLE_GUIDES)
 
 
 def copy_android_sources(source: Path, target: Path) -> int:
@@ -195,7 +201,7 @@ def main() -> None:
     parser.add_argument("destination",type=Path)
     docs_mode=parser.add_mutually_exclusive_group()
     docs_mode.add_argument("--docs-only",action="store_true")
-    docs_mode.add_argument("--portable-docs",action="store_true",help="Copy public docs/images without replacing the portable README.")
+    docs_mode.add_argument("--portable-docs",action="store_true",help="Copy the two offline PDF guides and portable language packs.")
     build_mode=parser.add_mutually_exclusive_group()
     build_mode.add_argument("--include-packaging",action="store_true",default=True,help="Include the small public build-file allowlist (default).")
     build_mode.add_argument("--exclude-packaging",action="store_false",dest="include_packaging",help="Omit public build files from a special-purpose staging copy.")
@@ -204,9 +210,11 @@ def main() -> None:
     source=Path(__file__).resolve().parents[1];target=args.destination.resolve()
     if args.docs_only or args.portable_docs:
         if not target.is_dir():parser.error("The existing binary/source root is required")
-        count=copy_public_docs(source,target,include_root=not args.portable_docs)
         if args.portable_docs:
+            count = copy_portable_guides(source, target)
             count += copy_languages(source, target, portable=True)
+        else:
+            count = copy_public_docs(source, target)
     else:
         count=prepare(source,target,include_packaging=args.include_packaging,
                       include_android=args.include_android)

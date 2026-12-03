@@ -26,7 +26,7 @@ python -m pip install -e ".[cuda]"
 
 ### 产物结构与分发方式
 
-- **基础包（`portable_build/FilmFoundry/`）**：内含界面主程序 `FilmFoundry.exe`、终端与外部调用入口 `FilmFoundryCLI.exe`（参见 [JSON API 说明](../docs/DESKTOP_GUIDE.md#external-api)）、共用运行库 `_internal/`、离线中英文文档 `docs/`、语言包目录 `languages/` 与完整许可证 `licenses/`。分发时请保留整个 `FilmFoundry` 文件夹作为压缩包顶层目录。
+- **基础包（`portable_build/FilmFoundry/`）**：内含界面主程序 `FilmFoundry.exe`、终端与外部调用入口 `FilmFoundryCLI.exe`（参见 [JSON API 说明](../docs/DESKTOP_GUIDE.md#external-api)）、共用运行库 `_internal/`、中英文单页 PDF 快速指南 `docs/Quickstart.zh.pdf` 与 `docs/Quickstart.en.pdf`、语言包目录 `languages/` 与完整许可证 `licenses/`。分发时请保留整个 `FilmFoundry` 文件夹作为压缩包顶层目录。
 - **可选 CUDA 组件（`portable_build/CUDA-Addon/`，启用 `-WithCudaComponent` 时生成）**：目录内并列包含安装说明 `README.txt` 与组件文件夹 `FilmFoundry-CUDA/`（含 CuPy、CUDA Runtime、NVRTC 及其许可清单）。打包分发时请**同时选中这两项放在压缩包顶层**，用户解压即可看到说明并将整个 `FilmFoundry-CUDA/` 复制到 `FilmFoundry.exe` 同级。
 - **防覆盖保护**：若目标输出目录已有 `FilmFoundry/`，脚本会中止。使用 `-WithCudaComponent` 时也会检查 `CUDA-Addon/`；该目录已存在时同样中止。重新构建请通过 `-OutputRoot` 指定新目录：
   ```powershell
@@ -73,9 +73,10 @@ cd android
 | `build_windows_exe.ps1` / `FilmFoundry.spec` | 构建 Windows 便携版双入口 EXE、收集资源与运行冻结自检 |
 | `cuda_component.py` / `CUDA_README.txt` | 从构建分析中拆分独立 CUDA 组件并附双语安装说明 |
 | `PORTABLE_README.txt` | 随 Windows 基础包根目录分发的双语快速上手说明（`README.txt`） |
+| `build_quickstart.py` / `Quickstart.*.pdf` | 修改指南时安装 Pillow 和 ReportLab，运行 `python packaging/build_quickstart.py --cjk-font <静态中文TrueType字体路径>`。常规构建直接复制生成好的 PDF。 |
 | `environment-build.yml` / `requirements-build.txt` | 固定 Windows x64 构建环境的 Conda 原生库与 Python 依赖版本 |
 | `collect_windows_licenses.ps1` / `collect_native_notices.py` | 收集随包 Python 依赖与 Conda 原生 DLL 的原始许可证及来源表 |
-| `prepare_source_release.py` | 按白名单导出干净的公开源码目录，或向便携包复制离线文档与语言包 |
+| `prepare_source_release.py` | 按白名单导出公开源码，或向便携包复制两份 PDF 与语言包 |
 
 按白名单导出不含开发记录、签名目录与私人素材的公开源码目录（目标路径必须不存在）：
 
@@ -89,6 +90,6 @@ python packaging/prepare_source_release.py portable_build/source-release --inclu
 
 ## English Quick Reference
 
-- **Windows x64**: Create and activate the Conda environment (`packaging/environment-build.yml`), install `packaging/requirements-build.txt`, and run `packaging/build_windows_exe.ps1` from the repository root (`FilmFoundry.exe` and `FilmFoundryCLI.exe` share `_internal/`; pass `-OutputRoot` for a fresh destination). By default, the script verifies Qt plugins, collects licenses, and runs `FilmFoundry.exe --self-check`, `FilmFoundryCLI.exe api info`, and a piped `api serve` request ([JSON API guide](../docs/DESKTOP_GUIDE.en.md#external-api)).
+- **Windows x64**: Create and activate the Conda environment (`packaging/environment-build.yml`), install `packaging/requirements-build.txt`, and run `packaging/build_windows_exe.ps1` from the repository root (`FilmFoundry.exe` and `FilmFoundryCLI.exe` share `_internal/`; pass `-OutputRoot` for a fresh destination). The base package includes one-page Chinese and English PDF guides. By default, the script verifies Qt plugins, collects licenses, and runs `FilmFoundry.exe --self-check`, `FilmFoundryCLI.exe api info`, and a piped `api serve` request ([JSON API guide](../docs/DESKTOP_GUIDE.en.md#external-api)).
 - **Optional CUDA add-on**: Install `python -m pip install -e ".[cuda]"` in the build environment and pass `-WithCudaComponent`. Zip the two entries inside `CUDA-Addon/` (`README.txt` and `FilmFoundry-CUDA/`) together at the archive root; users copy `FilmFoundry-CUDA/` beside `FilmFoundry.exe`.
 - **Android APK**: Requires **JDK 17** and **Android SDK 37**. Build with `.\gradlew.bat :app:assembleDebug -PsplitApks=true` or `:app:assembleRelease -PsplitApks=true` (release builds require the four `FILM_RELEASE_*` signing variables and verify bundled dependency notices; see [android/README.md](../android/README.md)).

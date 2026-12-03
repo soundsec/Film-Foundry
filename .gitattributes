@@ -6,3 +6,4 @@
 *.jar -text
 *.dng -text
 *.sqlite3 binary
+*.pdf binary
