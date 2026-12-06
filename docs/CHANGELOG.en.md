@@ -20,7 +20,7 @@
 - Choose Blue Phoenix (HARMAN Phoenix II D55) and standard color negative processing. Its spectral response, base and warm halation come from the 0.5.0 D55 reference recipe.
 - Positive images from custom five-bath processing reopen as positives. Flat strips use direct transmission. Existing 0.5.0 masters retain their saved direction; select an interpretation manually or redevelop a saved latent. Archived chromogenic monochrome latents recover their monochrome dye and base from the material snapshot.
 
-### Android 0.2.1
+### Android 0.2.1 (candidate)
 
 - Share an offline FFS1 code for a custom recipe. Codes over 400 characters offer separate film, process and scan entries. Use FFC2 with earlier versions.
 - Load Blue Phoenix into a new roll. The phone processes the shared D55 spectral definition with its reduced kernel.
