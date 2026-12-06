@@ -441,6 +441,7 @@ class DevelopRecipeConfig:
     # processing or monobath chemistry. This is distinct from bleach bypass:
     # it adds a deposit instead of retaining the developed image silver pool.
     silver_plating: float = 0.0
+    legacy_optical_artifacts: bool = field(default=False, kw_only=True)
     # ``auto`` preserves the historical local-edge sampler. Explicit built-in
     # templates still create additional exposure before latent formation; they
     # are not image overlays or scanner effects.
@@ -935,6 +936,8 @@ class DarkroomConfig:
         # A fresh stock can use its RGB sensitivity matrix without a spectrum.
         film_data.setdefault("monochrome_exposure_model", _unversioned_monochrome_exposure(film_data))
         chemistry_data = section("chemistry")
+        if type(chemistry_data.get("legacy_optical_artifacts", False)) is not bool:
+            raise ValueError("legacy_optical_artifacts must be a boolean")
         chemistry_data.update(section("develop"))
         from film_foundry.contracts.insect_silhouette import insect_scale
         insect_scale(chemistry_data.get('exposure_occlusion_insect_size', 'normal'))

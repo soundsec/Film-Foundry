@@ -236,7 +236,7 @@ object GalleryExportPolicy {
             throw WorkflowException("invalid_request", "library index and JSON catalogs do not enter the system gallery")
         }
         if (
-            displayName.startsWith(DataKernel.CONFIG_SHARE_PREFIX) ||
+            displayName.startsWith(DataKernel.CONFIG_SHARE_PREFIX) || displayName.startsWith("FFS1:") ||
             lower.endsWith(".ffc2")
         ) {
             throw WorkflowException("invalid_request", "recipe share codes do not enter the system gallery")

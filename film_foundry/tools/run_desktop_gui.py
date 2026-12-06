@@ -39,7 +39,18 @@ class DesktopPanel(legacy.DarkroomPanel):
     PREVIEW_EDGE = 900
     PREVIEW_DEBOUNCE_MS = 350
 
+    # Physical stock properties used directly by the exposure engine.
+    _optical_stock_fields = ("halation_threshold", "halation_strength", "halation_gradient_suppression",
+                             "emulsion_mtf_strength", "digital_artifact_suppression")
+
+    def _show_stock_optics(self, film):
+        for name in self._optical_stock_fields:
+            getattr(self, name).set(getattr(film, name))
+
     def __init__(self):
+        stock = legacy.DarkroomConfig().film
+        for name in self._optical_stock_fields:
+            setattr(self, name, ui.FloatValue(value=getattr(stock, name)))
         self._workspace_layout=load_preferences().get("workspace_layout","compact")
         self._scan_advanced=load_preferences().get('scan_advanced',False)
         self._material_windows={}
@@ -259,6 +270,11 @@ class DesktopPanel(legacy.DarkroomPanel):
         share_menu=QtWidgets.QMenu(share_button)
         share_menu.addAction(receive_code)
         share_menu.addAction(share_current)
+        from film_foundry.ui.darkroom_preset import save_current
+        save_room = config_menu.addAction(text('保存并分享暗房预设…', 'Save and share darkroom preset…'), lambda: save_current(self))
+        share_menu.addAction(save_room)
+        for menu in (share_menu, config_menu):
+            menu.aboutToShow.connect(lambda: save_room.setEnabled(self._has_share_target() and self._is_photo_workflow() and not self._processing))
         share_menu.addAction(text('从预设库分享…','Share from preset library…'),self.open_preset_library)
         for menu in (share_menu,config_menu):
             menu.aboutToShow.connect(lambda:share_current.setEnabled(self._has_share_target()))
@@ -439,9 +455,15 @@ class DesktopPanel(legacy.DarkroomPanel):
         from film_foundry.ui.film_probe import FilmProbe
         self.film_probe = FilmProbe(self)
         self.preview_tabs.addTab(self.result_view,text("结果", "Result"));self.preview_tabs.addTab(self.input_view,text("来源 / 介质", "Source / medium"))
-        self.overview_button=QtWidgets.QPushButton(text("总体预览","Overview"))
+        self.photo_actions = QtWidgets.QWidget()
+        actions = QtWidgets.QHBoxLayout(self.photo_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        self.add_photos_button = QtWidgets.QPushButton(text("追加照片…", "Add photos…"))
+        self.overview_button = QtWidgets.QPushButton(text("工作照片", "Work photos"))
+        actions.addWidget(self.add_photos_button)
+        actions.addWidget(self.overview_button)
         self.overview_button.setToolTip(text("查看本工作全部照片的小样，追加或移出照片。","View all work thumbnails, add or remove photos."))
-        self.preview_tabs.setCornerWidget(self.overview_button)
+        self.preview_tabs.setCornerWidget(self.photo_actions)
         self.preview_histogram_splitter=QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         self.preview_histogram_splitter.addWidget(self.preview_tabs);preview_layout.addWidget(self.preview_histogram_splitter,1)
         self.preview_histogram=Histogram(compact=True)
@@ -526,6 +548,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.preview_pages.addWidget(preview)
         self.overview=PhotoOverview(self)
         self.preview_pages.addWidget(self.overview)
+        self.add_photos_button.clicked.connect(self.overview.add)
         self.overview_button.clicked.connect(lambda:self.preview_pages.setCurrentWidget(self.overview))
         split.addWidget(self.preview_pages);split.setChildrenCollapsible(False)
         self.preview_surface=self.preview_pages
@@ -763,7 +786,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         try:
             if self.library_view is None:
                 self.library_view=DesktopLibrary(self._open_catalog_source,self.open_embedded_editor,self.show_workbench,open_batch=self._open_catalog_batch,open_roll=self.open_roll_workspace,open_artifact=self._open_result_artifact,open_stack=self._open_result_stack,print_asset=self._print_catalog_asset,
-                    open_scan=self._open_scan_version,create_work=self._choose_catalog_material,
+                    open_scan=self._open_scan_version,create_work=self._choose_catalog_material,from_preset=self._choose_darkroom_preset,
                     open_browser=self._open_library_browser,open_settings=self.open_global_settings,open_work=lambda p,k:self.work_sessions.open_work(p,k),
                     live_work=lambda:[(v[0],p) for p,v in self.workspace_host._pages.items() if v[1] not in ('library','editors','browser')])
                 from film_foundry.ui.first_tour import install_invitation
@@ -942,10 +965,25 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.workspace_host.setCurrentWidget(window)
         return window
 
+    def _choose_darkroom_preset(self, paths, initial=None, *, parent=None):
+        from film_foundry.ui.darkroom_preset import DarkroomPresetDialog
+        dialog = DarkroomPresetDialog(self, paths, initial, parent=parent)
+        dialog.accepted.connect(dialog.create)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+        return dialog
+
     def _choose_catalog_material(self, paths):
         from film_foundry.ui.material_chooser import MaterialChooser
         # A modal selector owns no document. Cancelling never changes the old work.
-        dialog=MaterialChooser(self.root.qt,paths=paths,current_key=self.film_preset.get())
+        def choose_room(chooser):
+            chooser.preview.set_suspended(True)
+            presets = self._choose_darkroom_preset(chooser.paths, parent=chooser)
+            presets.rejected.connect(lambda: chooser.preview.set_suspended(False))
+            presets.accepted.connect(chooser.reject)
+
+        dialog=MaterialChooser(self.root.qt,paths=paths,current_key=self.film_preset.get(),
+                               choose_room=choose_room)
         self._material_chooser=dialog
         def chosen():
             selection=dialog.selection
@@ -984,6 +1022,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         window.dng_note.offer([path])
 
     def _replace_film_sources(self,paths,*,material_key=None,invert_photo=False):
+        self._film_workspace_files.unrecorded_presets.clear()
         self.preview_pages.setCurrentIndex(0)
         self._scan_version_path=None
         self._frame_exposure_offsets={}
@@ -1499,6 +1538,8 @@ class DesktopPanel(legacy.DarkroomPanel):
         if any(not self._can_apply_preset(item['kind']) for item in items):
             raise ValueError(text('该阶段已冻结，请仅保存为预设','This stage is frozen; save the preset for later'))
         config=apply_items(self._config(),items)
+        from film_foundry.app.preset_validation import check_effective
+        check_effective(config, self.pipeline_mode.get())
         if validate_only:return config
         paired=(self.link_scanner.get(),self.auto_develop.get());kinds={item['kind'] for item in items}
         self._apply_loaded_config(config)
@@ -1542,6 +1583,11 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _sync_film_preset_controls(self):
         super()._sync_film_preset_controls()
+        path = legacy.film_preset_path(self.film_preset.get())
+        if path.is_file():
+            stock_config = self._recipe_base or legacy.DarkroomConfig.from_json(path)
+            self._show_stock_optics(stock_config.film)
+            self.force_bw.set(stock_config.mode == "bw_negative")
         self._sync_coating_execution()
 
     def _sync_coating_execution(self):
@@ -2083,7 +2129,8 @@ class DesktopPanel(legacy.DarkroomPanel):
         strict=self._active_roll is not None
         if not preview_only:
             photo=self._is_photo_workflow()
-            self.overview_button.setVisible(photo)
+            self.photo_actions.setVisible(photo)
+            self.add_photos_button.setEnabled(not busy)
             self.overview.setEnabled(not busy)
             if not photo:self.preview_pages.setCurrentIndex(0)
             if self.roll_view:
@@ -2425,6 +2472,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         box=QtWidgets.QCheckBox(self._coating_label("layered_response"))
         g._ensure_grid_layout().addWidget(box,3,0,1,5)
         self._bind_coating_widget("layered_response",box)
+        self.toggles(g, [("force_bw", "bw_negative")], 4)
         self.film_border_group=ui.Frame(page)
         self.film_border_group.pack(fill='x',pady=(0,6))
         self.film_border_toggle=QtWidgets.QCheckBox(text("形成片边与齿孔","Form film rebates"))
@@ -2453,6 +2501,26 @@ class DesktopPanel(legacy.DarkroomPanel):
             control.activated.connect(self._quick_exposure)
         self.exposure_conditions_button=ui.Button(quick,text=text("更多…","More…"),command=self._edit_exposure_conditions)
         self.exposure_conditions_button.pack(side="left")
+        self.exposure_optics_group = self.group(page, "曝光光学", "Exposure optics")
+        optics = self.exposure_optics_group
+        self.toggles(optics, [("enable_halation", "enable_halation")])
+        self.sliders(optics, [("halation_threshold", "halation_threshold", .05, 1.25, 3)], 1)
+        self.toggles(optics, [("enable_mtf", "enable_mtf")], 2)
+        self.optical_adjustments = ui.Frame(optics)
+        self.optical_adjustments.grid(row=3, column=0, columnspan=5, sticky="ew")
+        self.sliders(self.optical_adjustments, [
+            ("halation", "halation", 0, 5), ("halation_sensitivity", "halation_sensitivity", -1, 1),
+            ("halation_edge", "halation_edge", 0, 1), ("emulsion_mtf", "emulsion_mtf", 0, 1),
+            ("artifact_suppression", "artifact_suppression", 0, 1)])
+        self.stock_optical_adjustments = ui.Frame(optics)
+        self.stock_optical_adjustments.grid(row=4, column=0, columnspan=5, sticky="ew")
+        self.sliders(self.stock_optical_adjustments, [
+            ("halation_strength", "stock_halation_strength", 0, 1, 3),
+            ("halation_gradient_suppression", "halation_edge", 0, 1),
+            ("emulsion_mtf_strength", "emulsion_mtf", 0, 1),
+            ("digital_artifact_suppression", "artifact_suppression", 0, 1)])
+        for frame in (self.stock_optical_adjustments, self.optical_adjustments):
+            frame.columnconfigure(1, weight=1)
         self.film_condition_group=self.group(page,"储存与老化","Storage & ageing",key="film.ageing",collapsed=False)
         self.sliders(self.film_condition_group,[("material_degradation","material_degradation",0,1)])
         self.film_gate_group=self.group(page,"片门脏物","Gate dirt",key="film.gate",collapsed=True)
@@ -2685,7 +2753,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.wrapped_toggle(self.develop_source_group,text('自动 · 材料推荐冲洗','Auto · recommended development'),self.auto_develop,4,self._apply_recommended_development)
         self.develop_source_group.set_tooltip(text('自动档采用材料所属工艺的标准药浴。手动调整即转为手动；不代替特殊交叉冲洗，也不改曝光和材料特色。','Auto uses the standard baths for the material process. Editing switches to manual; exposure and material character are retained.'))
         self.develop_effect_group=self.group(page,"冲洗操作","Process controls")
-        self.sliders(self.develop_effect_group,[("develop_time","develop_time",0,60),("develop_temperature","temperature",4,45),("developer_concentration","concentration",.05,5),("agitation","agitation",0,5),("push","push",-4,6)])
+        self.sliders(self.develop_effect_group,[("develop_time","develop_time",0,60),("develop_temperature","temperature",4,45),("developer_concentration","concentration",.05,5),("agitation","agitation",0,5),("push","push",-4,6),("process_variation","process_variation",0,1)])
         accidents=self.group(page,"冲洗事故","Process accidents",key="develop.accidents",collapsed=True)
         self.sliders(accidents,[("chemical_stain","chemical_stain",0,1),("uneven_development","uneven_development",0,1),("reticulation_strength","reticulation_strength",0,1),("silver_plating","silver_plating",0,1),("dye_damage_strength","dye_damage_strength",0,1),("silver_retention","silver_retention",0,1)])
         self.effect_master_control=self.wrapped_toggle(accidents,text('期望事故总开关','Expected incidents enabled'),self.effect_intent_enabled,6,self._preview_edited)
@@ -2695,11 +2763,12 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.effect_upgrade_button.grid(row=8,column=0,columnspan=4,sticky='ew');self._sync_effect_mapping_ui()
         ui.Button(accidents,text=text('关联影响…','Linked effects…'),command=self._inspect_effect_couplings).grid(row=9,column=0,columnspan=4,sticky='ew')
         accidents.set_tooltip(text('效果由实际材料与操作形成，可能同时改变密度、反差或色彩。总开关保留数值，手工药浴/操作仍执行。线性对象为材料量，非屏幕RGB；关联影响入口显示当前条件。','Actual materials and operations may also change density, contrast or colour. The master switch keeps values; manual baths remain. Linearity concerns material quantities, not display RGB. Linked effects shows current conditions.'))
-        formation=self.group(page,"颗粒与高光扩散","Grain & halation",key="develop.formation",collapsed=True)
-        self.sliders(formation,[("grain","grain",0,5),("halation","halation",0,5)])
+        formation=self.group(page,"显影颗粒","Development grain",key="develop.formation",collapsed=True)
+        self.sliders(formation,[("grain","grain",0,5),("grain_size","grain_size",.1,4)])
         grain=QtWidgets.QCheckBox(self._coating_label("independent_coating_grain"))
         formation._ensure_grid_layout().addWidget(grain,2,0,1,5)
         self._bind_coating_widget("independent_coating_grain",grain)
+        self.toggles(formation, [("enable_grain", "enable_grain")], 3)
         self.develop_additional_groups=[accidents,formation]
         identity=self.group(page,"单张／批次瑕疵身份","Single / batch defect identity",key="develop.identity",collapsed=True);self.develop_identity_group=identity
         identity.set_tooltip(text("此处更换冲洗批次瑕疵；相机漏光与片门身份独立保持。颗粒沿用所选随机策略。已保存潜影和冲洗结果不会改变。", "Change process-batch defects here; camera leak and gate identities stay separate. Grain keeps its selected random strategy. Saved latents and results stay unchanged."))
@@ -2707,10 +2776,9 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.control_resets.add(identity.qt,'chemistry.incident_identity_seed',lambda:getattr(self,'_incident_batch_seed',None),self._restore_incident_identity)
         self.develop_detail_group=self.group(page,"冲洗与形成细调","Development & formation details",True,key="develop.details")
         g=self.develop_detail_group
-        self.sliders(g,[("negative_contrast","negative_contrast",.3,3),("exhaustion","developer_exhaustion",0,1),("fixer_exhaustion","fixer_exhaustion",0,1),("compensation","compensation",0,1),("development_adjacency_strength","development_adjacency_strength",0,1),("development_adjacency_radius","development_adjacency_radius",.0002,.02,4),("process_variation","process_variation",0,1),("grain_size","grain_size",.1,4),("halation_sensitivity","halation_sensitivity",-1,1),("halation_edge","halation_edge",0,1),("emulsion_mtf","emulsion_mtf",0,1),("artifact_suppression","artifact_suppression",0,1)])
-        self.choice(g,tr("label.developer"),self.developer_type,("standard","fine_grain","compensating","high_acutance","high_contrast","monobath","experimental_reversal"),12)
-        self.choice(g,tr("label.fixer"),self.fixer_type,("standard","rapid","hardening","monobath","experimental_mask_bleach"),13)
-        self.toggles(g,[("enable_mtf","enable_mtf"),("enable_halation","enable_halation"),("enable_grain","enable_grain"),("force_bw","bw_negative")],14)
+        self.sliders(g,[("negative_contrast","negative_contrast",.3,3),("exhaustion","developer_exhaustion",0,1),("fixer_exhaustion","fixer_exhaustion",0,1),("compensation","compensation",0,1),("development_adjacency_strength","development_adjacency_strength",0,1),("development_adjacency_radius","development_adjacency_radius",.0002,.02,4)])
+        self.choice(g,tr("label.developer"),self.developer_type,("standard","fine_grain","compensating","high_acutance","high_contrast","monobath","experimental_reversal"),6)
+        self.choice(g,tr("label.fixer"),self.fixer_type,("standard","rapid","hardening","monobath","experimental_mask_bleach"),7)
 
     def _build_scan(self,page):
         self.scan_advanced_toggle=QtWidgets.QCheckBox(text('显示进阶参数','Show advanced controls'))
@@ -2782,7 +2850,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._update_export_option_state()
 
     def _enter_share_code(self):
-        value,accepted=QtWidgets.QInputDialog.getMultiLineText(self.root.qt,text("输入分享码","Enter share code"),"FFC2:")
+        value,accepted=QtWidgets.QInputDialog.getMultiLineText(self.root.qt,text("输入分享码","Enter share code"),"FFC2 / FFS1")
         if not accepted or not value.strip():return
         try:
             from film_foundry.app.seasonal_collection import try_unlock
@@ -2792,7 +2860,11 @@ class DesktopPanel(legacy.DarkroomPanel):
             else:
                 from film_foundry.app.preset_exchange import read_items
                 from film_foundry.ui.preset_exchange import ReceivePresetsDialog
-                self._present_workspace_dialog(ReceivePresetsDialog(read_items(value.strip()),self.root.qt,
+                from film_foundry.ui.preset_repair import reviewed
+                items = reviewed(self.root.qt, lambda plan: read_items(value.strip(), repairs=plan))
+                if items is None:
+                    return
+                self._present_workspace_dialog(ReceivePresetsDialog(items,self.root.qt,
                     on_apply=self._apply_shared_presets if self._has_share_target() else None,
                     can_apply=self._can_apply_preset,on_saved=self._preset_library_changed))
         except (ValueError,TypeError,OSError) as exc:
@@ -3096,6 +3168,11 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.curve_tabs.setTabVisible(2,self._scan_advanced)
         if 'scan.details' in self.sections:self.sections['scan.details'].qt.setVisible(self._scan_advanced)
         expert=bool(self.expert_mode.get());principle=expert and self._expert_operating_mode=='principle'
+        if hasattr(self, "optical_adjustments"):
+            for group, active in ((self.optical_adjustments, not principle),
+                                  (self.stock_optical_adjustments, principle)):
+                group.qt.setVisible(active)
+                group.qt.setEnabled(active)
         mode=self._expert_operating_mode if expert else 'normal'
         for key,picker in getattr(self,'mode_pickers',{}).items():
             editable=self.pipeline_mode.get() in (('full','develop','expose') if key=='film' else ('full','develop','develop_latent'))
@@ -3233,7 +3310,7 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _sync_develop_preset_controls(self):
         # A bath change must not replace the capture conditions or stock texture.
-        names=('exposure_ev','negative_contrast','halation','halation_sensitivity','grain','grain_size','frame_size','light_leak','light_leak_template','light_leak_template_display','exposure_occlusion_dust','exposure_occlusion_hair','exposure_occlusion_insect','exposure_occlusion_debris')
+        names=('force_bw','exposure_ev','negative_contrast','halation','halation_sensitivity','grain','grain_size','frame_size','light_leak','light_leak_template','light_leak_template_display','exposure_occlusion_dust','exposure_occlusion_hair','exposure_occlusion_insect','exposure_occlusion_debris')
         saved={name:getattr(self,name).get() for name in names}
         super()._sync_develop_preset_controls()
         for name,value in saved.items():getattr(self,name).set(value)
@@ -3268,11 +3345,8 @@ class DesktopPanel(legacy.DarkroomPanel):
             border=self._recipe_base.film_border if self._recipe_base is not None else None
             with QtCore.QSignalBlocker(self.film_border_toggle):
                 self.film_border_toggle.setChecked(bool(border and border.enabled))
-        for group in [self.film_source_group,self.film_condition_group,self.capture_exposure_group,self.film_gate_group,self.film_effect_group,self.film_imprint_group,self.resource_source_group,self.exposure_spectrum_group,*getattr(self,"material_profile_groups",[])]:group.qt.setEnabled(capture)
+        for group in [self.film_source_group,self.film_condition_group,self.capture_exposure_group,self.exposure_optics_group,self.film_gate_group,self.film_effect_group,self.film_imprint_group,self.resource_source_group,self.exposure_spectrum_group,*getattr(self,"material_profile_groups",[])]:group.qt.setEnabled(capture)
         for group in [self.develop_source_group,self.develop_effect_group,self.develop_detail_group,self.develop_identity_group,*self.develop_additional_groups]:group.qt.setEnabled(develop)
-        for name in ("halation","halation_sensitivity","halation_edge","emulsion_mtf","artifact_suppression","enable_mtf","enable_halation"):
-            widgets=self.fields[name]
-            for widget in widgets if isinstance(widgets,tuple) else (widgets,):widget.qt.setEnabled(capture)
         self.pages[self.page_index["scan"]].qt.setEnabled(scan)
         self._refresh_source_summary()
         self._refresh_scanner_catalog();self._update_scan_parameter_visibility();self._update_expert_visibility()
@@ -3526,6 +3600,8 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _config(self):
         config=super()._config()
+        for name in self._optical_stock_fields:
+            setattr(config.film, name, float(getattr(self, name).get()))
         if hasattr(self, '_insect_shape'):
             config.chemistry.exposure_occlusion_insect_shape = copy.deepcopy(self._insect_shape)
             config.chemistry.exposure_occlusion_insect_size = self._insect_size
@@ -3567,6 +3643,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             for key in self._coating_choices:
                 self._coating_choices[key] = getattr(config.processing, key)
             super()._apply_loaded_config(config)
+            self._show_stock_optics(config.film)
             self._show_insect_shape(config.chemistry.exposure_occlusion_insect_shape, config.chemistry.exposure_occlusion_insect_size)
             self._show_exposure_setting(config.exposure)
             self._load_effect_controls(config.chemistry)

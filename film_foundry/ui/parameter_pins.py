@@ -299,6 +299,7 @@ class CommonControls(QtWidgets.QGroupBox):
               'enable_halation': 'enable_halation',
               'enable_mtf': 'enable_mtf',
               'fast_mode': 'fast_mode',
+              'film.halation_threshold': 'halation_threshold',
               'film.material_degradation': 'material_degradation',
               'film.spatial_reference_short_edge_mm': 'spatial_reference_mm',
               'film_border.imprint_text': 'imprint_text',

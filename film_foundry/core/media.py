@@ -91,7 +91,30 @@ def is_monochrome_material(config: DarkroomConfig) -> bool:
     return color_process in {"bw", "black_white", "monochrome"}
 
 
+def chromogenic_base_type(film):
+    masked = any(total > clear + 1e-6 for total, clear in zip(
+        film.film_base_density_rgb, film.clear_support_density_rgb, strict=True))
+    return "orange_mask" if masked else "clear_base"
+
+
 def developed_medium_contract(config: DarkroomConfig) -> dict[str, object]:
+    contract = nominal_medium_contract(config)
+    if config.chemistry.process_steps is None:
+        return contract
+    from .film_process.polarity import material_response_polarity
+    assessment = material_response_polarity(config)
+    response = assessment["response"]
+    polarity = response if response in ("positive", "negative") else "undetermined"
+    interpreters = {"positive": POSITIVE_TRANSPARENCY_INTERPRETERS,
+                    "negative": NEGATIVE_TRANSPARENCY_INTERPRETERS,
+                    "undetermined": ("transmission_scan",)}
+    return {**contract, "program_reference_polarity": contract["image_polarity"],
+            "material_polarity_response": assessment, "image_polarity": polarity,
+            "medium_process": {"positive": "reversal", "negative": "negative", "undetermined": "custom"}[polarity],
+            "compatible_interpreters": interpreters[polarity]}
+
+
+def nominal_medium_contract(config: DarkroomConfig) -> dict[str, object]:
     """Return the interpreter contract for the developed medium.
 
     The process owns this contract. Render/scanner presets should interpret the
@@ -106,7 +129,8 @@ def developed_medium_contract(config: DarkroomConfig) -> dict[str, object]:
     material_is_mono = is_monochrome_material(config)
     native_process = config_medium_process(config)
     chromogenic_mono = color_process == 'chromogenic_monochrome'
-    clear_base_material = material_is_mono or chromogenic_mono or native_process in {"slide", "reversal", "positive"}
+    clear_base_material = (material_is_mono or native_process in {"slide", "reversal", "positive"}
+                           or chromogenic_mono and chromogenic_base_type(config.film) == "clear_base")
     experimental_clear_mask = (
         not material_is_mono
         and float(getattr(config.chemistry, "mask_bleach_completion", 0.0)) >= 0.98

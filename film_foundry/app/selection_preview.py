@@ -77,7 +77,7 @@ class SelectionPreviewSession:
     def render(self, record, use_source, control):
         control.check_cancel()
         invert_photo = record.get('invert_photo', False)
-        target = "color24"
+        target = use_source if isinstance(use_source, str) else "color24"
         use_source = use_source is True
         if use_source:self.check_source()
         from film_foundry.app.thumbnail_cache import ThumbnailCache
@@ -138,7 +138,7 @@ class SelectionPreviewSession:
             recipe=recipe,
             source=self._comparison_revision if use_source else target,edge=self.long_edge,seed=13579))
         cached,generation=cache.lookup(key)
-        if not cached and self.cache is None and not use_source and self.long_edge == 240:
+        if not cached and self.cache is None and not use_source and target == "color24" and self.long_edge == 240:
             from film_foundry.app.thumbnail_cache import factory_thumbnail
             cached = factory_thumbnail(key)
         if cached:

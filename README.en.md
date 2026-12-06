@@ -6,7 +6,9 @@
 
 Film Foundry is an image-creation tool organized around **imaging materials and photographic processes**. Exposure creates a latent image, materials and baths form the developed medium, and read-only viewing and scanning bring it to screen. Use the same material to explore cross processing, silver retention, and processing accidents.
 
-**Desktop 0.5.0 · Android 0.2.0** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#v050)
+**Current public downloads · Desktop 0.5.0 · Android 0.2.0** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#v050)
+
+[Windows 0.5.1 and Android 0.2.1 candidate notes](docs/CHANGELOG.en.md#patch051021)
 
 **Download** · [GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [Google Drive mirror](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link) · [Baidu Netdisk mirror](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh) (access code `u6fh`)
 
@@ -27,7 +29,7 @@ Shoot a roll with manual or automatic advance, multiple exposures, reverse loadi
 
 ## Desktop
 
-Open a photo from the gallery and compare stocks on a portrait, landscape, or building. The workbench includes 16 everyday film stocks and 32 single-sheet presets. Use test strips and density probes to choose an exposure, or open the coating editor to change how an emulsion responds.
+Open a photo from the gallery and compare stocks on a portrait, landscape, or building. The workbench includes 17 everyday film stocks and 32 single-sheet presets. Use test strips and density probes to choose an exposure, or open the coating editor to change how an emulsion responds.
 
 ![Desktop workbench](docs/images/desktop-0.5.0/workbench.en.png)
 

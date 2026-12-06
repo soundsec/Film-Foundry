@@ -1,9 +1,8 @@
 """Explicit material selection before opening a fresh work document."""
 from pathlib import Path
-from html import escape
-from film_foundry.app.preset_catalog import film_catalog_sort_key
+from film_foundry.ui.material_structure import structure_html
 from film_foundry.ui.workflow_text import film_group_label
-from film_foundry.app.material_selection import VARIANT_NAMES, material_choices, validate_selection
+from film_foundry.app.material_selection import VARIANT_NAMES, variant_tag, material_choices, validate_selection
 from film_foundry.ui.qt import QtCore, QtWidgets, _FormLabel
 from film_foundry.ui.curve_editor import text
 
@@ -12,33 +11,6 @@ FAMILIES = (('film', '胶片', 'Film'), ('peel', '撕拉片', 'Peel-apart'),
             ('integral', '拍立得', 'Integral instant'), ('plate', '银版', 'Daguerreotype'),
             ('paper', '相纸', 'Photographic paper'), ('wet', '湿版', 'Wet collodion'),
             ('cyanotype', '蓝晒', 'Cyanotype'), ('platinum', '铂钯', 'Platinum / palladium'))
-# These describe existing processes; they do not drive operation order or defaults.
-PROFILES = {
-    'film': (('曝光 → 冲洗 → 扫描', 'Expose → develop → scan'),
-             ('胶片介质、扫描成片；可保留潜影继续冲洗。', 'Film medium and scans; exposures can be retained for further development.'),
-             ('透射观察；扫描单独调色。', 'Transmission viewing; independent scan adjustments.')),
-    'peel': (('曝光 → 铺药 → 转移 → 撕开', 'Expose → spread → transfer → peel'),
-             ('接收片与供体分别保留；彩色供体是残片，黑白正负双片可继续清理负片。',
-              'Receiver and donor are retained separately. Colour leaves donor residue; the B&W pair supports negative clearing.'),
-             ('接收片反射观看，已清理银负片透射观看。', 'Reflective receiver viewing; transmission for the cleared silver negative.')),
-    'integral': (('曝光 → 出片 → 铺药 → 显影与稳定', 'Expose → eject → spread → develop / stabilize'),
-                 ('一张完整即显照片。', 'One sealed instant photograph.'), ('纸面反射，可选择药囊白边。', 'Reflective print, with optional pod border.')),
-    'plate': (('抛光 → 感光化 → 曝光 → 显影 → 定影', 'Polish → sensitize → expose → develop → fix'),
-              ('一块银版，可继续镀金与表面处理。', 'One silver plate, with optional gilding and surface treatment.'),
-              ('镜面反射；照明与观看角度影响正负观感。', 'Specular reflection; lighting and viewing angle affect image appearance.')),
-    'paper': (('曝光 → 显影 → 定影或漂定 → 水洗与干燥', 'Expose → develop → fix / blix → wash / dry'),
-              ('一张相纸；普通相纸通常承接底片投影。', 'One photographic print; ordinary paper typically receives a negative projection.'),
-              ('纸面反射；湿干与纸基影响质感。', 'Paper reflection; moisture and paper base affect appearance.')),
-    'wet': (('倒膜 → 银浴 → 湿态曝光 → 显影 → 定影', 'Coat → sensitize → expose wet → develop → fix'),
-            ('玻璃负片或深色衬底上的银像正片。', 'A glass negative or a silver image on a dark backing.'),
-            ('玻璃负片透射；黑底玻璃与金属正像反射。', 'Transmission for glass negatives; reflection for ambrotypes and tintypes.')),
-    'cyanotype': (('接触曝光 → 水洗 → 氧化 → 干燥', 'Contact expose → wash → oxidize → dry'),
-                  ('一张蓝色铁盐影像；通常用负片接触印相。', 'One blue iron-process print, typically contact-printed from a negative.'),
-                  ('纸面反射，保留刷涂与纸纤维。', 'Paper reflection with coating and fibre structure.')),
-    'platinum': (('接触曝光 → 显影 → 清除残铁 → 水洗与干燥', 'Contact expose → develop → clear iron → wash / dry'),
-                 ('一张铂钯金属影像；通常用负片接触印相。', 'One platinum / palladium print, typically contact-printed from a negative.'),
-                 ('纸面反射；金属比例与纸张影响影调。', 'Paper reflection; metal ratio and paper affect tone.')),
-}
 
 
 def choice_name(record):
@@ -107,7 +79,7 @@ class _FavoriteDelegate(QtWidgets.QStyledItemDelegate):
 
 
 class MaterialChooser(QtWidgets.QDialog):
-    def __init__(self, parent=None, *, paths=(), family='film', current_key=None, current_material=None, fixed_family=False, invert_photo=False, allow_photo_inversion=True):
+    def __init__(self, parent=None, *, paths=(), family='film', current_key=None, current_material=None, fixed_family=False, invert_photo=False, allow_photo_inversion=True, choose_room=None):
         super().__init__(parent)
         self.setWindowTitle(text('选择材料', 'Choose material'));self.resize(960,620)
         self.setMinimumSize(760,480)
@@ -125,7 +97,14 @@ class MaterialChooser(QtWidgets.QDialog):
         self.source.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Preferred)
         root.addWidget(self.source)
         split=QtWidgets.QHBoxLayout();root.addLayout(split,1)
-        self.families=QtWidgets.QListWidget();self.families.setFixedWidth(146);split.addWidget(self.families)
+        sidebar = QtWidgets.QVBoxLayout()
+        split.addLayout(sidebar)
+        self.families=QtWidgets.QListWidget();self.families.setFixedWidth(146);sidebar.addWidget(self.families, 1)
+        if choose_room is not None:
+            self.room_button = QtWidgets.QPushButton(text('暗房预设…', 'Darkroom presets…'))
+            self.room_button.setAutoDefault(False)
+            sidebar.addWidget(self.room_button)
+            self.room_button.clicked.connect(lambda: choose_room(self))
         self.families.setWordWrap(True);self.families.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for key,zh,en in FAMILIES:
             item=QtWidgets.QListWidgetItem(text(zh,en));item.setData(QtCore.Qt.ItemDataRole.UserRole,key)
@@ -143,7 +122,14 @@ class MaterialChooser(QtWidgets.QDialog):
             combo=QtWidgets.QComboBox();combo.addItem(text(*names[key]),'')
             for value,zh,en in values[key]:combo.addItem(text(zh,en),value)
             self.filters[key]=combo;filters.addWidget(combo);combo.currentIndexChanged.connect(self.filter)
-        self.variants=QtWidgets.QCheckBox(text('显示更多胶片变体','More film variants'));center.addWidget(self.variants)
+        variant_row = QtWidgets.QHBoxLayout()
+        center.addLayout(variant_row)
+        self.variants = QtWidgets.QCheckBox(text('显示更多胶片变体', 'More film variants'))
+        variant_row.addWidget(self.variants)
+        self.series = QtWidgets.QComboBox()
+        self.series.setAccessibleName(text('变体系列', 'Variant family'))
+        variant_row.addWidget(self.series)
+        variant_row.addStretch()
         self.choices=_MaterialGrid();self.choices.setWordWrap(True);center.addWidget(self.choices,1)
         # A stable scrollbar gutter lets IconMode use the full measured viewport for each row.
         self.choices.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -164,18 +150,25 @@ class MaterialChooser(QtWidgets.QDialog):
         from film_foundry.ui.selection_preview import SelectionPreview
         self.preview=SelectionPreview(self,self.choices,lambda item:item.data(QtCore.Qt.ItemDataRole.UserRole),source=paths[0] if paths else None,
                                       invert_photo=invert_photo,allow_photo_inversion=allow_photo_inversion)
-        if paths:
-            from film_foundry.app.desktop_settings import load_settings
-            if load_settings().get('material_preview_source', 'color24') == 'photo':
-                self.preview.target.setCurrentIndex(self.preview.target.findData(True))
+        from film_foundry.app.desktop_settings import load_settings
+        preferred = load_settings().get('material_preview_source', 'color24')
+        source_index = self.preview.target.findData(True if preferred == 'photo' else preferred)
+        if source_index >= 0:
+            self.preview.target.setCurrentIndex(source_index)
         info.addWidget(self.preview,3)
         self.description=QtWidgets.QTextBrowser();self.description.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.description.setMinimumHeight(40)
         self.description.setOpenLinks(False);info.addWidget(self.description,2)
         self.error=QtWidgets.QLabel();self.error.setWordWrap(True);root.addWidget(self.error);self.error.hide()
         buttons=QtWidgets.QDialogButtonBox();root.addWidget(buttons)
-        self.pin = buttons.addButton(text('固定为 A', 'Pin as A'), QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
-        self.compare = buttons.addButton(text('对比 A/B…', 'Compare A/B…'), QtWidgets.QDialogButtonBox.ButtonRole.ActionRole)
+        compare_row = QtWidgets.QHBoxLayout()
+        info.insertLayout(1, compare_row)
+        self.pin = QtWidgets.QPushButton(text('固定为 A', 'Pin as A'))
+        self.compare = QtWidgets.QPushButton(text('对比 A/B…', 'Compare A/B…'))
+        for action in (self.pin, self.compare):
+            action.setAutoDefault(False)
+            compare_row.addWidget(action)
+        compare_row.addStretch()
         self.pin.clicked.connect(self.pin_material)
         self.compare.clicked.connect(self.open_comparison)
         self.compare.setToolTip(text('固定 A 后，选另一款材料作为 B。', 'Pin A, then select another material for B.'))
@@ -184,12 +177,24 @@ class MaterialChooser(QtWidgets.QDialog):
         buttons.accepted.connect(self.confirm);buttons.rejected.connect(self.reject)
         self.families.currentRowChanged.connect(self.family_changed)
         self.choices.currentItemChanged.connect(self.describe);self.search.textChanged.connect(self.filter)
+        self.series.currentIndexChanged.connect(self.reload)
         self.variants.toggled.connect(self.reload)
         self.families.setCurrentRow(next(i for i,f in enumerate(FAMILIES) if f[0]==family))
 
     def family_changed(self,*_):
         self._family=self.families.currentItem().data(QtCore.Qt.ItemDataRole.UserRole)
-        self.search.clear()
+        with QtCore.QSignalBlocker(self.search):
+            self.search.clear()
+        with QtCore.QSignalBlocker(self.series):
+            self.series.clear()
+            self.series.addItem(text('全部变体系列', 'All variant families'), '')
+            self.family_records = material_choices(self._family, include_variants=True)
+            if self._family == 'film':
+                from film_foundry.app.workflow import film_preset_names
+                self.daily_keys = set(film_preset_names(include_variants=False))
+            for tag in sorted({variant_tag(r) for r in self.family_records} - {''}):
+                self.series.addItem(tag, tag)
+            self.series.setVisible(self.series.count() > 1)
         for combo in self.filters.values():
             blocker=QtCore.QSignalBlocker(combo);combo.setCurrentIndex(0);del blocker
             combo.setVisible(self._family=='film')
@@ -197,18 +202,20 @@ class MaterialChooser(QtWidgets.QDialog):
 
     def reload(self,*_):
         blocker=QtCore.QSignalBlocker(self.choices);self.choices.clear()
-        self.records=material_choices(self._family,include_variants=self.variants.isChecked())+self.custom.get(self._family,[])
+        self.records = list(self.family_records)
+        if self._family == 'film' and not (self.variants.isChecked() or self.series.currentData()):
+            selected = self.remembered.get('film')
+            self.records = [r for r in self.records if r['key'] in self.daily_keys or r['key'] == selected]
+        self.records.extend(self.custom.get(self._family, ()))
         existing={r['key'] for r in self.records}
         self.records.extend(r for r in self.collection.store.material_files(self._family) if r['key'] not in existing)
-        if self._family=='film' and self.remembered.get('film') and not any(r['key']==self.remembered['film'] for r in self.records):
-            current=next((r for r in material_choices('film',include_variants=True) if r['key']==self.remembered['film']),None)
-            if current:
-                self.records.append(current)
-                self.records.sort(key=film_catalog_sort_key)
         for record in self.records:
             label=choice_name(record)
             if self._family=='film':
                 label += '\n' + film_group_label(record)
+            tag = variant_tag(record)
+            if tag:
+                label += '\n' + tag
             item=QtWidgets.QListWidgetItem(label);item.setData(QtCore.Qt.ItemDataRole.UserRole,record)
             item.setToolTip(label);self.choices.addItem(item)
             if record['key']==self.remembered.get(self._family):self.choices.setCurrentItem(item)
@@ -221,11 +228,14 @@ class MaterialChooser(QtWidgets.QDialog):
         for i in range(self.choices.count()):
             item=self.choices.item(i);record=item.data(QtCore.Qt.ItemDataRole.UserRole)
             match=self.collection.matches(record) and all(w in (item.text()+' '+record['key']).casefold() for w in words)
+            if self.series.currentData():
+                match = match and self.series.currentData() == variant_tag(record)
             if self._family=='film':match=match and all(not c.currentData() or record.get(k)==c.currentData() for k,c in self.filters.items())
             item.setHidden(not match)
             if match:visible.append(item)
         if self.choices.currentItem() not in visible:self.choices.setCurrentItem(visible[0] if visible else None)
         self.preview.prepare_rows()
+        self.choices.doItemsLayout()
         self.empty.setVisible(not visible);self.describe()
         self.preview.selection_changed()
 
@@ -240,28 +250,15 @@ class MaterialChooser(QtWidgets.QDialog):
             return
         record=item.data(QtCore.Qt.ItemDataRole.UserRole);family=record['family'];self.remembered[family]=record['key']
         self.name.setText(choice_name(record))
-        details={key:text(*pair) for key,pair in zip(('flow','output','view'),PROFILES[family])}
-        material=record.get('material',{})
-        if family=='film':
-            details['output']=text('标准冲洗形成正片，再独立扫描成片。','Standard development forms a positive transparency, followed by an independent scan.') if record['polarity']=='positive' else text('标准冲洗形成负片，扫描反相得到正像。','Standard development forms a negative; scan inversion yields a positive image.')
-        elif family=='peel':
-            silver=material.get('transfer')=='silver_compound' and material.get('donor_mode')=='silver_negative'
-            details['output']=text('揭片得正片，负片可选回收。','Peel for a positive. Negative recovery is optional.') if silver else text('接收正片与供体残片。','Receiver print and donor residue.')
-            if not silver:details['view']=text('接收片反射观看，供体残片可独立查看。','Reflective receiver viewing; donor residue can be inspected separately.')
-        elif family=='paper':
-            if material.get('kind')=='direct_positive':details['output']=text('一张直接正像相纸，可直接从照片曝光。','One direct-positive print, suitable for exposure from a photograph.')
-            details['flow']=text('曝光 → 显影 → 漂白定影 → 水洗与干燥','Expose → develop → blix → wash / dry') if material.get('kind')=='color' else text('曝光 → 显影 → 定影 → 水洗与干燥','Expose → develop → fix → wash / dry')
-        elif family=='wet':
-            negative=material.get('support')=='glass_negative'
-            details['output']=text('一块玻璃负片，可继续透射观察或接触印相。','One glass negative, available for transmission viewing or contact printing.') if negative else text('一块深色衬底上的银像正片。','One silver-image positive on a dark backing.')
-            details['view']=text('玻璃负片透射观看。','Transmission viewing through the glass negative.') if negative else text('银像与深色衬底共同形成反射正像。','Reflection from the silver image against the dark backing.')
-        if family in ('cyanotype','platinum') or (family=='paper' and record['material']['kind']!='direct_positive'):
-            hint=('直接输入照片时，亮部通常印得较暗。可开启曝光反相，或使用底片接触印相。',
-                  'Direct exposure usually prints bright source pixels darker. Enable inverted exposure or contact-print from a negative.')
-        else:hint=('照片作为曝光来源；进入后可调整材料与对应工艺。','The photograph supplies exposure. Material and process remain adjustable before formation.')
-        details['input']=text(*hint)
-        captions=(('flow','处理流程','Process'),('output','得到什么','Products'),('view','观看方式','Viewing'),('input','曝光来源','Exposure input'))
-        self.description.setHtml(''.join('<p style="margin-top:16px;margin-bottom:5px"><b>'+escape(text(zh,en))+'</b></p><p style="margin:0">'+escape(details[key])+'</p>' for key,zh,en in captions))
+        role = QtCore.Qt.ItemDataRole.UserRole + 1
+        html = item.data(role)
+        if html is None:
+            try:
+                html = structure_html(record)
+            except (OSError, ValueError, KeyError, TypeError):
+                html = text('材料结构暂不可用', 'Material structure unavailable')
+            item.setData(role, html)
+        self.description.setHtml(html)
 
     def pin_material(self):
         self.pinned = dict(self.choices.currentItem().data(QtCore.Qt.ItemDataRole.UserRole))
@@ -282,7 +279,7 @@ class MaterialChooser(QtWidgets.QDialog):
         if len(items) > 1 and records[index]['key'] == self.pinned['key'] and records[index]['family'] == self.pinned['family']:
             index = (index + 1) % len(items)
         dialog = MaterialComparison(self, self.pinned, records, index, self.paths,
-                                    use_photo=self.preview.target.currentData() is True,
+                                    use_photo=self.preview.target.currentData() is True, target=self.preview.target.currentData(),
                                     inverted=self.preview.invert_photo.isChecked(),
                                     body=self.preview.peel_view.currentData(), neutral=self.preview.observation.currentData())
         def adopt():
@@ -301,15 +298,31 @@ class MaterialChooser(QtWidgets.QDialog):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,text('载入材料定义','Load material definition'),'','JSON (*.json)')
         if not path:return
         try:
-            from film_foundry.core.atomic_io import strict_json_load
-            data=strict_json_load(path)
-            if data.get('model')!='material_definition_v1' or data.get('family')!=self._family:
-                raise ValueError(text('请选择当前材料族的材料定义文件','Choose a material definition for the selected family'))
+            from film_foundry.app.preset_validation import material_file
+            from film_foundry.app.preset_repair import PresetRepairs
+            from film_foundry.ui.preset_repair import confirm_repairs
+            repairs = PresetRepairs()
+            data = material_file(path, self._family, repairs=repairs)
+            if not confirm_repairs(self, repairs):
+                return
+            if repairs.changes:
+                # Favorites reopen their source path. Keep the accepted definition
+                # separately so reopening it preserves the user's decision.
+                from film_foundry.app.paths import app_root
+                from film_foundry.core.atomic_io import atomic_write_json
+                from uuid import uuid4
+                directory = app_root() / 'user_presets' / 'material_definitions' / uuid4().hex
+                path = str(directory / Path(path).name)
+                atomic_write_json(path, data)
             record=validate_selection(dict(data,key=str(Path(path).resolve())))
             record['custom_name']=Path(path).name
             self.custom.setdefault(self._family,[])
             self.custom[self._family]=[r for r in self.custom[self._family] if r['key']!=record['key']]+[record]
-            self.remembered[self._family]=record['key'];self.search.clear();self.reload();self.error.hide()
+            self.remembered[self._family]=record['key']
+            with QtCore.QSignalBlocker(self.series), QtCore.QSignalBlocker(self.search):
+                self.series.setCurrentIndex(0)
+                self.search.clear()
+            self.reload();self.error.hide()
         except (OSError,ValueError,TypeError,KeyError) as exc:self.error.setText(str(exc));self.error.show()
 
     def confirm(self):

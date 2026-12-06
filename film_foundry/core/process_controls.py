@@ -17,6 +17,7 @@ def condition_driven_config(config):
     result=deepcopy(config);old=result.chemistry
     if old.program_key=='legacy_density':raise ValueError('Roll darkroom requires a material process program')
     recipe=DevelopRecipeConfig()
+    recipe.legacy_optical_artifacts = old.legacy_optical_artifacts
     from film_foundry.contracts.process_events import validate_process_events
     recipe.process_events=validate_process_events(old.process_events)
     from film_foundry.contracts.effect_intent import validate_effect_intent

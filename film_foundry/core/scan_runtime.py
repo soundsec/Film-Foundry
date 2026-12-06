@@ -210,6 +210,10 @@ def _copy_frame_identity(medium: DevelopedNegative, metadata: dict) -> None:
         metadata[FRAME_IDENTITY_KEY] = dict(identity)
 
 
+def _resolved_interpretation(interpreter):
+    return {"positive_transparency_scan": "positive", "transmission_scan": "direct"}.get(interpreter, "negative")
+
+
 def scan_negative(
     negative: DevelopedNegative,
     config: DarkroomConfig | None = None,
@@ -229,7 +233,7 @@ def scan_negative(
         scanned.metadata["interpretation_selection"] = "automatic_medium_contract"
         scanned.metadata["requested_interpretation"] = "auto"
         scanned.metadata["resolved_interpretation"] = (
-            "positive" if str(scanned.input_polarity).strip().lower() == "positive" else "negative"
+            _resolved_interpretation(runtime.scanner.interpreter_key)
         )
     scanned.metadata["scanner_color_response"] = scanner_color_response_record(
         runtime.scanner
@@ -321,7 +325,7 @@ def scan_medium_direct(
         scanned.metadata["interpretation_selection"] = "automatic_medium_contract"
         scanned.metadata["requested_interpretation"] = "auto"
         scanned.metadata["resolved_interpretation"] = (
-            "positive" if str(scanned.input_polarity).strip().lower() == "positive" else "negative"
+            _resolved_interpretation(runtime.scanner.interpreter_key)
         )
         scanned.metadata["scanner_color_response"] = scanner_color_response_record(
             runtime.scanner
@@ -624,6 +628,7 @@ def scan_scanner_raw_direct(
     source_path: str | Path | None = None,
     raw_source_kind: str | None = None,
     captured_border_rgb=None,
+    medium_polarity: str | None = None,
 ) -> ScannedPositive:
     """Directly interpret raw transmission data as negative or positive."""
     if config.scanner.spectral_observation_profile is not None:
@@ -636,7 +641,9 @@ def scan_scanner_raw_direct(
     selected = requested
     if requested == "auto":
         runtime.scanner.scan_normalize_mode = "luma"
-        if physical_kind == "light_table_raw_tiff":
+        if medium_polarity in ("positive", "negative", "undetermined"):
+            selected = "direct" if medium_polarity == "undetermined" else medium_polarity
+        elif physical_kind == "light_table_raw_tiff":
             selected = "positive"
         elif physical_kind == "scanner_raw_tiff":
             selected = "negative"
@@ -1567,9 +1574,7 @@ def scan_medium_output(
     requested = str(mode or "auto").strip().lower()
     if requested in {"", "auto"}:
         resolved = (
-            "positive"
-            if str(runtime.scanner.input_polarity).strip().lower() == "positive"
-            else "negative"
+            _resolved_interpretation(runtime.scanner.interpreter_key)
         )
     else:
         resolved = (

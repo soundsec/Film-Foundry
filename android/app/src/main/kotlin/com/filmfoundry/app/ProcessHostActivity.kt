@@ -413,10 +413,12 @@ class ProcessHostActivity : ComponentActivity() {
         @Suppress("DEPRECATION")
         val packageInfo=runCatching { packageManager.getPackageInfo(packageName,0) }.getOrNull()
         val version=packageInfo?.versionName.orEmpty().ifBlank { "—" }
-        @Suppress("DEPRECATION")
-        val build=packageInfo?.let { if(android.os.Build.VERSION.SDK_INT>=28) it.longVersionCode else it.versionCode.toLong() }?.toString() ?: "—"
         shell.note(about,"版本：Android $version","Version: Android $version")
-        shell.note(about,"构建编号：$build","Build: $build")
+        if (developmentPath || version.contains("beta", ignoreCase = true)) {
+            @Suppress("DEPRECATION")
+            val build=packageInfo?.let { if(android.os.Build.VERSION.SDK_INT>=28) it.longVersionCode else it.versionCode.toLong() }?.toString() ?: "—"
+            shell.note(about,"构建编号：$build","Build: $build")
+        }
         shell.note(about,"作者：soundsec","Author: soundsec")
         shell.action(about,"开源许可与第三方声明","Open-source licenses") {
             val notice = assets.open("third_party_notices.txt").bufferedReader().use { it.readText() }

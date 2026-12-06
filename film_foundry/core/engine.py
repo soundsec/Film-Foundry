@@ -116,6 +116,7 @@ from film_foundry.core.film_process.recipe import (
 from film_foundry.core.media import (
     config_medium_process,
     developed_medium_contract,
+    nominal_medium_contract,
     is_monochrome_material,
     is_monochrome_process,
 )
@@ -920,6 +921,15 @@ def _apply_reduced_silver_grain(
         del silver_density
 
 
+def _record_grain_support(target, final_medium, silver):
+    if silver:
+        np.any(final_medium.metallic_silver, axis=-1, out=target[..., 0])
+    elif final_medium.dye is None:
+        target.fill(False)
+    else:
+        np.greater(final_medium.dye, 0., out=target)
+
+
 def _develop_reduced_material_tiled(
     image: np.ndarray,
     config: DarkroomConfig,
@@ -935,6 +945,7 @@ def _develop_reduced_material_tiled(
     deferred_silver_density: np.ndarray | None = None,
     grain_response_output=None,
     coating_grain=None,
+    grain_support=None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, dict[str, object]]:
     """Run the selected pointwise pool transitions in bounded row tiles."""
     implementation_plan = resolve_implementation_plan(config)
@@ -964,7 +975,7 @@ def _develop_reduced_material_tiled(
     retained_area = 0.0
     has_emulsion_area = False
     material_is_mono = is_monochrome_material(config)
-    is_positive = str(developed_medium_contract(config)["image_polarity"]) == "positive"
+    is_positive = str(nominal_medium_contract(config)["image_polarity"]) == "positive"
     silver_grain_applied = False
     if latent_layer_exposure_addition is not None:
         expected_layers = 1 if material_is_mono else 3
@@ -1136,6 +1147,9 @@ def _develop_reduced_material_tiled(
     spans=((start,min(start+tile_rows,height)) for start in range(0,height,tile_rows))
     with ordered_results(spans,observe_tile_rows(calculate_tile),workers=workers) as (active_workers,results):
         for start,stop,reduced,tile_density,representation,tile_collector in results:
+            if grain_support is not None:
+                _record_grain_support(grain_support[start:stop], reduced.process_result.final_medium,
+                                      grain_support.shape[-1] == 1)
             if coating_grain is not None:
                 coating_grain.capture(reduced.process_result.state, start)
             if tile_collector is not None:grain_response_output.append_rows(tile_collector,row_offset=start)
@@ -2012,6 +2026,16 @@ def _develop_silver_halide_pipeline(
     grain_development = None
     from film_foundry.contracts.formation_history import local_enabled
     grain_response_output=None
+    silver_product = is_monochrome_material(config) or (tiled_program_kind or "").startswith("bw_")
+    grain_support = None
+    grain_edge = _processing_work_long_edge(config, "grain")
+    native_local_gain = (use_bath_history and local_enabled(config.chemistry)
+                         and implementation_plan.local_grain_response_enabled
+                         and (grain_edge is None or max(grain_shape) <= grain_edge))
+    if (config.enable_grain and tiled_program_kind and coating_grain is None
+            and not config.chemistry.legacy_optical_artifacts and not native_local_gain
+            and not (silver_grain_plan is not None and tiled_program_kind.startswith("bw_"))):
+        grain_support = np.empty((*grain_shape, 1 if silver_product else 3), dtype=bool)
     if use_bath_history and local_enabled(config.chemistry) and config.enable_grain and implementation_plan.local_grain_response_enabled:
         from film_foundry.core.film_process.local_grain import LocalGrainCollector
         product='silver' if is_monochrome_material(config) or tiled_program_kind.startswith('bw_') else 'dye'
@@ -2059,6 +2083,7 @@ def _develop_silver_halide_pipeline(
             deferred_silver_density=deferred_silver_density,
             grain_response_output=grain_response_output,
             coating_grain=coating_grain,
+            grain_support=grain_support,
             strip_holes=strip_holes if strip_layout is not None else None,
             strip_vertical=strip_layout is not None and vertical,
             consume_input_as_density=bool(
@@ -2174,9 +2199,13 @@ def _develop_silver_halide_pipeline(
         clear_base_optical_density_rgb = reduced_color.clear_base_optical_density_rgb
     else:
         density_cmy = exposure_to_density(after_accidents, config.film, config.chemistry)
-        if str(developed_medium_contract(config)["image_polarity"]) == "positive":
+        if str(nominal_medium_contract(config)["image_polarity"]) == "positive":
             density_cmy = _positive_transparency_density_from_negative_proxy(density_cmy, config)
     formed_density_cmy = density_cmy
+    if grain_support is not None and (reduced_bw is not None or reduced_color is not None):
+        reduced = reduced_bw if reduced_bw is not None else reduced_color
+        _record_grain_support(grain_support, reduced.process_result.final_medium, silver_product)
+        del reduced
     if coating_grain is not None:
         source = reduced_bw if reduced_bw is not None else reduced_color
         if source is not None:
@@ -2218,7 +2247,7 @@ def _develop_silver_halide_pipeline(
     if reduced_bw is not None:
         reduced_process_payload = {}
         material_is_mono = is_monochrome_material(config)
-        is_positive_program = str(developed_medium_contract(config)["image_polarity"]) == "positive"
+        is_positive_program = str(nominal_medium_contract(config)["image_polarity"]) == "positive"
         if is_positive_program:
             representation = (
                 "reduced_bw_reversal_pool_v1"
@@ -2252,7 +2281,7 @@ def _develop_silver_halide_pipeline(
     elif reduced_color is not None:
         reduced_process_payload = {}
         material_is_mono = is_monochrome_material(config)
-        is_positive_program = str(developed_medium_contract(config)["image_polarity"]) == "positive"
+        is_positive_program = str(nominal_medium_contract(config)["image_polarity"]) == "positive"
         _attach_reduced_process_contract(
             reduced_process_payload,
             reduced_color.process_result,
@@ -2394,16 +2423,18 @@ def _develop_silver_halide_pipeline(
             rng=rng,
             fast=implementation_plan.lower_order_enabled,
             work_long_edge=_processing_work_long_edge(config, "grain"),
-            image_polarity=str(developed_medium_contract(config)["image_polarity"]),
+            image_polarity=str(nominal_medium_contract(config)["image_polarity"]),
             component_scope="emulsion",
             development_override=grain_development,
             workers=source_workers,
             local_response=grain_response_output.response(product) if grain_response_output is not None else None,
+            product_support=grain_support,
             consume_input_as_effective_delta=discard_formation_layer_masters,
             model=implementation_plan.emulsion_grain_model,
             spatial_scale_factor=(1.0 if material_geometry is None else material_geometry.radius_factor),
         )
         del grain_function
+        del grain_support
         optical_layer_density_is_effective_delta = (
             discard_formation_layer_masters
         )
@@ -2668,6 +2699,9 @@ def _develop_silver_halide_pipeline(
             # The process result owns final base/mask state. Preserve legacy
             # density anchors while replacing only material-pool optics.
             optical_observation.update(pool_observation)
+    if "material_polarity_response" in medium_contract:
+        final_medium_contract["material_polarity_response"] = medium_contract["material_polarity_response"]
+        final_medium_contract["program_reference_polarity"] = medium_contract["program_reference_polarity"]
     from film_foundry.contracts.film_time import record as time_history_record
     time_record=time_history_record(config)
     if time_record is not None:final_medium_contract['time_history']=time_record
@@ -3038,7 +3072,8 @@ def _develop_silver_halide_pipeline(
         compatible_interpreters=tuple(str(v) for v in medium_contract["compatible_interpreters"]),
         metadata={
             "runtime_config": material_runtime_config,
-            "stage": "developed_positive_transparency" if is_positive else "developed_negative",
+            "stage": {"positive": "developed_positive_transparency", "negative": "developed_negative",
+                      "undetermined": "developed_transmissive"}.get(medium_contract["image_polarity"], "developed_medium"),
             "medium": config.medium,
             "medium_family": str(medium_contract["medium_family"]),
             "medium_process": str(medium_contract["medium_process"]),

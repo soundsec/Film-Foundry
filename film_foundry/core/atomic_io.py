@@ -14,26 +14,7 @@ from uuid import uuid4
 import numpy as np
 
 
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"Non-standard JSON numeric constant '{value}' is not allowed.")
-
-
-def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    payload: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in payload:
-            raise ValueError(f"Duplicate JSON key '{key}' is not allowed.")
-        payload[key] = value
-    return payload
-
-
-def strict_json_loads(text: str) -> Any:
-    """Parse standards-compliant JSON and reject duplicate object keys."""
-    return json.loads(
-        text,
-        parse_constant=_reject_json_constant,
-        object_pairs_hook=_reject_duplicate_json_keys,
-    )
+from film_foundry.contracts.json_text import strict_json_loads
 
 
 def strict_json_load(path: str | Path) -> Any:

@@ -13,7 +13,9 @@ import androidx.activity.ComponentActivity
 import com.filmfoundry.interchange.PresetShareCodec
 
 internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShell,
-                                  entries: List<PresetShareCodec.Entry>, apply: (List<PresetShareCodec.Entry>) -> Unit) {
+                                  entries: List<PresetShareCodec.Entry>, receivedCode: String? = null,
+                                  shareSocial: (String) -> Unit,
+                                  apply: (List<PresetShareCodec.Entry>) -> Unit) {
     fun c(zh: String, en: String) = shell.copy(zh, en)
     val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(shell.dp(16), 0, shell.dp(16), 0) }
     val error = TextView(activity)
@@ -41,6 +43,10 @@ internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShel
         }
     }
     shell.action(panel, "复制完整合集", "Copy complete collection") { copyItems(entries) }
+    shell.action(panel, "复制合集离线短码", "Copy offline collection code") {
+        runCatching { shareSocial(receivedCode ?: PresetShareCodec.encode(entries)) }
+            .onFailure { error.text = it.message }
+    }
     panel.addView(error)
     val dialog = AlertDialog.Builder(activity).setTitle(c("选择 FFC2 配方", "Choose FFC2 presets"))
         .setView(ScrollView(activity).apply { addView(panel) }).setNegativeButton(c("关闭", "Close"), null)
@@ -56,4 +62,26 @@ internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShel
     }
     shell.decorate(panel)
     dialog.show()
+}
+
+internal fun shareSocialRecipe(activity: ComponentActivity, shell: MobileShell, full: String,
+                              saveFile: (PresetShareCodec.SocialShare) -> Unit, status: (String) -> Unit) {
+    val parts = PresetShareCodec.socialShares(full)
+    val names = mapOf("film" to shell.copy("胶卷", "Film"), "develop" to shell.copy("冲洗", "Process"),
+        "scanner" to shell.copy("扫描", "Scan"), "all" to shell.copy("完整配方", "Full recipe"))
+    fun send(part: PresetShareCodec.SocialShare) {
+        if (part.fits) {
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(names.getValue(part.stage), part.short))
+            status(shell.copy("已复制", "Copied") + " · ${names.getValue(part.stage)} · ${part.short.length}")
+        } else saveFile(part)
+    }
+    if (parts.first().stage == "all") return send(parts.single())
+    val labels = parts.map {
+        val action = if (it.fits) shell.copy("复制", "Copy") else shell.copy("保存此项文件", "Save stage file")
+        "${names.getValue(it.stage)} · ${it.short.length} · $action"
+    }
+    AlertDialog.Builder(activity).setTitle(shell.copy("超过 400 字符，按工序分享", "Over 400 characters · Share a stage"))
+        .setItems(labels.toTypedArray()) { _, index -> send(parts[index]) }
+        .setNegativeButton(shell.copy("取消", "Cancel"), null).show()
 }

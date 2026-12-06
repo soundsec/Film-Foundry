@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 from film_foundry.app.desktop_settings import load_settings, save_settings
+from film_foundry.ui.i18n import tr
 from film_foundry.ui.qt import QtCore, QtWidgets, QtGui
 from film_foundry.ui.curve_editor import text
 
@@ -35,6 +36,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.material_preview_source = QtWidgets.QComboBox()
         self.material_preview_source.addItem(text('合成色卡', 'Synthetic colour chart'), 'color24')
         self.material_preview_source.addItem(text('来源照片（第一张）', 'Source photograph (first)'), 'photo')
+        self.material_preview_source.addItem(tr("target.rgb1024"), "rgb1024")
         self.material_preview_source.setCurrentIndex(self.material_preview_source.findData(self.values.get('material_preview_source', 'color24')))
         form.addRow(text('选材预览默认来源', 'Default material preview source'), self.material_preview_source)
         layout.addWidget(QtWidgets.QLabel(text('图库来源文件夹', 'Library source folders')))
@@ -72,7 +74,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         appearance_scroll.setWidget(appearance_content)
         layout = QtWidgets.QVBoxLayout(appearance_content)
         from film_foundry.ui.theme import current_theme, apply_theme, THEME_KEYS, saved_custom_colors, text_on
-        from film_foundry.ui.i18n import current_language,language_label,tr,available_languages
+        from film_foundry.ui.i18n import current_language,language_label,available_languages
         from film_foundry.ui.preferences import load_preferences, save_preferences
         form=QtWidgets.QFormLayout();layout.addLayout(form)
         self.hover_help=QtWidgets.QCheckBox(text('停留后显示操作提示','Show hints after hovering'))

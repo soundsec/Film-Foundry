@@ -930,6 +930,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Encode or decode a portable recipe-parameter share code.",
     )
     share_sub = share.add_subparsers(dest="share_action", required=True)
+    shorten = share_sub.add_parser("shorten", help="Convert an FFC2 recipe or collection to offline FFS1 text.")
+    shorten.add_argument("code_or_file", help="Share code or UTF-8 share file.")
+    shorten.add_argument("--stage", choices=("film", "develop", "scanner"), help="Select one independently importable stage.")
+    shorten.add_argument("--save-ffc2", type=Path, help="Save the selected stage as an FFC2 file.")
+    expand = share_sub.add_parser("expand", help="Restore a complete FFC2 code for an older client.")
+    expand.add_argument("code_or_file", help="Share code or UTF-8 share file.")
     encode = share_sub.add_parser(
         "encode",
         help="Print an FFC2 share code carrying the current recipe parameter values.",
@@ -947,11 +953,46 @@ def build_parser() -> argparse.ArgumentParser:
         "decode",
         help="Print the recipe JSON carried by a share code.",
     )
-    decode.add_argument("code", help="Share code starting with FFC2:.")
+    decode.add_argument("code", help="Recipe share code starting with FFC2: or FFS1:.")
     return parser
 
 
 def _run_share_config(args: argparse.Namespace) -> int:
+    if args.share_action in ("shorten", "expand"):
+        from film_foundry.contracts.config_share import full_share_code
+        value = args.code_or_file.strip()
+        if not value.startswith(("FFC2:", "FFS1:")):
+            with Path(value).open(encoding="utf-8-sig") as stream:
+                value = stream.read(524289)
+        if args.share_action == "expand":
+            print(full_share_code(value))
+            return 0
+        from film_foundry.app.preset_exchange import social_shares
+        parts = social_shares(value, stages_only=bool(args.stage))
+        if args.stage:
+            parts = [p for p in parts if p.stage == args.stage]
+            if not parts:
+                raise ValueError(f"No {args.stage} parameters in this recipe.")
+        if len(parts) > 1:
+            if args.save_ffc2:
+                raise ValueError("Choose --stage film, develop or scanner to save one stage.")
+            print("Choose one stage using --stage:")
+            for part in parts:
+                print(f"  {part.stage}  {len(part.short)} characters" + ("" if part.fits else " (use --save-ffc2 PATH)"))
+        elif args.save_ffc2:
+            from film_foundry.core.atomic_io import atomic_write_bytes
+            atomic_write_bytes(args.save_ffc2, full_share_code(parts[0].full).encode("utf-8"))
+        elif parts[0].fits:
+            # Redirected Windows streams can use a legacy code page. Share
+            # files and the receiving CLI both expect UTF-8.
+            stream = getattr(sys.stdout, "buffer", None)
+            if stream is not None and not sys.stdout.isatty():
+                stream.write((parts[0].short + "\n").encode("utf-8"))
+            else:
+                print(parts[0].short)
+        else:
+            raise ValueError(f"{parts[0].stage} exceeds 400 characters. Use --save-ffc2 PATH for this stage.")
+        return 0
     if args.share_action == "encode":
         json_file = getattr(args, "json_file", None)
         if json_file is not None:

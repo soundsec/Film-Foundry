@@ -23,17 +23,21 @@ object RecipeShareCodec {
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
         ).toSet()
 
-    fun encode(config: Map<String, Any?>): String {
+    fun encode(config: Map<String, Any?>): String = encodeRecipe(config, false)
+
+    fun encodeSocialRecipe(config: Map<String, Any?>): String = encodeRecipe(config, true)
+
+    private fun encodeRecipe(config: Map<String, Any?>, compactExponent: Boolean): String {
         val envelope = linkedMapOf(
             "config" to normalizePayload(config),
             "kind" to DataKernel.CONFIG_SHARE_KIND,
             "version" to DataKernel.CONFIG_SHARE_VERSION,
         )
-        return encodeDocument(envelope)
+        return encodeDocument(envelope, compactExponent)
     }
 
-    internal fun encodeDocument(envelope: Map<String, Any?>): String {
-        val raw = canonicalJson(envelope).toByteArray(StandardCharsets.UTF_8)
+    internal fun encodeDocument(envelope: Map<String, Any?>, compactExponent: Boolean = false): String {
+        val raw = canonicalJson(envelope, compactExponent).toByteArray(StandardCharsets.UTF_8)
         if(raw.size>MAX_DECODED_BYTES) throw ConfigShareException("config share payload is too large.")
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(zlibCompress(raw))
         return DataKernel.CONFIG_SHARE_PREFIX + token
@@ -42,6 +46,20 @@ object RecipeShareCodec {
     fun decode(text: Any?): Map<String, Any?> = configFromDocument(decodeDocument(text))
 
     internal fun decodeDocument(text: Any?): Map<String, Any?> {
+        val decoded = documentBytes(text)
+        val envelope = try {
+            val parser=JSONTokener(String(decoded, StandardCharsets.UTF_8))
+            JSONObject(parser).also { if(parser.nextClean()!='\u0000') throw ConfigShareException("Trailing data in config share.") }
+        } catch (exc: Exception) {
+            throw ConfigShareException("config share payload is not valid JSON.")
+        }
+        @Suppress("UNCHECKED_CAST")
+        return jsonToValue(envelope) as Map<String, Any?>
+    }
+
+    fun offlineCode(code: String): String = ShortShare.encode(documentBytes(code))
+
+    private fun documentBytes(text: Any?): ByteArray {
         val input=text?.toString() ?: ""
         if(input.length>MAX_INPUT_CHARS) throw ConfigShareException("config share payload is too large.")
         var raw = input.replace(Regex("\\s+"), "")
@@ -54,6 +72,7 @@ object RecipeShareCodec {
                     "or encode the parameter values.",
             )
         }
+        if (raw.startsWith(ShortShare.PREFIX)) return ShortShare.decode(raw)
         if (!raw.startsWith(DataKernel.CONFIG_SHARE_PREFIX)) {
             throw ConfigShareException(
                 "config share must start with '${DataKernel.CONFIG_SHARE_PREFIX}'.",
@@ -72,21 +91,13 @@ object RecipeShareCodec {
             throw ConfigShareException("config share token is not url-safe base64.")
         }
         val padded = body + "=".repeat((4 - body.length % 4) % 4)
-        val decoded = try {
+        return try {
             zlibDecompress(Base64.getUrlDecoder().decode(padded), MAX_DECODED_BYTES)
         } catch (exc: IllegalArgumentException) {
             throw ConfigShareException("config share payload is not valid compressed JSON.")
         } catch (exc: DataFormatException) {
             throw ConfigShareException("config share payload is not valid compressed JSON.")
         }
-        val envelope = try {
-            val parser=JSONTokener(String(decoded, StandardCharsets.UTF_8))
-            JSONObject(parser).also { if(parser.nextClean()!='\u0000') throw ConfigShareException("Trailing data in config share.") }
-        } catch (exc: Exception) {
-            throw ConfigShareException("config share payload is not valid JSON.")
-        }
-        @Suppress("UNCHECKED_CAST")
-        return jsonToValue(envelope) as Map<String, Any?>
     }
 
     internal fun configFromDocument(envelope: Map<String, Any?>): Map<String, Any?> {
@@ -106,11 +117,11 @@ object RecipeShareCodec {
         return normalizePayload(config)
     }
 
-    internal fun canonicalJson(value: Any?): String {
+    internal fun canonicalJson(value: Any?, compactExponent: Boolean = false): String {
         return when (value) {
             null, JSONObject.NULL -> "null"
             is Boolean -> if (value) "true" else "false"
-            is Number -> encodeNumber(value)
+            is Number -> encodeNumber(value, compactExponent)
             is String -> encodeString(value)
             is Map<*, *> -> {
                 val keys = value.keys.map { it.toString() }.sorted()
@@ -120,12 +131,12 @@ object RecipeShareCodec {
                     } else {
                         value.entries.firstOrNull { it.key.toString() == key }?.value
                     }
-                    encodeString(key) + ":" + canonicalJson(item)
+                    encodeString(key) + ":" + canonicalJson(item, compactExponent)
                 }
             }
-            is List<*> -> value.joinToString(",", "[", "]") { canonicalJson(it) }
-            is JSONObject -> canonicalJson(jsonToValue(value))
-            is JSONArray -> canonicalJson(jsonToValue(value))
+            is List<*> -> value.joinToString(",", "[", "]") { canonicalJson(it, compactExponent) }
+            is JSONObject -> canonicalJson(jsonToValue(value), compactExponent)
+            is JSONArray -> canonicalJson(jsonToValue(value), compactExponent)
             else -> throw ConfigShareException(
                 "config share cannot encode ${value::class.simpleName}.",
             )
@@ -189,7 +200,7 @@ object RecipeShareCodec {
         }
     }
 
-    private fun encodeNumber(value: Number): String {
+    private fun encodeNumber(value: Number, compactExponent: Boolean): String {
         return when (value) {
             is Byte, is Short, is Int, is Long -> value.toLong().toString()
             else -> {
@@ -197,7 +208,15 @@ object RecipeShareCodec {
                 if (d.isNaN() || d.isInfinite()) {
                     throw ConfigShareException("config share cannot contain NaN or Infinity.")
                 }
-                val plain = BigDecimal.valueOf(d).stripTrailingZeros().toPlainString()
+                val decimal = (if (compactExponent && value is BigDecimal) value else BigDecimal.valueOf(d)).stripTrailingZeros()
+                val exponent = decimal.precision() - decimal.scale() - 1
+                // Match the frozen desktop dictionaries for small spectral samples.
+                if (compactExponent && decimal.signum() != 0 && (exponent < -4 || exponent >= 16)) {
+                    val sign = if (exponent < 0) "-" else "+"
+                    return decimal.movePointLeft(exponent).toPlainString() + "e" + sign +
+                        kotlin.math.abs(exponent).toString().padStart(2, '0')
+                }
+                val plain = decimal.toPlainString()
                 if ('.' !in plain && 'e' !in plain && 'E' !in plain) "$plain.0" else plain
             }
         }

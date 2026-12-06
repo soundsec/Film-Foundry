@@ -6,6 +6,7 @@ quadrature in reaction extent. No per-second loop or display-side evolution.
 """
 from dataclasses import dataclass, replace
 import json
+from film_foundry.contracts.numeric_range import NumericRangeError
 import math
 import numpy as np
 from film_foundry.core.material_structure import StructureMaterial
@@ -46,7 +47,7 @@ class ReagentMaterial(StructureMaterial):
         for key, (_, low, high) in (MATERIAL_LIMITS | DYE_CHANNEL_LIMITS).items():
             value = getattr(self, key)
             if isinstance(value, bool) or not math.isfinite(value) or not low <= value <= high:
-                raise ValueError(f'{key} must be between {low} and {high}')
+                raise NumericRangeError(f'{key} must be between {low} and {high}', low, high)
 
 
 def empty(shape):

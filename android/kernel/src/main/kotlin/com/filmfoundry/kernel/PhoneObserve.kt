@@ -77,7 +77,10 @@ internal object PhoneObserve {
         // Spatial camera-light frames retain the existing per-frame capture path.
         val transport=retainTransport && sceneImage==null
         val base = working.clearBaseOpticalDensityRgb ?: fallbackBase
+        val direct = working.metadata["image_polarity"] == "undetermined"
+        val viewAsTransmission = positive(working) || direct
         val removeBaseDefault=when {
+            direct -> false
             !viewer && PhoneScanModels.desktopPrint(recipe) -> !positive(working)
             recipe[PhoneScanModels.OPTION]==PhoneScanModels.LEGACY -> true
             else -> PhoneScanDefaults.removeBase(positive(working),base)
@@ -111,7 +114,7 @@ internal object PhoneObserve {
             }
         }
         if(!transport) device?.apply(raw)
-        return Captured(samplingKey(recipe,transport),mode,width,height,raw,baseRaw,positive(working),removeBaseDefault,
+        return Captured(samplingKey(recipe,transport),mode,width,height,raw,baseRaw,viewAsTransmission,removeBaseDefault,
             com.filmfoundry.interchange.FilmRebateGeometry.gateRows(working.metadata,height),
             com.filmfoundry.interchange.FilmRebateGeometry.gateRows(working.metadata,width,columns=true),
             if (includeApertures && !lightTable) ScanPerforations.from(working.metadata,width,height) { y ->

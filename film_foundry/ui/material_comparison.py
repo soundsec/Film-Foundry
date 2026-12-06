@@ -8,6 +8,7 @@ from film_foundry.app.material_selection import peel_preview_roles
 from film_foundry.app.preview_budget import Priority, preview_budget
 from film_foundry.app.selection_preview import SelectionPreviewSession
 from film_foundry.core.file_cache import file_revision
+from film_foundry.ui.i18n import tr
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.preview_worker import notify_on_completion
@@ -40,10 +41,12 @@ class _DisplayedCell:
 
 
 def _render_pair(records, source, previous, control, neutral, edge):
-    session = SelectionPreviewSession(source=source, long_edge=edge, neutral_scan=neutral,
+    is_photo = source is not None and source != 'rgb1024'
+    target = True if is_photo else (source or 'color24')
+    session = SelectionPreviewSession(source=source if is_photo else None, long_edge=edge, neutral_scan=neutral,
                                       track_preset_revisions=True)
     try:
-        revision = session.check_source() if source else ('color24',)
+        revision = session.check_source() if is_photo else (target,)
         cells, images = [], []
         for record, old in zip(records, previous):
             control.check_cancel()
@@ -51,11 +54,11 @@ def _render_pair(records, source, previous, control, neutral, edge):
                 cells.append(old)
                 images.append(None)
                 continue
-            images.append(session.render(record, bool(source), control))
+            images.append(session.render(record, target, control))
             is_film = record['family'] == 'film'
             cells.append(_DisplayedCell(record, neutral if is_film else None, source, revision,
                                         session.reference_preset_revisions))
-        if source:
+        if is_photo:
             session.check_source()
         return cells, images
     finally:
@@ -65,7 +68,7 @@ def _render_pair(records, source, previous, control, neutral, edge):
 class MaterialComparison(LinkedComparison):
     render_finished = QtCore.Signal(object)
 
-    def __init__(self, parent, pinned, candidates, index, paths, *, use_photo, inverted, body, neutral=True):
+    def __init__(self, parent, pinned, candidates, index, paths, *, use_photo, inverted, body, neutral=True, target='color24'):
         super().__init__(parent)
         from film_foundry.ui.material_chooser import choice_name
         self.setWindowTitle(text('材料 A/B 对比', 'Compare materials A/B'))
@@ -99,9 +102,12 @@ class MaterialComparison(LinkedComparison):
         sources.addWidget(QtWidgets.QLabel(text('对照图', 'Reference image')))
         self.source = QtWidgets.QComboBox()
         self.source.addItem(text('合成色卡', 'Synthetic colour chart'), None)
+        self.source.addItem(tr("target.rgb1024"), "rgb1024")
         self.add_paths(paths)
         if paths and use_photo:
-            self.source.setCurrentIndex(1)
+            self.source.setCurrentIndex(self.source.findData(str(Path(paths[0]).resolve())))
+        elif target == 'rgb1024':
+            self.source.setCurrentIndex(self.source.findData(target))
         sources.addWidget(self.source, 1)
         self.previous = QtWidgets.QToolButton()
         self.next = QtWidgets.QToolButton()
@@ -186,7 +192,7 @@ class MaterialComparison(LinkedComparison):
         for path in paths:
             path = str(Path(path).resolve())
             if self.source.findData(path) < 0:
-                self.source.addItem(f'{self.source.count()} · {Path(path).name}', path)
+                self.source.addItem(f'{self.source.count() - 1} · {Path(path).name}', path)
                 self.source.setItemData(self.source.count()-1, path, QtCore.Qt.ItemDataRole.ToolTipRole)
 
     def inspect_scene(self,path):

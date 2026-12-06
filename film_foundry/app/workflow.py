@@ -51,7 +51,7 @@ from film_foundry.core.io_utils import (
     save_image_bundle,
     scan_output_stem,
 )
-from film_foundry.core.negative_io import has_formed_film_rebate, load_developed_medium_for_scan
+from film_foundry.core.negative_io import companion_observation_fields, load_developed_medium_for_scan
 from film_foundry.core.latent_io import (
     LATENT_SUFFIX,
     latent_identity_from_film,
@@ -868,6 +868,8 @@ def recipe_share_payload(config: DarkroomConfig) -> dict[str, object]:
         config=condition_driven_config(config)
     data = asdict(config)
     data["process_control_mode"] = process_control_mode
+    if not config.chemistry.legacy_optical_artifacts:
+        data["chemistry"].pop("legacy_optical_artifacts")
     if config.chemistry.exposure_occlusion_insect_size == 'normal':
         data['chemistry'].pop('exposure_occlusion_insect_size')
     if config.chemistry.exposure_occlusion_insect_shape is None:
@@ -911,7 +913,8 @@ def encode_recipe_share(config: DarkroomConfig) -> str:
 
 def config_from_share_code(text: str) -> DarkroomConfig:
     """Rebuild a recipe from parameter values in the share code."""
-    return DarkroomConfig.from_dict(decode_config_share(text))
+    from film_foundry.app.preset_validation import checked_config
+    return checked_config(decode_config_share(text))
 
 
 def recommended_standard_develop_preset(config: DarkroomConfig) -> str:
@@ -985,9 +988,14 @@ def _transmission_inputs(path, config, raw_sidecar, source_kind, collect, includ
 def _observe_transmission_raw(
     path: Path, config: DarkroomConfig, interpretation: str, preview_long_edge: int | None = None,
     *, raw_sidecar, reference, include_preview=True, preview_session=None, alternate_edge=None, revision=None,
+    medium_polarity=None,
 ):
     apply_optical_observation_snapshot(config, scanner_raw_optical_observation_from_sidecar(raw_sidecar))
     source_kind = transmission_raw_source_kind(path, raw_sidecar)
+    if medium_polarity is None and raw_sidecar:
+        recorded = raw_sidecar.get('developed_medium')
+        if isinstance(recorded, dict):
+            medium_polarity = recorded.get('image_polarity')
     collect = reference is None or config.scanner.include_clear_base_border
     def load(edge, other):
         return _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, other)
@@ -1008,6 +1016,7 @@ def _observe_transmission_raw(
                              and config.scanner.include_clear_base_border and border_samples is not None else None),
         source_path=path,
         raw_source_kind=source_kind,
+        medium_polarity=medium_polarity,
     )
     if reference is not None and scanned.metadata.get('base_balance_source')=='known_base_transmittance':
         scanned.metadata['base_balance_source']='recorded_clear_base'
@@ -1076,9 +1085,11 @@ def observe_medium_file(
         return scanned,'image_rgb',path,preview
     scanner_raw_path = transmission_raw_path_for_medium(path)
     use_companion = scanner_raw_path.exists() and config.scanner.spectral_observation_profile is None
+    medium_polarity = None
     if use_companion and path.suffix.lower() == ".npz" and path.is_file():
         # A captured raster cannot relight the holes or meter the photographed gate.
-        use_companion = not has_formed_film_rebate(path)
+        formed_rebate, medium_polarity = companion_observation_fields(path)
+        use_companion = not formed_rebate
     if use_companion:
         revision, sidecar = preview_session.scan_sidecar(scanner_raw_path) if preview_session else (None, load_scanner_raw_sidecar(scanner_raw_path))
         reference=scanner_raw_base_reference(sidecar)
@@ -1088,7 +1099,8 @@ def observe_medium_file(
             _workflow_stage(control,"scan","scanning")
             return _observe_transmission_raw(scanner_raw_path,config,interpretation,preview_long_edge,
                                              raw_sidecar=sidecar,reference=reference,include_preview=include_preview,
-                                             preview_session=preview_session,alternate_edge=alternate_edge,revision=revision)
+                                             preview_session=preview_session,alternate_edge=alternate_edge,revision=revision,
+                                             medium_polarity=medium_polarity)
     if path.suffix.lower() != ".npz":
         raise ValueError(
             f"不支持的扫描来源：{path}。请选择介质 .npz 或受支持的图像文件，不要选择 sidecar .json。"

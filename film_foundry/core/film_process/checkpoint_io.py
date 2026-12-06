@@ -150,6 +150,8 @@ def load_checkpoint(path):
         metadata = _header(archive)
         # Historical checkpoints formed their wet-contact history in FP64.
         metadata['config'].setdefault('processing',{}).setdefault('contact_precision','float64')
+        # An in-progress frame keeps the optical rules it started with.
+        metadata['config'].setdefault('chemistry', {}).setdefault('legacy_optical_artifacts', True)
         latent = unpack_state(archive, metadata.pop('latent'), 'latent_')
         state = unpack_state(archive, metadata.pop('state'), 'current_')
         if metadata['kind'] in (KIND_V2,KIND_V3,KIND_V4,KIND_V5):

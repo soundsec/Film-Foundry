@@ -28,7 +28,9 @@ def load_settings():
         defaults.update({k: v for k, v in value.items() if k in defaults})
     if defaults['import_selection'] not in ('ask', 'select', 'skip'):
         defaults['import_selection'] = 'ask'
-    if defaults['material_preview_source'] not in ('color24', 'photo'):
+    if defaults['material_preview_source'] == 'rgb4096':
+        defaults['material_preview_source'] = 'rgb1024'
+    if defaults['material_preview_source'] not in ('color24', 'rgb1024', 'photo'):
         defaults['material_preview_source'] = 'color24'
     if defaults['compute_backend'] not in ('cpu', 'auto', 'cuda', 'opencl'):
         defaults['compute_backend'] = 'cpu'
@@ -53,7 +55,7 @@ def initialize_compute(values=None):
 def save_settings(value):
     if value.get('import_selection', 'ask') not in ('ask', 'select', 'skip'):
         raise ValueError('Unknown import selection preference')
-    if value.get('material_preview_source', 'color24') not in ('color24', 'photo'):
+    if value.get('material_preview_source', 'color24') not in ('color24', 'rgb1024', 'photo'):
         raise ValueError('Unknown material preview source')
     if value.get('compute_backend', 'cpu') not in ('cpu', 'auto', 'cuda', 'opencl'):
         raise ValueError('Unknown desktop compute backend')

@@ -40,6 +40,7 @@ def _restore_controls(owner, previous):
 class FilmWorkspaceFiles(MaterialWorkspaceFiles):
     def __init__(self, owner):
         super().__init__(owner)
+        self.unrecorded_presets = {}
         self.source_names = {}
 
     def title(self):
@@ -127,5 +128,8 @@ class FilmWorkspaceFiles(MaterialWorkspaceFiles):
             raise
         finally:
             owner._auto_preview_ready = ready
+        # Historical portable packages have effective parameters but no catalogue identities.
+        self.unrecorded_presets = {kind: getattr(owner, kind + '_preset').get()
+                                   for kind in ('film','develop','scanner') if not workspace.session.get('presets', {}).get(kind)}
         owner.edit_tools.initialize()
         owner._preview_edited()

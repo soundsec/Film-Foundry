@@ -56,6 +56,14 @@ Download the portable package from GitHub Releases, extract it, and **keep the e
 ### 1. Gallery entry, onboarding, and specialty workflows
 
 - **Start in the gallery**: Import individual files or register source folders (indexed in place without moving originals). Double-click any item for read-only high-resolution viewing, ratings, favorites, and related-artifact inspection; select one or more images and click **Choose material, create work…** to open a workspace. All workspaces and full editors switch inside one main window while preserving drafts.
+- **Add photos to the current work** with **Add photos…** above the preview. Select photos in the library, then click **Add to current work**. For other files, use **Import…**, then select them. Double-click a thumbnail to return to the large preview.
+- **Share a darkroom setup** via **Materials & presets → Save and share darkroom preset…**. Send the single `.ffroom` file. Select your own photos in the library, choose **Start from preset… → Import preset…**, compare presets on the same photo, then click **Create work with this preset**. Installed presets appear in the sidebar. Open a 0.5.0 film workspace to export its setup.
+- **Exposure optics** on the exposure page controls the halation threshold, strength and edge compensation, emulsion MTF and digital artifact suppression. Principle mode uses the stock’s optical parameters. Choose black-and-white negative mode under **Material & format**. Adjust random bath variation under **Development → Process controls**.
+
+When a numeric value can be repaired, review the field, original value and proposed default or limit. Choose **Use corrections and continue** to import the corrected copy, or cancel to keep your current work. Unknown fields and unsupported format versions block the entire import. If a named base preset is missing, install it locally and import again. Partial recipes may contain only the selected settings.
+
+**Compatibility**　Desktop photo work requires support for the saved process and its named base presets. Locate any external leak mask locally. To transfer the original photos as well, share the complete film work package.
+
 - **First darkroom walkthrough**: On first launch, click **Start walkthrough** in the gallery to step through selection, exposure, development, scanning, and saving on a bundled sample photo. Confirmed parameter edits refresh the sample automatically (or click **Update sample**). Reopen anytime via **Tools → First Darkroom Workflow…**.
 - **Drag-and-drop & filters**: An empty gallery offers direct buttons for **Import photos… / Open negative or latent… / Electronic roll darkroom…**, or drop local photos, NPZ files, result records, or folders directly (folders index recursively in the background; open `.fffilm` / `.ffworkspace` directory bundles via *Open existing work…*). Detailed type, family, origin, and rating filters collapse under **Filters**, and batch actions appear once items are selected.
 - **Shared toolbar & contextual guide**: Work, File, Materials & presets, FFC2 share codes, and Tools sit on the left; **Settings** and **? Page guide** (`F1`) stay pinned on the right to summarize your source, editable stages, output settings, or completed steps with direct jump buttons.
@@ -66,9 +74,10 @@ Download the portable package from GitHub Releases, extract it, and **keep the e
 
 ### 2. Material chooser, three-scene A/B comparison, and favorites
 
-Click **Choose material, create work…** or **Current material → Change…** on the film page to pick a family and preset (spanning 16 daily film stocks and 32 presets across seven experimental material families; see the [Material, Development, and Scanner Catalog](#presets)), with search and filters for polarity, category (Color, B&W, Special), and origin. Selecting a film stock pairs its recommended development and scanner presets automatically, and the material editor's **Build material…** provides panchromatic, orthochromatic, and blue-sensitive B&W templates.
+Click **Choose material, create work…** or **Current material → Change…** on the film page to pick a family and preset (spanning 17 daily film stocks and 32 presets across seven experimental material families; see the [Material, Development, and Scanner Catalog](#presets)), with search and filters for polarity, category (Color, B&W, Special), and origin. Selecting a film stock pairs its recommended development and scanner presets automatically, and the material editor's **Build material…** provides panchromatic, orthochromatic, and blue-sensitive B&W templates.
 
-- **Reference previews & exposure inversion**: Compare presets on either the **synthetic color chart** or your **first source photograph** (240 px long edge, fixed seed; default combinations hit the **94 bundled factory previews** immediately while custom combinations render in the background). **Invert exposure** above the preview starts off; enabling it inverts RGB channels prior to material exposure—useful for contact-printing positive digital photos onto negative-working paper, cyanotype, or Pt/Pd—and carries into the created workspace. On peel-apart stocks, switch the preview among **receiver print**, **peeled donor**, and (for silver positive/negative pairs) **cleared negative**.
+- Open **Darkroom presets…** below the material families to create work with the selected photos. **Pin as A** and **Compare A/B…** sit beside the selected material preview. The 1024-colour chart has red and green at the top corners, blue and black at the bottom corners, and white in the centre.
+- **Reference previews & exposure inversion**: Compare presets on either the **24-colour chart**, **1024-colour gradient grid** or **first source photograph** (240 px long edge, fixed seed; the 24-colour chart uses the **94 bundled factory previews** for default combinations; the 1024-colour grid renders on demand). **Invert exposure** above the preview starts off; enabling it inverts RGB channels prior to material exposure—useful for contact-printing positive digital photos onto negative-working paper, cyanotype, or Pt/Pd—and carries into the created workspace. On peel-apart stocks, switch the preview among **receiver print**, **peeled donor**, and (for silver positive/negative pairs) **cleared negative**.
 - **Pinned A/B & three-scene view**: Select a stock and click **Pin as A**, then pick another and click **Compare A/B…** to render matched 640 px references (film defaults to neutral scan or neutral light table, with a toggle for **Recommended pairing**). Click **Three-scene view** to compare **portrait, landscape, and architecture** scenes simultaneously (each row accepts a custom photo), open any pair for synchronized zoom/pan/region inspection, and click **Select B** to return and apply.
 - **Disk thumbnail cache**: Chooser and gallery thumbnails cache locally in SQLite (up to 128 MiB / 2048 entries, LRU eviction) across restarts. Clear anytime under **Settings → Cache & Info → Clear disk thumbnails** without touching originals, media, or saved work.
 - **Favorites & recent**: Filter choosers by **All / Favorites / Recent** (up to 512 favorites and 40 recent confirmations, stored by stable ID independent of UI language).
@@ -207,6 +216,12 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
 
 ## Saving Work, Automatic Recovery, and Preset Sharing
 
+In **Share presets**, select entries and choose **Copy offline short code**. A complete code of up to 400 characters copies directly. For longer recipes, choose Film, Process or Scan and copy one stage at a time. The recipient can paste any stage into **Enter share code** and save or apply it independently. Film includes selected exposure and rebate settings. Process includes selected bath solutions. If a single stage exceeds 400 characters, save that stage as an `.ffc2` file.
+
+`share-config shorten file.ffc2` prints the full short code or lists the stage lengths. Use `--stage develop` to get the process code, or add `--save-ffc2 process.ffc2` to save that stage. Use `film` or `scanner` for the other stages. Run `share-config expand CODE` to recover the FFC2 carried by that code.
+
+**Compatibility**　Both clients need FFS1 support. Send the full FFC2 to older clients. Copy the characters verbatim and preserve their original forms.
+
 ### Manual saves, crash recovery, and fault logs
 
 - **Manual saves**: Portable film workspaces, electronic rolls, staged development checkpoints, and `.ffworkspace` material directories each serve distinct stages; saving parameters and source references does not save mid-bath chemical states.
@@ -240,11 +255,11 @@ Under **Materials & presets → Preset library**, you can search and filter mate
 
 ## Material, Development, and Scanner Catalog
 
-Desktop and mobile share **16 everyday film stocks**. The desktop workbench also offers **5 daily development programs**, **5 daily scanner presets**, and **32 presets** across seven non-film material families. Enable **Show more film variants / style variants / bath recipes** for all 21 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
+Desktop and mobile share **17 everyday film stocks**. The desktop workbench also offers **5 daily development programs**, **5 daily scanner presets**, and **32 presets** across seven non-film material families. Enable **Show more film variants / style variants / bath recipes** for all 22 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
 
-| Film category | Daily stocks (16) |
+| Film category | Daily stocks (17) |
 | --- | --- |
-| Negative · Color | Clear Modern, Warm Consumer, Vivid Balanced, Soft Shoulder Portrait |
+| Negative · Color | Clear Modern, Warm Consumer, Vivid Balanced, Soft Shoulder Portrait, Blue Phoenix · HARMAN Phoenix II D55 |
 | Negative · B&W | Fine Grain, Documentary Midtone, High Contrast (CLI key `monochrome_push`) |
 | Negative · Special | Cyan Shadow Warm Highlight, B&W negative · Orthochromatic response, B&W negative · Blue-sensitive response |
 | Reversal · Color | Standard Reversal, Vivid |

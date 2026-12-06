@@ -975,7 +975,10 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         }
         if (scan) {
             clearScanSessions()
-            inversionMode.setSelection(0);baseMode.setSelection(0)
+            val imported = section(base, "scanner")
+            fun choice(key: String) = when (imported[key]) { true -> 1; false -> 2; else -> 0 }
+            inversionMode.setSelection(choice("invert_transmission"))
+            baseMode.setSelection(choice("remove_base_mask"))
             scannerOverlay=emptyMap();manual.isChecked=false
             finish.setSelection(3);brightnessOverride=false;brightness.progress=40;updateGainReadout()
             scanner.setSelection(0);grid.setText(section(base,"scanner")["scan_grid_long_edge"]?.toString().orEmpty())

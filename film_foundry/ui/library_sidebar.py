@@ -52,6 +52,13 @@ class LibrarySidebar(QtWidgets.QWidget):
         for record in values['recent_work']:
             item=QtWidgets.QTreeWidgetItem(recent,[record['label']]);item.setToolTip(0,record['path']);item.setData(0,QtCore.Qt.ItemDataRole.UserRole,('work',record))
             self.decorate(item,sidebar_entry('work',record['path'],values))
+        if self.library.from_preset:
+            from film_foundry.app.darkroom_preset import library_directory
+            presets = QtWidgets.QTreeWidgetItem(self.tree, [text('暗房预设', 'Darkroom presets')])
+            for path in sorted(library_directory().glob('*.ffroom')):
+                item = QtWidgets.QTreeWidgetItem(presets, [path.stem])
+                item.setData(0,QtCore.Qt.ItemDataRole.UserRole,('preset', str(path)))
+            presets.setExpanded(True)
         folders=QtWidgets.QTreeWidgetItem(self.tree,[text('来源文件夹','Source folders')])
         from pathlib import Path
         known=set(values['source_folders'])
@@ -83,7 +90,7 @@ class LibrarySidebar(QtWidgets.QWidget):
 
     def management_menu(self,item):
         value=item.data(0,QtCore.Qt.ItemDataRole.UserRole) if item else None
-        if not value or (value[0]=='folder' and not value[1]):return None
+        if not value or value[0]=='preset' or (value[0]=='folder' and not value[1]):return None
         kind,data=value
         path=data['path'] if kind=='work' else data if kind=='folder' else None
         locked=bool(data.property('navigationLocked')) if kind=='live' else bool(sidebar_entry(kind,path).get('locked'))
@@ -138,6 +145,7 @@ class LibrarySidebar(QtWidgets.QWidget):
         if not value:return
         kind,data=value
         if kind=='folder':self.library.folder_filter=data;self.library.refresh()
+        elif kind=='preset':self.library.choose_preset(data)
         elif kind=='work' and self.open_work:self.open_work(data['path'],data['kind'])
         elif kind=='live':data._workspace_host.setCurrentWidget(data)
 

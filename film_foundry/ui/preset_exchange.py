@@ -1,5 +1,6 @@
 """Selection UI over the portable preset application service."""
 from copy import deepcopy
+from film_foundry.ui.preset_repair import reviewed
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.workflow_text import film_group_label
@@ -64,6 +65,8 @@ class SharePresetsDialog(QtWidgets.QDialog):
         layout.addWidget(self.code);self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
         bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
         self.copy_button=QtWidgets.QPushButton(text('复制分享码','Copy code'));self.copy_button.clicked.connect(self.copy_code);bar.addWidget(self.copy_button)
+        self.short_button=QtWidgets.QPushButton(text('复制离线短码','Copy offline short code'))
+        self.short_button.clicked.connect(self.copy_short_code);bar.addWidget(self.short_button)
         save=QtWidgets.QPushButton(text('保存分享文件…','Save share file…'));save.clicked.connect(self.save_code);bar.addWidget(save)
         bar.addStretch();close=QtWidgets.QPushButton(text('关闭','Close'));close.clicked.connect(self.reject);bar.addWidget(close)
         for check in self.checks:check.toggled.connect(self.refresh)
@@ -78,6 +81,41 @@ class SharePresetsDialog(QtWidgets.QDialog):
             self.code.setPlainText(code);self.status.setText(text(f'{len(selected)} 项 · 不含图像、输出位置或运行质量设置',f'{len(selected)} entries · No images, output location or runtime quality'))
         except (ValueError,TypeError) as exc:self.code.clear();self.status.setText(str(exc))
         self.copy_button.setEnabled(bool(self.code.toPlainText()))
+        self.short_button.setEnabled(self.copy_button.isEnabled())
+
+    def copy_short_code(self):
+        try:
+            parts = exchange.social_shares(self.code.toPlainText())
+        except (ValueError, TypeError) as exc:
+            self.status.setText(str(exc))
+            return
+        names = {'film': text('胶卷', 'Film'), 'develop': text('冲洗', 'Process'),
+                 'scanner': text('扫描', 'Scan'), 'all': text('完整配方', 'Full recipe')}
+        part = parts[0]
+        if part.stage != 'all':
+            choices = []
+            for item in parts:
+                action = (text('复制', 'Copy') if item.fits else text('保存此项文件', 'Save stage file'))
+                choices.append(f'{names[item.stage]} · {len(item.short)} · {action}')
+            choice, ok = QtWidgets.QInputDialog.getItem(
+                self, text('按工序分享', 'Share by stage'),
+                text('完整码超过 400 字符。选择一个可独立导入的工序。', 'Full code exceeds 400 characters. Choose a stage to share independently.'),
+                choices, 0, False)
+            if not ok:
+                return
+            part = parts[choices.index(choice)]
+        if not part.fits:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, names[part.stage], f'{part.stage}.ffc2', 'FFC2 (*.ffc2)')
+            if path:
+                from film_foundry.core.atomic_io import atomic_write_bytes
+                try:
+                    atomic_write_bytes(path, part.full.encode('utf-8'))
+                    self.status.setText(text('已保存', 'Saved') + ' · ' + names[part.stage])
+                except OSError as exc:
+                    self.status.setText(str(exc))
+            return
+        QtWidgets.QApplication.clipboard().setText(part.short)
+        self.status.setText(text('已复制', 'Copied') + f' · {names[part.stage]} · {len(part.short)}')
 
     def copy_code(self):
         QtWidgets.QApplication.clipboard().setText(self.code.toPlainText())
@@ -225,29 +263,21 @@ class PresetLibrary(QtWidgets.QWidget):
             can_apply=self.can_apply,on_saved=self.received,keep=keep))
 
     def receive(self):
-        value,ok=QtWidgets.QInputDialog.getMultiLineText(self,text('输入分享码','Enter share code'),'FFC2:')
+        value,ok=QtWidgets.QInputDialog.getMultiLineText(self,text('输入分享码','Enter share code'),'FFC2 / FFS1')
         if ok and value.strip():
-            try:self.receive_items(exchange.read_items(value))
+            try:
+                items = reviewed(self, lambda plan: exchange.read_items(value, repairs=plan))
+                if items is not None:
+                    self.receive_items(items)
             except (ValueError,TypeError) as exc:self.status.setText(str(exc))
 
     def import_file(self):
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,text('导入预设','Import preset'),'','Presets (*.ffc2 *.txt *.json)')
         if not path:return
         try:
-            from pathlib import Path
-            import json
-            content=Path(path).read_text(encoding='utf-8-sig')
-            if content.lstrip().startswith('FFC2:'):items=exchange.read_items(content)
-            else:
-                data=json.loads(content)
-                if not isinstance(data,dict):raise ValueError(text('预设必须是对象','Preset must be an object'))
-                if data.get('kind')=='film_foundry_bath_solution':items=[exchange.read_preset(path,'solution')]
-                else:
-                    if 'chemistry' in data:data['develop']=data.pop('chemistry')
-                    items=exchange.split_recipe(data,Path(path).stem)
-                    items.extend(exchange.solution_items(data.get('develop',{})))
-            if not items:raise ValueError(text('文件没有可接收的预设','No supported presets in file'))
-            self.receive_items(items)
+            items = reviewed(self, lambda plan: exchange.import_file_items(path, repairs=plan))
+            if items is not None:
+                self.receive_items(items)
         except (ValueError,TypeError,OSError) as exc:self.status.setText(str(exc))
 
     def share(self):

@@ -196,6 +196,9 @@ def get_scan_pipeline(medium: DevelopedMedium) -> MediaPipeline:
         return _PIPELINES["reversal"]
     if key.endswith("_negative") or str(getattr(medium, "image_polarity", "")).lower() == "negative":
         return _PIPELINES["negative"]
+    if (key == "custom" and medium.image_polarity == "undetermined" and medium.view_mode == "transmissive"
+            and "transmission_scan" in medium.compatible_interpreters):
+        return _PIPELINES["reversal"]
     return _PIPELINES["unsupported"]
 
 

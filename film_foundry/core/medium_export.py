@@ -230,6 +230,8 @@ def _save_full_developed_medium_materials(
         material_key = "positive_path" if is_positive else "negative_path"
         visual_suffix = ".positive_visual.png" if is_positive else ".negative_visual.png"
         provenance_stage = "developed_positive_transparency" if is_positive else "developed_negative"
+        if negative.image_polarity == "undetermined":
+            provenance_stage = "developed_transmissive"
         provenance = provenance_payload(
             stage=provenance_stage,
             input_path=input_path,
@@ -299,7 +301,7 @@ def _save_full_developed_medium_materials(
                 negative.density_grain,
                 config.film,
                 material_base.parent / f"{material_base.name}_transparent_plate",
-                polarity="positive" if is_positive else "negative",
+                polarity=negative.image_polarity,
                 optical_density_rgb=negative.optical_density_rgb,
                 clear_base_optical_density_rgb=negative.clear_base_optical_density_rgb,
                 workers=(1 if config.processing.memory_budget_mb is not None else
@@ -405,7 +407,7 @@ def _save_full_developed_medium_materials(
                     negative,
                     config.film,
                     material_base.parent / f"{material_base.name}_layer_pack",
-                    polarity="positive" if is_positive else "negative",
+                    polarity=negative.image_polarity,
                     source_negative_path=negative_path,
                     scanner_raw_path=scanner_raw_path,
                     orange_preview_path=preview_path,

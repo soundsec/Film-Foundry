@@ -6,7 +6,9 @@
 
 Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作工具。曝光留下潜影，材料与药浴共同形成介质，灯台与扫描只读呈现最终成片。同一份材料可以尝试不同工艺，自由组合交叉冲洗、留银与冲洗事故。
 
-**桌面 0.5.0 · Android 0.2.0** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#v050)
+**当前公开下载 · 桌面 0.5.0 · Android 0.2.0** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#v050)
+
+[Windows 0.5.1 与 Android 0.2.1 候选更新说明](docs/CHANGELOG.md#patch051021)
 
 **下载**　[GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [百度网盘镜像](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh)（提取码 `u6fh`） · [Google Drive 镜像](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link)
 
@@ -27,7 +29,7 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 
 ## 桌面版
 
-从图库选一张照片进入工作台，可以在人像、风光和建筑三种场景中比较材料。内置 16 款日常胶片和 32 款单张材料预设。用试条和密度探针确定曝光，或打开涂层编辑器调整乳剂感色。
+从图库选一张照片进入工作台，可以在人像、风光和建筑三种场景中比较材料。内置 17 款日常胶片和 32 款单张材料预设。用试条和密度探针确定曝光，或打开涂层编辑器调整乳剂感色。
 
 ![桌面工作台](docs/images/desktop-0.5.0/workbench.zh.png)
 

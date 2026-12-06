@@ -288,11 +288,15 @@ def thumbnail(path):
 
 
 class DesktopLibrary(QtWidgets.QWidget):
-    def __init__(self,open_source,open_editor,return_workbench,parent=None,*,open_batch=None,open_roll=None,open_artifact=None,open_stack=None,print_asset=None,open_browser=None,open_settings=None,open_work=None,live_work=None,open_scan=None,create_work=None):
+    def __init__(self,open_source,open_editor,return_workbench,parent=None,*,open_batch=None,open_roll=None,open_artifact=None,open_stack=None,print_asset=None,open_browser=None,open_settings=None,open_work=None,live_work=None,open_scan=None,create_work=None,from_preset=None):
         super().__init__(parent)
         self.catalog=DesktopCatalog();self.open_source=open_source
         self.open_batch=open_batch;self.open_roll=open_roll
         self.create_work=create_work
+        self.from_preset = from_preset
+        self.append_callback = None
+        self.append_selection = {}
+        self.append_visible = set()
         self.open_artifact=open_artifact;self.open_stack=open_stack
         self.print_asset=print_asset
         self.open_browser=open_browser;self.folder_filter=''
@@ -435,6 +439,13 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.scan_version_button.failed.connect(self.status.setText)
         self.print_button=QtWidgets.QPushButton(text('印刷与制版','Print & plate studio'));bottom.addWidget(self.print_button)
         self.print_button.setVisible(print_asset is not None);self.print_button.clicked.connect(self.print_selected)
+        self.cancel_append = QtWidgets.QPushButton(text('取消追加', 'Cancel adding'))
+        self.cancel_append.clicked.connect(lambda: self.append_callback([]) if self.append_callback else None)
+        bottom.addWidget(self.cancel_append)
+        self.cancel_append.hide()
+        self.room_button = QtWidgets.QPushButton(text('从暗房预设开始…', 'Start from preset…'))
+        self.room_button.clicked.connect(lambda: self.choose_preset())
+        bottom.addWidget(self.room_button)
         self.start=QtWidgets.QPushButton(text('进入工作区','Open workspace'));self.start.setObjectName('primaryAction');self.start.clicked.connect(self.open_selected);bottom.addWidget(self.start)
         self.start.setToolTip(text('先选择材料及具体类型，再创建对应工作；多张图像使用同一份起始配置。','Choose a material and subtype before creating work. Multiple images share the starting configuration.'))
         self.grid.itemDoubleClicked.connect(lambda _:None if self.selection_button.isChecked() else self.browse_selected());self.grid.currentItemChanged.connect(self.selection_changed)
@@ -547,6 +558,42 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.roll_button.setVisible(darkroom);self.selection_changed()
         if darkroom and self.open_roll:self.open_roll()
 
+    def choose_preset(self, initial=None):
+        paths = self.photo_selection()
+        if not paths or self.append_callback:
+            self.status.setText(text('请先勾选用于试片的照片。', 'Select photos to preview the preset first.'))
+            return
+        self.from_preset(paths, initial)
+
+    def photo_selection(self):
+        entries = [item.data(QtCore.Qt.ItemDataRole.UserRole) for item in self.grid.selectedItems()]
+        if any('runs' in e or e.get('kind','source') not in ('source','scan','preview') for e in entries):
+            return []
+        return [e['path'] for e in entries]
+
+    def begin_append(self, callback):
+        self.clear_filters(collection=0)
+        self.grid.clearSelection()
+        self.append_callback = callback
+        self.append_selection.clear()
+        self.append_visible.clear()
+        self.set_selection_mode(True)
+        self.selection_button.setEnabled(False)
+        self.work_mode.setEnabled(False)
+        self.cancel_append.show()
+        self.selection_changed()
+
+    def hideEvent(self, event):
+        if self.append_callback:
+            self.append_callback = None
+            self.append_selection.clear()
+            self.append_visible.clear()
+            self.cancel_append.hide()
+            self.selection_button.setEnabled(True)
+            self.work_mode.setEnabled(True)
+            self.set_selection_mode(False)
+        super().hideEvent(event)
+
     def return_to_photos(self):
         blocker=QtCore.QSignalBlocker(self.work_mode)
         self.work_mode.setCurrentIndex(self.work_mode.findData('photos'))
@@ -570,8 +617,10 @@ class DesktopLibrary(QtWidgets.QWidget):
                 material_paths = imported.intersection(path_key(a['path']) for a in self.catalog.assets() if a['role'] != 'source')
                 collection = 1 if imported & material_paths else 0
                 select_paths = set()
-                if images and self._should_select_import(len(images)):
+                if images and not self.append_callback and self._should_select_import(len(images)):
                     select_paths = images
+                    collection = 2 if images & material_paths else 0
+                if self.append_callback:
                     collection = 2 if images & material_paths else 0
                 self.clear_filters(collection=collection, select_paths=select_paths)
                 self.sidebar.refresh()
@@ -632,6 +681,9 @@ class DesktopLibrary(QtWidgets.QWidget):
 
     def refresh(self,*_,select_paths=()):
         self.failed_thumbnails.clear()
+        if self.append_callback:
+            select_paths = set(self.append_selection) | set(select_paths)
+            self.append_visible.clear()
         previous=self.selected();identity=previous['id'] if previous else None
         selection={i.data(QtCore.Qt.ItemDataRole.UserRole)['id'] for i in self.grid.selectedItems()}
         entries=self.catalog.query(text=self.search.text(),favorites=self.favorites.isChecked(),relation=self.relation.currentData(),rating=self.minimum.currentIndex(),sort=self.sort.currentData(),
@@ -695,9 +747,26 @@ class DesktopLibrary(QtWidgets.QWidget):
         for i,button in enumerate(self.stars):button.set_marked(i<rating);button.setEnabled(selected is not None)
         favorite=bool(selected and selected['favorite']);self.heart.set_marked(favorite)
         self.heart.setEnabled(selected is not None);self.start.setEnabled(selected is not None)
+        paths = self.photo_selection()
+        self.room_button.setVisible(self.from_preset is not None and self.append_callback is None)
+        self.room_button.setEnabled(bool(paths))
         self.remove_button.setEnabled(count>0)
         self.manage_panel.setVisible(count>0 or self.selection_button.isChecked())
         self.status.setText(text('已选 {count} / {total} 项','{count} / {total} selected').format(count=count,total=self.grid.count()))
+
+        if self.append_callback:
+            checked = {}
+            for item in self.grid.selectedItems():
+                entry = item.data(QtCore.Qt.ItemDataRole.UserRole)
+                if 'runs' not in entry and entry.get('kind','source') in ('source','scan','preview'):
+                    checked[normcase(entry['path'])] = entry['path']
+            for key in self.append_visible - checked.keys():
+                self.append_selection.pop(key, None)
+            self.append_selection.update(checked)
+            self.append_visible = set(checked)
+            self.start.setText(text('追加到当前工作（{count}）', 'Add to current work ({count})').format(count=len(self.append_selection)))
+            self.start.setEnabled(bool(self.append_selection) and (not count or bool(paths)))
+            self.status.setText(text('勾选照片；图库外的照片请先点「导入…」。', 'Select photos. Use Import… for photos outside the library.'))
 
     def print_selected(self):
         entry=self.selected()
@@ -721,6 +790,13 @@ class DesktopLibrary(QtWidgets.QWidget):
         if entry:self._annotate_selection(favorite=not entry['favorite'] if favorite is None else favorite)
 
     def open_selected(self):
+        if self.append_callback:
+            paths = list(self.append_selection.values())
+            if paths and all(Path(p).is_file() for p in paths):
+                self.append_callback(paths)
+            else:
+                self.status.setText(text('源文件已移动或不存在','Source file moved or missing'))
+            return
         entry=self.selected()
         if entry:
             try:

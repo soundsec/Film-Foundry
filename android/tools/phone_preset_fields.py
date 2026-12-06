@@ -21,7 +21,7 @@ allowed = {
 }
 # Only fields already consumed by the independent phone runtime.
 allowed['film'].update({
-    'medium_family','medium_process','emulsion_mtf_strength','emulsion_blur_radius',
+    'spectral_exposure_profile','medium_family','medium_process','emulsion_mtf_strength','emulsion_blur_radius',
     'halation_strength','halation_threshold','halation_softness','halation_core_radius','halation_outer_radius',
     'halation_core_mix','halation_color','halation_peak_threshold','halation_area_suppression',
     'time_response','storage_history','reciprocity_response'})

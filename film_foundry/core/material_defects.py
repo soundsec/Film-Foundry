@@ -3,13 +3,14 @@
 Normalized sheet coordinates, finite footprints and local random generators;
 these are material/process inputs, never overlays on an observed RGB image.
 """
+from film_foundry.contracts.numeric_range import NumericRangeError
 import math
 import numpy as np
 
 
 def fraction(value, name):
     if not math.isfinite(value) or not 0 <= value <= 1:
-        raise ValueError(f"{name} must be finite and within [0,1]")
+        raise NumericRangeError(f"{name} must be finite and within [0,1]", 0, 1)
     return float(value)
 
 

@@ -77,7 +77,7 @@ def copy_public_docs(source: Path, target: Path) -> int:
         if path.is_file():
             (target/name).write_text(public_links(path.read_text(encoding="utf-8-sig")),encoding="utf-8",newline="\n")
     for image_folder in ("desktop-0.4.0", "mobile-0.1.0", "desktop-dev-2026-11-10",
-                         "desktop-0.5.0", "mobile-0.2.0", "examples-en"):
+                         "desktop-0.5.0", "desktop-0.5.1", "mobile-0.2.0", "examples-en"):
         image_source=source/"docs"/"images"/image_folder
         if not image_source.is_dir():
             continue

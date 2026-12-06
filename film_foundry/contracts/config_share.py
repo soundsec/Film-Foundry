@@ -13,6 +13,8 @@ import base64
 import json
 import zlib
 from collections.abc import Mapping
+from film_foundry.contracts.json_text import strict_json_loads
+from film_foundry.contracts import short_share
 
 from film_foundry.contracts.data_kernel import (
     CONFIG_SHARE_FIELDS,
@@ -94,17 +96,50 @@ def decode_config_share(text: object) -> dict[str, object]:
     envelope = decode_share_document(text)
     if envelope.get("kind") != CONFIG_SHARE_KIND:
         raise ValueError("This FFC2 document is a preset collection; open it in Materials & presets.")
-    if envelope.get("version") != CONFIG_SHARE_VERSION:
+    if type(envelope.get("version")) is not int or envelope["version"] != CONFIG_SHARE_VERSION:
         raise ValueError(f"unsupported config share version {envelope.get('version')!r}.")
+    if set(envelope) != {"kind", "version", "config"}:
+        raise ValueError("Invalid FFC2 recipe envelope fields")
     return _normalize_payload(envelope.get("config"))
 
 
 def decode_share_document(text: object) -> dict[str, object]:
     """Decode the bounded transport without guessing how a document is applied."""
+    return _parse_document(_document_bytes(text))
+
+
+def _parse_document(decoded: bytes) -> dict[str, object]:
+    try:
+        envelope = strict_json_loads(decoded.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("config share payload is not valid JSON.") from exc
+    if not isinstance(envelope, dict):
+        raise ValueError("config share envelope must be an object.")
+    return _jsonable(envelope)
+
+
+def offline_share_code(text: str) -> str:
+    """Repack the original document bytes, preserving both recipe and collection semantics."""
+    raw = _document_bytes(text)
+    _parse_document(raw)
+    return short_share.encode(raw)
+
+
+def full_share_code(text: str) -> str:
+    """Restore a self-contained FFC2 document for a receiver using an older client."""
+    raw = _document_bytes(text)
+    _parse_document(raw)
+    token = base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode("ascii").rstrip("=")
+    return CONFIG_SHARE_PREFIX + token
+
+
+def _document_bytes(text: object) -> bytes:
     source = str(text or "")
     if len(source) > _MAX_INPUT_CHARS:
         raise ValueError("config share payload is too large.")
     raw = "".join(source.split()).lstrip("\ufeff")
+    if raw.startswith(short_share.PREFIX):
+        return short_share.decode(raw)
     if raw.startswith("FFC1:"):
         raise ValueError(
             "preset-name share codes are not supported; share the JSON file "
@@ -136,10 +171,4 @@ def decode_share_document(text: object) -> dict[str, object]:
         if str(exc) == "config share payload is too large.":
             raise
         raise ValueError("config share payload is not valid compressed JSON.") from exc
-    try:
-        envelope = json.loads(decoded.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("config share payload is not valid JSON.") from exc
-    if not isinstance(envelope, dict):
-        raise ValueError("config share envelope must be an object.")
-    return _jsonable(envelope)
+    return decoded

@@ -506,6 +506,7 @@ def apply_density_grain(
     spatial_scale_factor: float = 1.0,
     development_override=None,
     local_response=None,
+    product_support=None,
     workers: int = 2,
 ) -> np.ndarray:
     """在密度域加入颗粒扰动，sigma_D 与 sqrt(D) 绑定。
@@ -848,12 +849,16 @@ def apply_density_grain(
                     interpolation=cv2.INTER_LINEAR,
                 )
                 formed_channel = density_cmy[..., channel]
+                if product_support is not None:
+                    resized_channel *= product_support[..., 0 if product_support.shape[-1] == 1 else channel]
                 resized_channel += formed_channel
                 np.maximum(resized_channel, 0.0, out=resized_channel)
                 resized_channel -= formed_channel
                 np.copyto(formed_channel, resized_channel)
             del resized_channel
         else:
+            if product_support is not None:
+                noise *= product_support
             noise += density_cmy
             np.maximum(noise, 0.0, out=noise)
             noise -= density_cmy
@@ -876,6 +881,8 @@ def apply_density_grain(
         # ``noise`` is already a private buffer when no resize is required.
         result = noise
 
+    if product_support is not None:
+        result *= product_support
     result += density_cmy
     np.maximum(result, 0.0, out=result)
     return result

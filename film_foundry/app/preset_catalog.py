@@ -9,6 +9,7 @@ CORE_FILM_PRESETS = frozenset({
     "clear_modern_negative",
     "warm_consumer_negative",
     "portrait_color_negative",
+    "harman_phoenix_ii_d55",
     "documentary_bw_negative",
     "vivid_balanced_negative",
     "cyan_shadow_warm_highlight_negative",

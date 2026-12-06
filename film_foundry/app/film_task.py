@@ -11,7 +11,7 @@ import numpy as np
 
 from film_foundry.app.catalog_assets import import_record, path_key
 from film_foundry.core.atomic_io import strict_json_load, strict_json_loads
-from film_foundry.core.latent_io import LATENT_JSON_KEY, LATENT_KIND, LATENT_STAGE
+from film_foundry.core.latent_io import LATENT_JSON_KEY, LATENT_KIND, LATENT_STAGE, restore_latent_material_identity
 
 
 def _metadata(path):
@@ -44,6 +44,8 @@ def film_task_context(path, catalog=None):
     path = Path(path).resolve()
     metadata = _metadata(path)
     kind = 'latent' if metadata.get('kind') == LATENT_KIND else 'medium'
+    if kind == 'latent':
+        restore_latent_material_identity(metadata)
     sidecar_path = path.with_suffix(path.suffix + '.json')
     sidecar = strict_json_load(sidecar_path) if sidecar_path.is_file() else {}
     if not isinstance(sidecar, dict):raise ValueError('Invalid film sidecar')

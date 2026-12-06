@@ -20,7 +20,7 @@ from film_foundry.model.config import DarkroomConfig
 
 
 LEGACY_PICKLE_ENV = "FILM_FOUNDRY_ALLOW_LEGACY_PICKLE"
-_film_rebate_cache = FileRevisionCache(32, include_sidecar=True)
+_observation_header_cache = FileRevisionCache(32, include_sidecar=True)
 _scan_layout_cache = FileRevisionCache(32)
 
 
@@ -159,17 +159,22 @@ def _read_developed_medium_metadata_from_npz(path: Path, archive=None) -> dict[s
 
 def has_formed_film_rebate(path: Path) -> bool:
     """Check the selected archive's gate geometry without loading its pixels."""
-    return _film_rebate_cache.get(path, _read_formed_film_rebate)
+    return companion_observation_fields(path)[0]
 
 
-def _read_formed_film_rebate(path: Path) -> bool:
+def companion_observation_fields(path: Path) -> tuple[bool, str | None]:
+    """Read gate presence and recorded polarity once per selected archive revision."""
+    return _observation_header_cache.get(path, _read_companion_observation_fields)
+
+
+def _read_companion_observation_fields(path: Path) -> tuple[bool, str | None]:
     from film_foundry.contracts.data_kernel import FORMED_FILM_REBATE_KEY
 
     descriptor = _read_developed_medium_metadata_from_npz(path)
     if not descriptor and path.with_suffix(path.suffix + ".json").is_file():
         # Legacy archives can carry their entire material descriptor in the sidecar.
         _, descriptor, _ = _load_medium_metadata(path)
-    return bool(descriptor.get(FORMED_FILM_REBATE_KEY))
+    return bool(descriptor.get(FORMED_FILM_REBATE_KEY)), descriptor.get("image_polarity")
 
 
 def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -205,8 +210,11 @@ def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
         elif "negative_scan" in compatible:
             polarity = "negative"
             kwargs["image_polarity"] = polarity
-    if polarity and polarity not in {"negative", "positive"}:
-        raise ValueError(f"{path} 中的 image_polarity 必须是 negative 或 positive。")
+    if polarity == "undetermined":
+        if compatible != ("transmission_scan",) or kwargs.get("view_mode") != "transmissive":
+            raise ValueError(f"{path}: undetermined film polarity requires direct transmission")
+    elif polarity and polarity not in {"negative", "positive"}:
+        raise ValueError(f"{path}: unsupported developed image polarity {polarity!r}")
     if polarity == "positive":
         kwargs.setdefault("medium_family", "film")
         kwargs.setdefault("medium_process", "slide")

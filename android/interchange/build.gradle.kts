@@ -22,7 +22,7 @@ dependencies {
 }
 
 tasks.processResources {
-    from("../../film_foundry/assets") { include("edge_sans.txt", "edge_rounded.txt", "date_segments.txt", "date_segments_narrow.txt", "harman_red_125_wedge.txt") }
+    from("../../film_foundry/assets") { include("share_bases_v1.txt", "edge_sans.txt", "edge_rounded.txt", "date_segments.txt", "date_segments_narrow.txt", "harman_red_125_wedge.txt") }
     from("../../third_party_licenses/ROBOTO_APACHE_2_0.txt") { into("filmfoundry-licenses") }
 }
 

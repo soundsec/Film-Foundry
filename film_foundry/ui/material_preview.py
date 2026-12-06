@@ -3,6 +3,7 @@ import copy
 from time import perf_counter
 import numpy as np
 
+from film_foundry.ui.i18n import tr
 from film_foundry.ui.preview_worker import PreviewWorker
 from film_foundry.app.preview_session import PreviewSession
 from film_foundry.ui.qt import QtCore, QtWidgets
@@ -27,6 +28,7 @@ class MaterialPreview(QtWidgets.QWidget):
         self.target = QtWidgets.QComboBox()
         for key,zh,en in [('color24','24 色测试卡','24 colour swatches'),('grayscale','灰阶 / 黑白位','Grayscale / endpoints'),('edges','边缘 / 分辨率','Edges / resolution')]:
             self.target.addItem(text(zh,en),key)
+        self.target.addItem(tr("target.rgb1024"), "rgb1024")
         if photo is not None:
             self.target.insertItem(1,text('来源照片（第一张）','Source photograph (first)'), 'photo')
         self.target.setToolTip(text('合成 sRGB 标靶，用于比较材料与扫描效果；不是实测校色卡。', 'Synthetic sRGB targets for material and scan comparisons, not a measured calibration chart.'))
@@ -70,6 +72,7 @@ class MaterialPreview(QtWidgets.QWidget):
         details = {
             'photo': (str(self.photo), str(self.photo)),
             'color24': ('24 个合成 sRGB 色块，包含肤色、自然色、饱和色及六级中性灰；不是实测校色卡。', '24 synthetic sRGB swatches: skin, natural and saturated colours plus six neutrals; not a measured calibration card.'),
+            'rgb1024': ('左上红、右上绿、左下蓝、右下黑，四角向中央白色渐变。32 × 32 个色块紧密排列。', 'Red and green at the top, blue and black at the bottom. All four corners blend into white at the centre of a 32 × 32 grid.'),
             'grayscale': ('连续渐变、21 级灰阶、0–12% 暗部与 88–100% 高光。用于观察黑白位、色偏、断层与宽容度。', 'Continuous ramp, 21 steps, 0–12% shadows and 88–100% highlights. Compare endpoints, casts, banding and latitude.'),
             'edges': ('斜边、同心环与变频线对，用于比较扩散、光晕、边缘变形与解析力。不是相机分辨率认证标靶。', 'Slanted edge, concentric rings and variable-frequency lines for spread, halation, deformation and detail comparisons; not a camera certification target.'),
         }

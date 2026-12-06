@@ -213,10 +213,14 @@ def _config_from_developed_medium_identity(negative: DevelopedNegative) -> Darkr
     config = DarkroomConfig()
     config.film.medium_family = str(getattr(negative, "medium_family", "film"))
     config.film.medium_process = str(getattr(negative, "medium_process", "negative"))
-    config.film.image_polarity = str(getattr(negative, "image_polarity", "negative"))
+    if negative.image_polarity in ("positive", "negative"):
+        config.film.image_polarity = negative.image_polarity
     config.film.film_base_density_rgb = (0.03, 0.03, 0.035) if str(getattr(negative, "base_type", "")) == "clear_base" else config.film.film_base_density_rgb
 
     interpreters = tuple(str(v) for v in getattr(negative, "compatible_interpreters", ()) or ())
+    if interpreters == ("transmission_scan",):
+        _align_interpreter_to_medium(config, negative)
+        return config
     if "positive_transparency_scan" in interpreters or (
         str(getattr(negative, "image_polarity", "")) == "positive"
         and str(getattr(negative, "view_mode", "")) == "transmissive"
@@ -297,7 +301,14 @@ def _align_interpreter_to_medium(config: DarkroomConfig, medium: DevelopedNegati
     # would silently white-balance a deliberately coloured material or scan.
     # Strength, percentiles and the user's enable switch remain explicit.
     config.scanner.scan_normalize_mode = "luma"
-    if key == "positive_transparency_scan":
+    if key == "transmission_scan":
+        config.scanner.remove_base_mask = False
+        config.scanner.invert_transmission = False
+        config.scanner.input_polarity = "uninterpreted"
+        config.scanner.output_polarity = "same_as_input"
+        config.scanner.target_medium_process = "transmissive"
+        config.scanner.scan_method = "direct_transmission"
+    elif key == "positive_transparency_scan":
         config.scanner.remove_base_mask = False
         config.scanner.invert_transmission = False
         config.scanner.scan_method = "positive_transparency"

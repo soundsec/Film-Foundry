@@ -27,7 +27,7 @@ from film_foundry.core.latent_io import load_exposed_latent, save_exposed_latent
 from film_foundry.core.negative_io import load_developed_medium_for_scan
 from film_foundry.core.preview import resize_to_long_edge
 from film_foundry.core.runtime_validate import _validate_output_runtime
-from film_foundry.core.scan_runtime import scan_negative
+from film_foundry.core.scan_runtime import scan_medium_direct
 from film_foundry.core.states import developed_medium_metadata
 from film_foundry.model.config import DarkroomConfig
 
@@ -258,6 +258,4 @@ def observe_master_frame(source: Path, index: int, config: DarkroomConfig | None
         raise ValueError('Optical frame identity or dimensions disagree with the master.')
     runtime = copy.deepcopy(config if config is not None else DarkroomConfig.from_dict(document['recipe']))
     runtime.scanner.scan_normalize = False
-    from film_foundry.core.engine import configure_scan_interpretation
-    configure_scan_interpretation(runtime,'positive' if medium.image_polarity == 'positive' else 'negative')
-    return scan_negative(medium,runtime)
+    return scan_medium_direct(medium, runtime, 'auto')

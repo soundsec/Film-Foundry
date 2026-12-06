@@ -40,7 +40,7 @@ class NpzMediumArchive : MediumArchive {
     /** Header-only inspection; callers must still validate numerical arrays when loading a medium. */
     fun developedHeader(raw: NpyValue): Map<String,Any?> {
         val metadata=jsonObject(mapOf(DataKernel.DEVELOPED_METADATA_KEY to raw),DataKernel.DEVELOPED_METADATA_KEY)
-        requireIdentity(metadata)
+        requireIdentity(metadata, developed = true)
         normalizeFrameIdentity(metadata)
         return metadata
     }
@@ -163,7 +163,7 @@ class NpzMediumArchive : MediumArchive {
         // The specialized validators below check finiteness together with their range.
         val optical = requireRgb(floatArray(opticalEntry, DataKernel.OPTICAL_DENSITY_KEY,checkFinite=false), nonNegative = true)
         val metadata = jsonObject(entries, DataKernel.DEVELOPED_METADATA_KEY)
-        requireIdentity(metadata)
+        requireIdentity(metadata, developed = true)
         normalizeFrameIdentity(metadata)
         val clear = entries[DataKernel.CLEAR_BASE_KEY]?.let { raw ->
             val array = floatArray(raw, DataKernel.CLEAR_BASE_KEY)
@@ -237,7 +237,7 @@ class NpzMediumArchive : MediumArchive {
     fun opticalEntries(archive: DevelopedOpticalArchive): Map<String, NpyValue> {
         val optical = requireRgb(archive.opticalDensityRgb, nonNegative = true)
         val metadata = archive.metadata.toMutableMap()
-        requireIdentity(metadata)
+        requireIdentity(metadata, developed = true)
         normalizeFrameIdentity(metadata)
         rejectCanonicalFullStamp(metadata)
         SpectralOptics.validateMedium(metadata, archive.spectralComponentAmounts, optical.shape, archive.spectralPostProcessDensityRgb)
@@ -323,10 +323,12 @@ class NpzMediumArchive : MediumArchive {
         return array
     }
 
-    private fun requireIdentity(metadata: Map<String, Any?>) {
+    private fun requireIdentity(metadata: Map<String, Any?>, developed: Boolean = false) {
         val polarity = metadata["image_polarity"]?.toString()?.trim()?.lowercase()
-        if (polarity == null || polarity !in DataKernel.POLARITY_VALUES) {
-            throw InterchangeException("image_polarity must be negative or positive.")
+        val direct = developed && polarity == "undetermined" && metadata["view_mode"] == "transmissive" &&
+            metadata["compatible_interpreters"] == listOf("transmission_scan")
+        if (!direct && (polarity == null || polarity !in DataKernel.POLARITY_VALUES)) {
+            throw InterchangeException("Unsupported medium polarity or transmission interpreter.")
         }
         val interpreters = metadata["compatible_interpreters"]
         if (interpreters !is List<*> || interpreters.isEmpty() || interpreters.any { it !is String || it.isBlank() }) {

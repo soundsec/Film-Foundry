@@ -37,7 +37,7 @@
 ### Home layout & roll loading
 
 - The Camera home screen separates **Loaded roll**, **Camera & capture settings**, and **Next-roll defaults**. The loaded roll displays its frozen stock, format, capacity, and progress. **ISO & shutter** controls subsequent sensor exposures without altering the film material. Next-roll defaults (grain, ageing, MTF softness, halation, sprockets, and factory edge lettering) freeze into a roll only when loaded.
-- The loader shows 16 daily stocks by default. Select **Show more stock variants** for all 21 regular stocks and variants. Negatives appear first, then reversals, each sorted into Color, B&W and Special.
+- The loader shows 17 daily stocks by default. Select **Show more stock variants** for all 22 regular stocks and variants. Negatives appear first, then reversals, each sorted into Color, B&W and Special.
 - The roll-loading dialog summarizes grain, ageing, and film-edge settings; **Adjust grain / ageing / film edges…** updates that summary without losing your chosen stock, format, or length.
 - Tap **?** in the landscape finder at any time to reopen the interactive control guide highlighting each available button in place.
 
@@ -50,6 +50,10 @@
 - **Grain, MTF, and halation**: Choose strength before loading (*Natural* keeps stock defaults; *Grain Off* disables both dye and silver grain). New rolls generate fine layer texture plus coarser partially correlated dye clouds, still modulated by bath conditions.
 
 ## Baths and recipes
+
+Under **Import & share recipes**, tap **Copy offline short code** or paste an FFC2 and choose **Shorten the pasted code**. When the full code exceeds 400 characters, choose Film, Process or Scan to copy independently. For example, paste just the process code, tap **Apply share code** and confirm the process entry. Exposure and rebate travel with Film. Bath solutions travel with Process. If a single stage exceeds 400 characters, save its `.ffc2` file. The recipient can use **Open recipe file** and apply it in the same way.
+
+**Compatibility**　Both clients need FFS1 support. Send the full FFC2 to older clients. Copy the characters verbatim and preserve their original forms.
 
 ### Preparation & recipe selection
 

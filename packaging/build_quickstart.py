@@ -21,7 +21,7 @@ GUIDES = {
     "zh": {
         "title": "第一张胶片扫描",
         "intro": "把 Windows 基础包完整解压到一个新文件夹，双击 FilmFoundry.exe 打开图库。",
-        "caption": "工作台顶部选择工序，右侧看预览，右下角执行并保存。",
+        "caption": "大图右上角点「追加照片…」，回图库勾选后点「追加到当前工作」。点「工作照片」查看全部照片，双击缩略图切换大图。",
         "steps": [
             ("选一张照片", "把照片拖入图库，选中缩略图，点「选材料，创建工作…」。想先用样图试一遍，可以在图库点「开始导览」。"),
             ("用自己的照片挑胶片", "选择一款彩色负片，把预览从色卡切到首张来源照片，再点「以此材料创建工作」。第一次可以沿用推荐的冲洗和扫描设置。"),
@@ -35,7 +35,7 @@ GUIDES = {
     "en": {
         "title": "Your first film scan",
         "intro": "Extract the Windows base ZIP into a new folder. Double-click FilmFoundry.exe to open the library.",
-        "caption": "Choose a stage at the top, preview on the right, then run the job at the lower right.",
+        "caption": "Click Add photos… above the preview, select library photos, then click Add to current work.",
         "steps": [
             ("Pick a photo", "Drag a photo into the library, select its thumbnail and click Choose material… to continue. To try a sample first, click Start tour in the library."),
             ("Choose a film stock", "Pick a color negative and switch the preview from the color chart to your first source photo. Click Create work with this material. Keep the suggested bath and scanner for your first run."),
@@ -75,13 +75,13 @@ def write_guide(lang, data, output):
     label(left, 41, "FILM FOUNDRY", "Helvetica-Bold", 12)
     pdf.setFont("Helvetica", 10)
     pdf.setFillColor(muted)
-    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.0")
+    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.1")
     pdf.setStrokeColor(HexColor("#BBAC8F"))
     pdf.line(left, height - 52, width - left, height - 52)
     label(left, 96, data["title"], heading, 33)
     paragraph(110, left, measure, data["intro"], 12, 16)
 
-    source = HERE.parent / "docs" / "images" / "desktop-0.5.0" / f"workbench.{lang}.png"
+    source = HERE.parent / "docs" / "images" / "desktop-0.5.1" / f"workbench.{lang}.png"
     with Image.open(source) as image:
         jpeg = BytesIO()
         image.convert("RGB").save(jpeg, "JPEG", quality=82, subsampling=0, optimize=True)

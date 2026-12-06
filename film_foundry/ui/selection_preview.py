@@ -6,6 +6,7 @@ from film_foundry.app.preview_budget import Priority, preview_budget
 from film_foundry.app.material_selection import peel_preview_roles
 from film_foundry.app.selection_preview import SelectionPreviewSession
 from film_foundry.app.control import CancelFlag, WorkflowCancelled, WorkflowControl
+from film_foundry.ui.i18n import tr
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
@@ -50,6 +51,7 @@ class SelectionPreview(QtWidgets.QWidget):
         layout=QtWidgets.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
         self.target=QtWidgets.QComboBox();self.target.addItem(text('合成色卡','Synthetic colour chart'),'color24')
         if source:self.target.addItem(text('当前照片' if bank!='material' else '来源照片（第一张）','Current photograph' if bank!='material' else 'Source photograph (first)'),True)
+        self.target.addItem(tr("target.rgb1024"), "rgb1024")
         layout.addWidget(self.target)
         self.invert_photo = QtWidgets.QCheckBox(text('曝光反相', 'Invert exposure'))
         self.invert_photo.setToolTip(text('在曝光前反转照片或色卡的 RGB 通道。', 'Invert the photograph or chart RGB channels before exposure.'))
@@ -70,17 +72,20 @@ class SelectionPreview(QtWidgets.QWidget):
         self.peel_view.hide()
         layout.addWidget(self.peel_view)
         self.peel_view.currentIndexChanged.connect(self.selection_changed)
-        note=QtWidgets.QLabel(text('参考流程示意 · 240 px','Reference process · 240 px'));layout.addWidget(note)
-        note.setToolTip(text('采用固定种子和标准工序。','Fixed seed and reference process.'))
-        scope=QtWidgets.QLabel(text('色卡或首张照片经所选材料曝光、处理后预览。','Preview the chart or first photograph exposed and processed with the selected material.') if bank=='material' else text('与当前其他参数组组合；采用后以工作预览为准。','Combined with the other current parameter banks; check the work preview after applying.'))
-        scope.setWordWrap(True);layout.addWidget(scope)
+        if bank != 'material':
+            note=QtWidgets.QLabel(text('参考流程示意 · 240 px','Reference process · 240 px'));layout.addWidget(note)
+            note.setToolTip(text('采用固定种子和标准工序。','Fixed seed and reference process.'))
+            scope=QtWidgets.QLabel(text('与当前其他参数组组合；采用后以工作预览为准。','Combined with the other current parameter banks; check the work preview after applying.'))
+            scope.setWordWrap(True);layout.addWidget(scope)
+            for widget in (note,scope):
+                widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Fixed)
         self.canvas=QtWidgets.QLabel(text('选择材料或预设以预览','Select a material or preset'))
         self.canvas.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter);self.canvas.setMinimumSize(160,100)
         self.canvas.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Expanding)
         layout.addWidget(self.canvas, 1)
         self.canvas.installEventFilter(self)
         self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
-        for widget in (self.target,note,scope,self.status):
+        for widget in (self.target,self.status):
             widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Fixed)
         self.canvas.setMaximumHeight(self.session.long_edge)
         choices.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
@@ -112,13 +117,14 @@ class SelectionPreview(QtWidgets.QWidget):
         # Reserving the thumbnail space prevents the list / scroll position
         # from jumping as individual images arrive.
         from film_foundry.ui.typography import ui_px
-        text_height = self.choices.fontMetrics().lineSpacing() * 3
+        lines = 4 if self.session.bank == 'material' else 3
+        text_height = self.choices.fontMetrics().lineSpacing() * lines
         height = max(136, self.choices.iconSize().height() + text_height + ui_px(14))
         cell_width = ui_px(148)
         if self.session.bank == 'material':
             width = max(1, self.choices.viewport().width())
-            visible = sum(not self.choices.item(i).isHidden() for i in range(self.choices.count()))
-            columns = max(1, min(visible, width // ui_px(134)))
+            # Filtering changes which slots are occupied, never their width.
+            columns = max(1, width // ui_px(134))
             # IconMode wraps when a cell ends exactly at the right edge.
             cell_width = max(1, (width - 1) // columns)
         grid = QtCore.QSize(cell_width, height)

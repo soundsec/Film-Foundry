@@ -27,6 +27,7 @@ from film_foundry.core.frame_identity import (
     normalize_frame_identity,
 )
 from film_foundry.model.config import FilmStockConfig
+from .media import chromogenic_base_type, normalized_process
 
 
 LATENT_SUFFIX = ".darkroom_latent.npz"
@@ -89,12 +90,33 @@ def unexposed_latent_like(state: FilmProcessState, *, validate_only=False, film_
     return blank
 
 
+def _snapshot_identity(values):
+    fields = ("medium_family", "medium_process", "image_polarity", "color_process",
+              "film_base_density_rgb", "clear_support_density_rgb")
+    return latent_identity_from_film(FilmStockConfig(**{k: values[k] for k in fields if k in values}))
+
+
+def restore_latent_material_identity(metadata):
+    """Recover chromogenic labels from the exposure-time snapshot, when present."""
+    snapshot = (MaterialSnapshot.from_value(metadata[MATERIAL_SNAPSHOT_KEY])
+                if MATERIAL_SNAPSHOT_KEY in metadata else None)
+    if snapshot is not None and normalized_process(snapshot.film.get("color_process")) == "chromogenic_monochrome":
+        values = snapshot.film
+        identity = _snapshot_identity(values)
+        metadata["color_system"] = identity["color_system"]
+        if "film_base_density_rgb" in values and "clear_support_density_rgb" in values:
+            metadata["base_type"] = identity["base_type"]
+    return snapshot
+
+
 def latent_identity_from_film(film: FilmStockConfig) -> dict[str, Any]:
     """Portable identity copied from an existing film stock, not a new schema."""
     polarity = str(film.image_polarity).strip().lower() or "negative"
     if polarity not in {"negative", "positive"}:
         raise ValueError(f"image_polarity must be negative or positive, got {polarity!r}")
-    mono = str(film.color_process).strip().lower() in {"bw", "black_white", "monochrome"}
+    color = normalized_process(film.color_process)
+    mono = color in {"bw", "black_white", "monochrome"}
+    chromogenic = color == "chromogenic_monochrome"
     if polarity == "positive":
         return {
             "medium_family": str(film.medium_family or "film"),
@@ -102,7 +124,7 @@ def latent_identity_from_film(film: FilmStockConfig) -> dict[str, Any]:
             "image_polarity": "positive",
             "view_mode": "transmissive",
             "base_type": "clear_base",
-            "color_system": "bw_silver" if mono else "positive_dye",
+            "color_system": "bw_silver" if mono else "monochrome_dye" if chromogenic else "positive_dye",
             "compatible_interpreters": ["positive_transparency_scan"],
         }
     return {
@@ -110,8 +132,8 @@ def latent_identity_from_film(film: FilmStockConfig) -> dict[str, Any]:
         "medium_process": str(film.medium_process or "negative"),
         "image_polarity": "negative",
         "view_mode": "transmissive",
-        "base_type": "clear_base" if mono else "orange_mask",
-        "color_system": "bw_silver" if mono else "color_negative_dye",
+        "base_type": "clear_base" if mono else chromogenic_base_type(film) if chromogenic else "orange_mask",
+        "color_system": "bw_silver" if mono else "monochrome_dye" if chromogenic else "color_negative_dye",
         "compatible_interpreters": ["negative_scan"],
     }
 
@@ -179,10 +201,7 @@ def latent_medium_metadata(
     if CASCADE_KEY in payload:
         payload[CASCADE_KEY] = validate_cascade(payload[CASCADE_KEY])
     if state.material_snapshot is not None:
-        source = state.material_snapshot.parameters()
-        native = FilmStockConfig(**{key: source[key] for key in (
-            "medium_family", "medium_process", "image_polarity", "color_process") if key in source})
-        payload.update(latent_identity_from_film(native))
+        payload.update(_snapshot_identity(state.material_snapshot.film))
         payload[MATERIAL_SNAPSHOT_KEY] = state.material_snapshot.as_dict()
     elif MATERIAL_SNAPSHOT_KEY in payload:
         raise ValueError("material_snapshot belongs to the latent state, not its identity")
@@ -309,8 +328,7 @@ def load_exposed_latent(
             layer_count = int(metadata.get("layer_count") or 0)
             if layer_count <= 0:
                 raise ValueError(f"{path} layer_count 必须是正整数。")
-            snapshot = (MaterialSnapshot.from_value(metadata[MATERIAL_SNAPSHOT_KEY])
-                        if MATERIAL_SNAPSHOT_KEY in metadata else None)
+            snapshot = restore_latent_material_identity(metadata)
             stack = snapshot.film.get("coating_stack") if snapshot is not None else None
             if stack is not None and stack.get("mode", "ordered") == "ordered":
                 ids = [row["id"] for row in stack["layers"] if row["kind"] == "emulsion"]

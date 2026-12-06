@@ -1860,7 +1860,10 @@ class DarkroomPanel:
         if not path:
             return
         try:
-            config = load_recipe_file(Path(path))
+            from film_foundry.ui.preset_repair import reviewed
+            config = reviewed(self.root.qt, lambda plan: load_recipe_file(Path(path), repairs=plan))
+            if config is None:
+                return
             self._apply_loaded_config(config)
             self.status.set(f"{tr('status.recipe_loaded')}: {Path(path).name}")
         except Exception as exc:

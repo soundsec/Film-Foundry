@@ -266,6 +266,38 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             copy("文件已导出，软件里的原件还在","File exported. The original in the app stays.")
         }
     }
+    private val exportRecipe = activity.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val full = preferences.getString("pending_stage_share", null)
+        preferences.edit().remove("pending_stage_share").apply()
+        if (uri != null && full != null) runCatching {
+            checkNotNull(activity.contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { it.write(full) }
+        }.onSuccess { status(copy("已保存工序配方", "Stage recipe saved")) }.onFailure { status(it.message.orEmpty()) }
+    }
+
+    private val importRecipe = activity.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runCatching {
+            val text = checkNotNull(activity.contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { reader ->
+                val output = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val n = reader.read(buffer)
+                    if (n < 0) break
+                    require(output.length + n <= 524288) { "Recipe file too large" }
+                    output.append(buffer, 0, n)
+                }
+                output.toString().trim()
+            }
+            PresetShareCodec.readCollection(text)
+            recipe.setText(text)
+            status(copy("文件已读入，点应用分享码选择工序。", "File loaded. Tap Apply share code to select the stage."))
+        }.onFailure { status(it.message.orEmpty()) }
+    }
+
+    private fun shareSocial(full: String) = shareSocialRecipe(activity, shell, full, { part ->
+        preferences.edit().putString("pending_stage_share", part.full).apply()
+        exportRecipe.launch("${part.stage}.ffc2")
+    }, status)
+
     private val selectedRoll=TextView(activity)
     private var developmentRoll: String?=null
     private var completedDevelopmentRoll: String?=null
@@ -540,8 +572,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             negativeViews.clear();opticalProxies.clear()
             status(copy("显示缓存已释放","Display cache cleared"))
         }
-        val sharing=shell.disclosure(configuration,"导入与分享配方","Import & share recipes","粘贴或复制 FFC2 分享码","Paste or copy an FFC2 share code",expanded=!preferences.getString("recipe_draft","").isNullOrBlank())
-        recipe.setSingleLine(true);recipe.setText(preferences.getString("recipe_draft",""));shell.field(sharing,recipe,copy("FFC2 配方分享码","FFC2 recipe share code"),copy("留空使用默认配方；不会覆盖已装卷或已冻结任务。","Blank uses defaults; loaded rolls and frozen tasks stay unchanged."))
+        val sharing=shell.disclosure(configuration,"导入与分享配方","Import & share recipes","粘贴 FFC2 分享码或 FFS1 离线短码","Paste an FFC2 or FFS1 offline code",expanded=!preferences.getString("recipe_draft","").isNullOrBlank())
+        recipe.setSingleLine(true);recipe.setText(preferences.getString("recipe_draft",""));shell.field(sharing,recipe,copy("配方分享码（FFC2 / FFS1）","Recipe share code (FFC2 / FFS1)"),copy("留空使用默认配方；不会覆盖已装卷或已冻结任务。","Blank uses defaults; loaded rolls and frozen tasks stay unchanged."))
         button(sharing,"应用分享码到当前配置","Apply share code") {
             runCatching {
                 if(com.filmfoundry.app.session.ExperimentalMaterialUnlock(activity).tryUnlock(recipe.text.toString())) {
@@ -556,7 +588,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     val collection = pasted.takeIf { it.isNotBlank() }?.let(PresetShareCodec::readCollection)
                     if (collection != null) {
                         recipe.setText(lastValidRecipeText)
-                        showRecipeCollection(activity, shell, collection) { selected ->
+                        showRecipeCollection(activity, shell, collection, pasted, ::shareSocial) { selected ->
                             val values = PresetShareCodec.apply(recipeInput.read(lastValidRecipeText), selected)
                             applySharedRecipe(values, RecipeShareCodec.encode(values), selected.map { it.kind }.toSet())
                         }
@@ -564,19 +596,32 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 }
             }.onFailure { status(it.message.orEmpty()) }
         }
-        button(sharing,"复制当前配置分享码","Copy current configuration share code") {
+        fun copyCurrentRecipe(short: Boolean) {
             runCatching {
                 val roll=(current ?: developmentRoll ?: scanResult?.sourceRollId)?.let(library::roll)
                 var values=readRecipe();if(roll != null) values=values+("film" to roll.filmRecipe)
-                values=stages.development(values,roll?.developRecipe.orEmpty());values=stages.observation(values,roll?.scannerRecipe.orEmpty())
-                val border = roll?.captureSettings?.get("film_border") ?: newFilmBorder(preferences.getString("load_format", "135") ?: "135", section(values, "film")["name"]?.toString() ?: "FILM FOUNDRY")
+                values=stages.development(values,roll?.developRecipe.orEmpty())
+                values=stages.observation(values,roll?.scannerRecipe.orEmpty(),includeOutput=false)
+                val border = roll?.captureSettings?.get("film_border") ?: shareFilmBorder(values)
                 values = values + ("film_border" to border)
                 require(section(values, "develop")["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
-                val code=RecipeShareCodec.encode(values)
-                (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2",code))
-                status(copy("配置分享码已复制","Configuration share code copied"))
+                val fullCode=if (short) RecipeShareCodec.encodeSocialRecipe(values) else RecipeShareCodec.encode(values)
+                if (short) shareSocial(fullCode) else {
+                    (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry",fullCode))
+                    status(copy("已复制 · ${fullCode.length} 字符","Copied · ${fullCode.length} characters"))
+                }
             }.onFailure { status(it.message.orEmpty()) }
         }
+        button(sharing,"复制当前配置离线短码","Copy offline short code") { copyCurrentRecipe(true) }
+        button(sharing,"打开配方文件…","Open recipe file…") { importRecipe.launch(arrayOf("*/*")) }
+        button(sharing,"缩短输入框里的分享码","Shorten the pasted code") {
+            runCatching {
+                val input = recipe.text.toString()
+                PresetShareCodec.readCollection(input)
+                shareSocial(input)
+            }.onFailure { status(it.message.orEmpty()) }
+        }
+        button(sharing,"复制当前配置分享码","Copy current configuration share code") { copyCurrentRecipe(false) }
         val recipeHelp=shell.disclosure(configuration,"配方支持与操作说明","Recipe support & help")
         button(recipeHelp,"查看本配方在手机版的支持情况","Phone support for this recipe") {
             runCatching {
@@ -690,6 +735,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         stages.useSharedRecipe(values, process = "develop" in kinds, scan = "scanner" in kinds)
         if (patterns != null) {
             preferences.edit().putString("film_factory_pattern_v1", patterns)
+                .putString("shared_border_load_format", preferences.getString("load_format", "135"))
                 .putString("film_edge_text", "").apply {
                     (border["enabled"] as? Boolean)?.let { putBoolean("film_rebate", it) }
                     (border["factory_marks"] as? Boolean)?.let { putBoolean("film_factory_marks", it) }
@@ -1430,6 +1476,19 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             }
         }.onFailure { status(it.message.orEmpty()) }
     }
+    private fun shareFilmBorder(values: Map<String, Any?>): Map<String, Any?> {
+        val format = preferences.getString("load_format", "135") ?: "135"
+        val imported = section(values, "film_border")
+        if (imported.isNotEmpty() && preferences.getString("shared_border_load_format", null) == format &&
+            preferences.getString("film_edge_text", "").isNullOrBlank() &&
+            (imported["enabled"] ?: true) == preferences.getBoolean("film_rebate", true) &&
+            (imported["factory_marks"] ?: true) == preferences.getBoolean("film_factory_marks", true)) {
+            val current = RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1", "{}").orEmpty())
+            if (RecipeJson.equivalent(current, FilmEdgeSettings.patterns(imported))) return imported
+        }
+        return newFilmBorder(format, section(values, "film")["name"]?.toString() ?: "FILM FOUNDRY")
+    }
+
     private fun newFilmBorder(format: String, materialLabel: String): Map<String, Any?> {
         val patterns = RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1", "{}").orEmpty())
         val name = preferences.getString("film_edge_text", "").orEmpty()

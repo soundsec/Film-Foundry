@@ -38,6 +38,7 @@ definitions = {
         ('monochrome_blue_sensitive_negative', '黑白负片 · 蓝敏响应', 'B&W negative · Blue-sensitive response'),
         ('clean_digital_like', '洁净宽容', 'Clean Latitude'),
         ('color_reversal_soft', '柔和宽容', 'Soft Latitude'),
+        ('harman_phoenix_ii_d55', '彩色负片 · 蓝凤凰（Phoenix II D55）', 'Color negative · Blue Phoenix (Phoenix II D55)'),
     ],
     "scanners": [
         ("neutral_scan", "中性扫描", "Neutral scan"),

@@ -37,7 +37,7 @@ class PresetCollection:
 
     def material_files(self,family):
         """Resolve only explicitly remembered material JSON references, never media."""
-        from film_foundry.core.atomic_io import strict_json_load
+        from film_foundry.app.preset_validation import material_file
         from film_foundry.app.material_selection import validate_selection
         values=self.read();records=[];seen=set()
         for identity in values.get('favorites',[])+values.get('recent',[]):
@@ -46,8 +46,7 @@ class PresetCollection:
                 if kind!=family or key in seen:continue
                 seen.add(key);path=Path(key)
                 if not path.is_absolute() or path.suffix.lower()!='.json' or path.stat().st_size>1024*1024:continue
-                value=strict_json_load(path)
-                if value.get('model')!='material_definition_v1' or value.get('family')!=family:continue
+                value=material_file(path,family)
                 record=validate_selection(dict(value,key=key));record['custom_name']=path.name;records.append(record)
             except (OSError,ValueError,TypeError,KeyError,AttributeError):continue
         return records

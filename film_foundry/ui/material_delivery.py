@@ -182,9 +182,11 @@ class MaterialDeliveryMixin:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, text('载入材料定义', 'Load material definition'), '', 'JSON (*.json)')
         if not path:return
         try:
-            from film_foundry.core.atomic_io import strict_json_load
-            data = strict_json_load(path)
-            if data.get('model') != 'material_definition_v1' or data.get('family') != self.kind:raise ValueError('Material definition belongs to another family')
+            from film_foundry.app.preset_validation import material_file
+            from film_foundry.ui.preset_repair import reviewed
+            data = reviewed(self, lambda plan: material_file(path, self.kind, repairs=plan))
+            if data is None:
+                return
             self.apply_material_definition(data['material'])
             self.status.setText(text('材料定义已载入', 'Material definition loaded'))
         except Exception as exc:self.status.setText(str(exc))

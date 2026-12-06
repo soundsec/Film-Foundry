@@ -23,7 +23,7 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
     val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(12),shell.dp(20),shell.dp(16)) }
     shell.note(panel,"新卷可保留完整片边；厂印随材料与冲洗形成。","New rolls can retain film edges; factory marks respond to stock and processing.")
     var key=when(format) { "half"->"half_frame";"6x4.5","6x6","6x7","6x9"->"120";else->format }.takeIf { it in FilmBorderPreview.formats } ?: "135"
-    val row="both";var text=custom.ifBlank { "FILM FOUNDRY" }+" 01";val top=false
+    val row="both";var previewText=custom.ifBlank { "FILM FOUNDRY" }+" 01";val top=false
     var showMarks=marks
     var patterns=FilmEdgeSettings.patterns(factorySettings)
     val glowInput=EditText(activity)
@@ -52,7 +52,7 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
             val along=if(vertical) gate.second else gate.first
             val across=if(vertical) gate.first else gate.second
             val diagram=patterns+mapOf("formation_mode" to formation,"transport_axis" to "horizontal")
-            val layout=FilmBorderPreview.layout(key,along,across,row,text,top,diagram)
+            val layout=FilmBorderPreview.layout(key,along,across,row,previewText,top,diagram)
             val w=if(vertical) layout.height else layout.width
             val h=if(vertical) layout.width else layout.height
             val scale=minOf(width.toFloat()/w,height.toFloat()/h)
@@ -77,7 +77,7 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
                 val upper=pattern("factory_pattern_top")
                 val lower=if(patterns["factory_pattern_linked"]==true) upper else pattern("factory_pattern_bottom")
                 val composition = com.filmfoundry.interchange.EdgeComposition.parse(patterns["factory_composition"])
-                val plate=RegisteredFilmPlate(text.substringBeforeLast(' '),batch,frame,codeStyle,marker,leftward,upper,lower,
+                val plate=RegisteredFilmPlate(previewText.substringBeforeLast(' '),batch,frame,codeStyle,marker,leftward,upper,lower,
                     patterns["factory_flip_top"]==true,patterns["factory_flip_bottom"]==true,(patterns["factory_barcode_seed"] as? Number)?.toInt() ?: 0,
                     composition)
                 canvas.save()
@@ -92,7 +92,7 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
                 }
                 paint.typeface=Typeface.MONOSPACE;paint.textSize=layout.textBand.fontSize.toFloat()
                 if(showMarks) for(isTop in listOf(true,false)) {
-                    val band=FilmBorderPreview.layout(key,along,across,row,text,isTop,diagram).textBand
+                    val band=FilmBorderPreview.layout(key,along,across,row,previewText,isTop,diagram).textBand
                     val start=if (composition?.free != null) (if (isTop) 0 else layout.height-layout.rebate) else band.top.toInt()
                     val height=if (composition?.free != null) layout.rebate else maxOf(1,band.bottom.toInt()-start)
                     for(y in 0 until height) {
@@ -174,7 +174,7 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
         lamp.view.visibility=if(print.isChecked && method in listOf("hard","laser")) View.VISIBLE else View.GONE
         inkColour.view.visibility=if(print.isChecked && method=="ink") View.VISIBLE else View.GONE
         label.error=null;label.isEnabled=print.isChecked;showMarks=print.isChecked
-        text=value.ifBlank { "FILM FOUNDRY" }+" 01";preview.invalidate();return value
+        previewText=value.ifBlank { "FILM FOUNDRY" }+" 01";preview.invalidate();return value
     }
     val watcher=object: TextWatcher {
         override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int)=Unit

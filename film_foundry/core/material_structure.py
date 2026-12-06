@@ -1,5 +1,6 @@
 """Versioned material-space sampling, independent of working pixel dimensions."""
 from dataclasses import dataclass
+from film_foundry.contracts.numeric_range import NumericRangeError
 import math
 import cv2
 import numpy as np
@@ -23,7 +24,7 @@ class StructureMaterial:
         if self.structure_model not in (LEGACY,CURRENT):raise ValueError('Unknown material structure model')
         for key,low,high in (('material_long_edge_mm',10,1000),('texture_scale_mm',.05,100),('process_scale_mm',.1,200)):
             value=getattr(self,key)
-            if isinstance(value,bool) or not math.isfinite(value) or not low<=value<=high:raise ValueError(f'{key} must be in [{low},{high}] mm')
+            if isinstance(value,bool) or not math.isfinite(value) or not low<=value<=high:raise NumericRangeError(f'{key} must be in [{low},{high}] mm', low, high)
 
 
 def from_record(definition,record):

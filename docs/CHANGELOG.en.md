@@ -1,5 +1,33 @@
 # Changelog
 
+<a id="patch051021"></a>
+
+### Windows 0.5.1
+
+- Review missing numeric values and out-of-range settings before accepting corrections to shared presets. Unknown fields block import.
+
+- Check shared preset versions and required fields on import. A darkroom preset enters the library after it previews successfully.
+
+- Select the 1024-colour gradient grid to compare adjacent colours. Its red, green, blue and black corners blend into a white centre. Open darkroom presets from the material chooser sidebar and compare materials in the preview column.
+
+- Set halation, emulsion MTF and digital artifact suppression on the exposure page. Black-and-white negative mode is under Material & format. Bath variation is in Process controls.
+
+- Append photos from the library. Share the film workflow as a .ffroom preset and preview it on your photos before creating work.
+- Add photos directly from the film preview. Open Work photos to switch frames or remove photos from the current work.
+- Filter the material chooser by variant family and inspect its image records or coating layers and recommended process.
+- Global grain in material-pool development now follows the local image silver or dye. Existing masters can be rescanned. To reproduce the previous global grain, set `legacy_optical_artifacts=true` in the development configuration.
+- Share an offline FFS1 code for a custom recipe. Codes over 400 characters offer separate film, process and scan entries. Use FFC2 with earlier versions.
+- Choose Blue Phoenix (HARMAN Phoenix II D55) and standard color negative processing. Its spectral response, base and warm halation come from the 0.5.0 D55 reference recipe.
+- Positive images from custom five-bath processing reopen as positives. Flat strips use direct transmission. Existing 0.5.0 masters retain their saved direction; select an interpretation manually or redevelop a saved latent. Archived chromogenic monochrome latents recover their monochrome dye and base from the material snapshot.
+
+### Android 0.2.1
+
+- Share an offline FFS1 code for a custom recipe. Codes over 400 characters offer separate film, process and scan entries. Use FFC2 with earlier versions.
+- Load Blue Phoenix into a new roll. The phone processes the shared D55 spectral definition with its reduced kernel.
+- Restored group, option and advance-direction labels in the edge lettering dialog. Desktop 0.5.1 masters with undetermined polarity can be viewed in direct transmission.
+
+**Compatibility**　Windows 0.5.0 and Android 0.2.0 cannot open new masters with undetermined polarity.
+
 [0.5.0 Release Summary](#v050) · [Android 0.2.0](#android020) · [0.4.0 Release Summary](#v040) · [Android 0.1.0](#android010) · [Desktop 0.4.0 Highlights](#v040-desktop) · [0.3.1 & 0.3 Series](#v031)
 
 [中文](CHANGELOG.md) · [Project home](../README.en.md)

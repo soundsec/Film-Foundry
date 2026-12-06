@@ -7,7 +7,7 @@ import numpy as np
 from film_foundry.app.preview_budget import Priority
 from film_foundry.app.preview_session import PreviewSession
 from film_foundry.core.computation_control import cancellation_scope
-from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS, iter_images
+from film_foundry.core.io_utils import iter_images
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.preview_worker import PreviewWorker
@@ -121,11 +121,24 @@ class PhotoOverview(QtWidgets.QWidget):
 
     def add(self):
         if self.owner._processing:return
-        filters = ' '.join('*'+ext for ext in sorted(SUPPORTED_EXTENSIONS))
-        files, _ = QtWidgets.QFileDialog.getOpenFileNames(self,text('追加照片','Add photos'),'',f'Images ({filters})')
+        self.owner.open_library()
+        library = self.owner.library_view
+        if library and self.owner.workspace_host.currentWidget() is library:
+            library.begin_append(self.append_photos)
+
+    def append_photos(self, files):
+        if self.owner._processing or not self.owner._is_photo_workflow():
+            return
+        self.owner.show_workbench()
         if files:
-            paths = list(dict.fromkeys([*map(Path,self.paths()), *map(Path,files)]))
-            self.change([str(p) for p in paths])
+            paths = {}
+            current = self.current_path()
+            for path in (*self.paths(), *files):
+                paths.setdefault(Path(path), path)
+            if current and Path(current) in paths:
+                paths[Path(current)] = current
+            self.change(list(paths.values()))
+            self.owner.preview_pages.setCurrentWidget(self)
             self.owner.dng_note.offer(files)
 
     def remove(self):

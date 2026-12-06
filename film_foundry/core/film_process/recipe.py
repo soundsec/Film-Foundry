@@ -385,8 +385,8 @@ def process_program_payload(program: FilmProcessProgram) -> dict[str, object]:
     }
 
 def _custom_positive_reference(steps):
-    # A small reference material determines interpretation; zero-strength or
-    # wrongly ordered reversal steps must not force a positive label.
+    # This conventional stock selects the formation route and historical
+    # compatibility factors. Final observation uses the actual stock's wedge.
     color = any(step["action"] == "develop_color" for step in steps)
     def density(activation):
         halide, silver, coupler, dye, bleached = 1., 0., 1., 0., 0.

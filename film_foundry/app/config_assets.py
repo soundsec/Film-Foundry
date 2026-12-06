@@ -56,14 +56,27 @@ def load_profile_file(path: Path, key: str):
     return value_type.from_value(value)
 
 
-def load_recipe_file(path: Path):
-    text = Path(path).read_text(encoding="utf-8-sig").strip()
-    if text.startswith("FFC2:"):
-        return config_from_share_code(text)
-    value = _json(text)
+def load_recipe_file(path: Path, *, repairs=None):
+    from film_foundry.app.preset_validation import checked_config, full_settings, text_file
+    from film_foundry.contracts.json_text import strict_json_loads
+    text = text_file(path).strip()
+    if text.startswith(("FFC2:", "FFS1:")):
+        if repairs is None:
+            return config_from_share_code(text)
+        from film_foundry.contracts.config_share import decode_config_share
+        value = decode_config_share(text)
+        repairs.config(value)
+        return checked_config(value)
+    value = strict_json_loads(text)
     if not isinstance(value, dict) or not any(key in value for key in ("film", "develop", "chemistry", "scanner")):
         raise ValueError("Recipe JSON must contain film, develop/chemistry or scanner parameters")
-    return DarkroomConfig.from_dict(value)
+    if repairs is not None:
+        repairs.config(value, complete='settings' if full_settings(path, value) else None)
+    if 'preset' in value:
+        from film_foundry.app.preset_exchange import document_items
+        document_items(value, Path(path).stem)
+        value = {k: v for k, v in value.items() if k != 'preset'}
+    return checked_config(value, complete='settings' if full_settings(path, value) else None)
 
 
 def load_curve_file(path: Path, key: str):

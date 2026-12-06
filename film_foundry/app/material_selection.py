@@ -87,6 +87,46 @@ def peel_preview_roles(material):
     return roles
 
 
+def recommended_film_process(config):
+    """An executable standard preset, when the stock supports built-in formation."""
+    from film_foundry.app import workflow
+    film = config.film
+    if workflow.material_color_category(config) == 'color':
+        rows = [r for r in (film.coating_stack or {}).get('layers', ()) if r['kind'] == 'emulsion']
+        if rows and all(r.get('coupler_fraction', 1.) == 0 for r in rows):
+            return None
+    return workflow.recommended_standard_develop_preset(config)
+
+
+# Presentation references for the chooser. A style family can be a design
+# or a technical process. Commercial fitting targets stay in internal records.
+FILM_VARIANT_TAGS = {
+    'clean_digital_like': 'Digital-like',
+    'high_contrast_push': 'Push-like',
+    'color_reversal_soft': 'Transparency-like',
+    'blue_highlight_negative': 'Split-tone-like',
+    'red_rich_negative': 'Red-rich-like',
+}
+
+
+def variant_tag(record):
+    """Public variant family used for filtering built-in materials."""
+    family, key = record['family'], record['key']
+    if record.get('custom_name') or record.get('origin') == 'custom':
+        return ''
+    if family == 'film':
+        return FILM_VARIANT_TAGS.get(key, '')
+    material = record.get('material', {})
+    if family in ('peel', 'integral') and key not in ('dye', 'silver'):
+        return 'Silver-transfer-like' if material.get('transfer') == 'silver_compound' else 'Dye-transfer-like'
+    if family == 'paper' and key != material.get('kind'):
+        return 'Chromogenic-paper-like' if material.get('kind') == 'color' else 'Graded-paper-like'
+    if family in ('cyanotype', 'platinum', 'plate') and key != 'default':
+        reference = {'cyanotype': 'Cyanotype', 'platinum': 'Platinum-palladium', 'plate': 'Daguerreotype'}
+        return reference[family] + '-like'
+    return ''
+
+
 def material_choices(family, *, include_variants=False):
     if family == 'film':
         from film_foundry.app import workflow

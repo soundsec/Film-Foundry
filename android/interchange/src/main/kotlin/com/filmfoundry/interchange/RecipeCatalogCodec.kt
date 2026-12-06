@@ -104,7 +104,7 @@ object RecipeCatalogCodec {
         val label = raw["label"] as? String
             ?: throw RecipeCatalogException("recipe label must be a string.")
         val recipe = objectMap(raw["recipe"], "recipe")
-        if (recipe.keys.any { key -> key.endsWith(".npz") || key.startsWith(DataKernel.CONFIG_SHARE_PREFIX) }) {
+        if (recipe.keys.any { key -> key.endsWith(".npz") || key.startsWith(DataKernel.CONFIG_SHARE_PREFIX) || key.startsWith(ShortShare.PREFIX) }) {
             throw RecipeCatalogException("recipe catalog cannot store NPZ or share-code keys.")
         }
         return linkedMapOf(

@@ -7,6 +7,14 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RecipeShareCodecTest {
+    @Test fun offlineV1VectorsRestoreThePinnedRecipeAndCollection() {
+        val edited = "FFS1:D一债嘀佱橉册蛆"
+        val scanner = RecipeShareCodec.decode(edited)["scanner"] as Map<*, *>
+        assertEquals(1.15, (scanner["scan_saturation"] as Number).toDouble())
+        assertEquals(listOf("film","develop","scanner","capture"),
+            PresetShareCodec.readCollection("FFS1:P4F")!!.map { it.kind })
+        assertThrows(IllegalArgumentException::class.java) { RecipeShareCodec.decode(edited.dropLast(1)) }
+    }
     @Test fun desktopExposureTransportIsPreservedWithoutClaimingExecution() {
         val code=javaClass.getResource("/ffc2_desktop_exposure_sample.txt")!!.readText().trim()
         val decoded=RecipeShareCodec.decode(code)

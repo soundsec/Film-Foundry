@@ -149,7 +149,7 @@ def offer_first_guide(panel,page):
         from film_foundry.ui.first_tour import open_tour
         dialog=show_guide(page,text('第一次胶片工作','Your first film workspace'),
             text('从一张照片开始，先看预览，再决定要保存哪一步。','Start with a photo, inspect the preview, then choose what to save.'),
-            [(text('准备来源','Choose a source'),text('从图库选一张照片创建胶片工作。有多张照片时，用「总体预览」双击切换当前画面。','Select a photo in the library and create a film workspace. In Overview, double-click a different frame to work on it.')),
+            [(text('准备来源','Choose a source'),text('从图库选照片创建胶片工作。之后可在大图右上角点「追加照片…」回图库勾选并确认追加。点「工作照片」查看全部照片，双击缩略图切换大图。','Select photos in the library to create a film workspace. Click Add photos… to select and confirm more photos in the library. Open Work photos and double-click a thumbnail to switch frames.')),
              (text('看一次调整','Try an adjustment'),text('点曝光阶段，改变曝光补偿，观察预览。点冲洗阶段可以比较药浴时间对同一画面的影响。','Open Exposure and change exposure compensation. Open Development to compare bath times on the same frame.')),
              (text('输出或继续','Save or continue'),text('用「设为终点」选择潜影、底片或扫描成片。底部主按钮打开输出确认；「保存工作」可留待下次继续。','Choose a latent, developed medium or scan with Set endpoint. The bottom action opens output confirmation. Save work lets you resume later.'))],
             [('tour',text('跟随示例练习','Try the guided example'),lambda:open_tour(panel))])
@@ -188,6 +188,10 @@ def open_desktop_guide(panel):
         lead=panel.workflow_labels[mode]
         cards=[(text('先看阶段，再调参数','Follow the stages'),text('阶段卡片主体进入参数页或查看冻结记录；右侧“设为终点”选择执行终点，正式处理仍由底部按钮启动。副标题显示预设来源或已保存的形成记录。冲洗页使用常用 / 按效果 / 按药浴；扫描页独立显示进阶参数。',
             'Click a stage card for controls or frozen records; its Set endpoint button chooses the endpoint. The bottom action starts formal processing. Subtitles identify preset sources or saved formation records. Development uses Common / By effect / By bath; scan advanced controls are independent.'))]
+        if panel._is_photo_workflow():
+            cards.insert(0, (text('追加与切换照片', 'Add and switch photos'),
+                text('在大图右上角点「追加照片…」，在图库勾选后点「追加到当前工作」。图库外的照片先点「导入…」。追加后会显示工作中的全部照片。双击缩略图切换大图，也可选中照片后点「移出工作」。',
+                     'Click Add photos… above the preview, select library photos and click Add to current work. Use Import… for other photos. The grid then shows all photos in this work. Double-click a thumbnail to open it, or select photos and click Remove from work.')))
         if mode=='scan':
             cards.append((text('一底多扫','Several scans from one medium'),text('调整光源、影调与颜色只读取来源。正式执行另存成片；若想改变冲洗，需要从有记录的原潜影另做冲洗，不能从成片反推。',
                 'Lighting, tone and color only read the source. Save another scan when ready. To change development, use a recorded original latent; never reconstruct exposure from a final image.')))

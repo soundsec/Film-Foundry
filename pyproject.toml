@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "film-foundry"
-version = "0.5.0"
+version = "0.5.1"
 description = "Material-based film and developed-medium workflow."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,7 +47,7 @@ where = ["."]
 include = ["film_foundry*"]
 
 [tool.setuptools.package-data]
-film_foundry = ["contracts/material_state_fields.json", "presets/*.json", "presets/*/*.json", "assets/*.svg", "assets/*.png", "assets/selection_*.jpg", "assets/*.ico", "assets/*.bin", "assets/edge_sans.txt", "assets/edge_rounded.txt", "assets/date_segments.txt", "assets/date_segments_narrow.txt", "assets/harman_red_125_wedge.txt", "assets/selection_examples.sqlite3"]
+film_foundry = ["contracts/material_state_fields.json", "presets/*.json", "presets/*/*.json", "assets/*.svg", "assets/*.png", "assets/selection_*.jpg", "assets/*.ico", "assets/*.bin", "assets/share_bases_v1.txt", "assets/edge_sans.txt", "assets/edge_rounded.txt", "assets/date_segments.txt", "assets/date_segments_narrow.txt", "assets/harman_red_125_wedge.txt", "assets/selection_examples.sqlite3"]
 
 [tool.pytest.ini_options]
 testpaths = ["film_foundry/tests"]

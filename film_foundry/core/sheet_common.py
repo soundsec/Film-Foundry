@@ -7,6 +7,7 @@ from film_foundry.core.material_structure import from_record
 from dataclasses import dataclass, asdict, replace
 from types import MappingProxyType
 import json
+from film_foundry.contracts.numeric_range import NumericRangeError
 import math
 import numpy as np
 from film_foundry.core import material_defects as defects
@@ -18,7 +19,7 @@ from film_foundry.core.material_family import cached_body_validation
 
 def number(value, name, low=0., high=1.):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not low<=value<=high:
-        raise ValueError(f'{name} must be finite in [{low}, {high}]')
+        raise NumericRangeError(f'{name} must be finite in [{low}, {high}]', low, high)
     return float(value)
 
 

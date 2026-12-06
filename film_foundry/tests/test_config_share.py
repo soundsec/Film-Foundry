@@ -8,9 +8,19 @@ import pytest
 
 from film_foundry.app import workflow
 from film_foundry.app.cli import _apply_common_config, build_parser, main
-from film_foundry.contracts.config_share import decode_config_share, encode_config_share
+from film_foundry.contracts.config_share import decode_config_share, encode_config_share, full_share_code, offline_share_code
 from film_foundry.contracts.data_kernel import CONFIG_SHARE_PREFIX
 from film_foundry.model.config import DarkroomConfig
+
+
+def test_offline_v1_vectors_restore_the_pinned_recipe_and_collection():
+    from film_foundry.app.preset_exchange import read_items
+    changed = "FFS1:D一债嘀佱橉册蛆"
+    assert decode_config_share(changed)["scanner"]["scan_saturation"] == 1.15
+    assert offline_share_code(full_share_code("FFS1:P4F")) == "FFS1:P4F"
+    assert [item["kind"] for item in read_items("FFS1:P4F")] == ["film", "develop", "scanner", "capture"]
+    with pytest.raises(ValueError):
+        decode_config_share(changed[:-1])
 
 
 def _custom_recipe() -> DarkroomConfig:

@@ -24,7 +24,10 @@ def binding_for(config,shape,program_kind):
     # Explicit bath revisions check phase dependencies before rebinding it.
     from film_foundry.model.config import DarkroomConfig
     normalized=DarkroomConfig.from_dict(asdict(config))
-    return _json(dict(config=asdict(normalized),shape=list(shape[:2]),program_kind=program_kind))
+    config_data = asdict(normalized)
+    if config_data["chemistry"]["legacy_optical_artifacts"]:
+        del config_data["chemistry"]["legacy_optical_artifacts"]
+    return _json(dict(config=config_data,shape=list(shape[:2]),program_kind=program_kind))
 
 
 def _rng_state(rng):
