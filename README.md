@@ -6,14 +6,14 @@
 
 Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作工具。曝光留下潜影，材料与药浴共同形成介质，灯台与扫描只读呈现最终成片。同一份材料可以尝试不同工艺，自由组合交叉冲洗、留银与冲洗事故。
 
-**当前公开下载 · 桌面 0.5.1 · Android 0.2.0** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#patch051021)
+**当前公开下载 · 桌面 0.5.1 · Android 0.2.1** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#patch051021)
 
-[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.0](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.0%26Android-V0.2.0)
+[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
 
 **历史发行与镜像**　[GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [百度网盘镜像](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh)（提取码 `u6fh`） · [Google Drive 镜像](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link)
 
 - **Windows x64 便携版（Alpha，未签名）**：完整解压基础包后双击 `FilmFoundry.exe` 即可使用（默认 CPU）；如需 NVIDIA GPU 加速，将可选组件 `FilmFoundry-CUDA` 文件夹放到 EXE 同级目录并在计算设置中开启。
-- **Android 手机版（0.2.0）**：支持 Android 8.0 及以上系统，主流 64 位 ARM 手机安装 `arm64-v8a`，不确定架构时选 `universal`。
+- **Android 手机版（0.2.1）**：支持 Android 8.0 及以上系统，主流 64 位 ARM 手机安装 `arm64-v8a`，不确定架构时选 `universal`。
 
 ## 手机版
 

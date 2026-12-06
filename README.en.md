@@ -6,14 +6,14 @@
 
 Film Foundry is an image-creation tool organized around **imaging materials and photographic processes**. Exposure creates a latent image, materials and baths form the developed medium, and read-only viewing and scanning bring it to screen. Use the same material to explore cross processing, silver retention, and processing accidents.
 
-**Current public downloads · Desktop 0.5.1 · Android 0.2.0** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#patch051021)
+**Current public downloads · Desktop 0.5.1 · Android 0.2.1** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#patch051021)
 
-[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.0](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.0%26Android-V0.2.0)
+[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
 
 **Release history and mirrors** · [GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [Google Drive mirror](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link) · [Baidu Netdisk mirror](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh) (access code `u6fh`)
 
 - **Windows x64 portable (unsigned Alpha)**: Extract the complete base folder and open `FilmFoundry.exe` (runs on CPU by default). For NVIDIA GPU acceleration, place the optional `FilmFoundry-CUDA` folder beside the executable and select CUDA in Compute settings.
-- **Android mobile (0.2.0)**: Requires Android 8.0 or later. Install `arm64-v8a` on modern 64-bit ARM phones, or `universal` if unsure.
+- **Android mobile (0.2.1)**: Requires Android 8.0 or later. Install `arm64-v8a` on modern 64-bit ARM phones, or `universal` if unsure.
 
 ## Mobile
 
