@@ -1,4 +1,5 @@
 """Explicit material selection before opening a fresh work document."""
+from film_foundry.app.user_locations import profile_root
 from pathlib import Path
 from film_foundry.ui.material_structure import structure_html
 from film_foundry.ui.workflow_text import film_group_label
@@ -309,14 +310,12 @@ class MaterialChooser(QtWidgets.QDialog):
             data = material_file(path, self._family, repairs=repairs)
             if not confirm_repairs(self, repairs):
                 return
-            if repairs.changes:
-                # Favorites reopen their source path. Keep the accepted definition
-                # separately so reopening it preserves the user's decision.
-                from film_foundry.app.paths import app_root
-                from film_foundry.core.atomic_io import atomic_write_json
-                from uuid import uuid4
-                directory = app_root() / 'user_presets' / 'material_definitions' / uuid4().hex
-                path = str(directory / Path(path).name)
+            # Keep the accepted definition with the user's material library.
+            from film_foundry.core.atomic_io import atomic_write_json
+            from uuid import uuid4
+            library = profile_root() / 'material_definitions'
+            if repairs.changes or not Path(path).resolve().is_relative_to(library.resolve()):
+                path = str(library / uuid4().hex / Path(path).name)
                 atomic_write_json(path, data)
             record=validate_selection(dict(data,key=str(Path(path).resolve())))
             record['custom_name']=Path(path).name

@@ -1326,9 +1326,11 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def open_roll_workspace(self):
         from film_foundry.ui.roll_workspace import RollWorkspace
-        from film_foundry.app.desktop_catalog import DesktopCatalog
+        from film_foundry.app.desktop_settings import load_settings
         if self.roll_view is None:
-            storage=DesktopCatalog().path.parent/'electronic_rolls'
+            workspace = Path(load_settings()['workspace'])
+            legacy = workspace / 'user_presets' / 'electronic_rolls'
+            storage = legacy if legacy.is_dir() else workspace / 'electronic_rolls'
             self.roll_view=RollWorkspace(storage,self._submit_workspace_job,self._configure_roll,self.open_library,cancel=self._request_cancel,present=self._present_workspace_dialog)
             self.workspace_host.add_page(self.roll_view,text('整卷暗房','Roll darkroom'),key='roll',closable=False)
         elif not self._processing:

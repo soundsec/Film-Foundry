@@ -1,4 +1,5 @@
 """Disposable, bounded thumbnail bytes. SQLite keys are metadata, never image hashes."""
+from film_foundry.app.user_locations import cache_root
 import json
 import os
 from pathlib import Path
@@ -7,12 +8,11 @@ from threading import local
 import time
 from contextlib import contextmanager
 
-from film_foundry.app.paths import app_root
 
 
 def cache_path():
     override = os.environ.get('FILM_FOUNDRY_UI_SETTINGS')
-    settings = Path(override) if override else app_root() / 'user_presets' / 'desktop_ui.json'
+    settings = Path(override) if override else cache_root() / 'desktop_ui.json'
     return settings.with_name(settings.stem + '_thumbnails.sqlite3')
 
 

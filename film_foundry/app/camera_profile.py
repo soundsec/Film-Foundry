@@ -5,6 +5,7 @@ headless replay never needs this local file. No numerical defaults live here.
 """
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 import copy
 from dataclasses import dataclass
 import json
@@ -13,7 +14,6 @@ from pathlib import Path
 import secrets
 import tempfile
 
-from film_foundry.app.paths import app_root
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ def prepare_camera_config(config, identity: CameraIdentity):
 class CameraProfileStore:
     def __init__(self, path: Path | None = None):
         override = os.environ.get("FILM_FOUNDRY_CAMERA_SETTINGS")
-        self.path = Path(path) if path is not None else Path(override) if override else app_root() / "user_presets" / "desktop_camera.json"
+        self.path = Path(path) if path is not None else Path(override) if override else profile_root() / "desktop_camera.json"
 
     def current(self) -> CameraIdentity:
         if not self.path.exists():

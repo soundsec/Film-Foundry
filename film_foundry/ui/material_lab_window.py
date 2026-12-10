@@ -1077,9 +1077,9 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
                 return
             if self.session.group is not None:
                 from film_foundry.app.workspace_jobs import archive_material_result
-                from film_foundry.app.desktop_catalog import DesktopCatalog
+                from film_foundry.app.desktop_settings import load_settings
                 cache=getattr(self.session,'_result_archive_cache',None)
-                root=cache['root'] if cache else DesktopCatalog().path.parent/'material_results'
+                root=cache['root'] if cache else Path(load_settings()['workspace'])/'outputs'/'material_results'
                 record=archive_material_result(self.session,root,view)
                 record['artifacts']['saved:'+kind]=str(Path(path).resolve())
                 record['artifacts']['export:'+Path(path).name]=str(Path(path).resolve())

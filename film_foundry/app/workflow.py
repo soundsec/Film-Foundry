@@ -8,6 +8,7 @@ own output naming and scan third-value contracts.
 
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 import copy
 from dataclasses import asdict
 from datetime import datetime
@@ -104,7 +105,7 @@ PRESET_DIR = RESOURCE_ROOT / "film_foundry" / "presets"
 FILM_PRESET_DIR = PRESET_DIR / "film"
 DEVELOP_PRESET_DIR = PRESET_DIR / "develop"
 SCANNER_PRESET_DIR = PRESET_DIR / "scanner"
-USER_PRESET_DIR = PROJECT_ROOT / "user_presets"
+USER_PRESET_DIR = profile_root()
 USER_FILM_PRESET_DIR = USER_PRESET_DIR / "film"
 USER_DEVELOP_PRESET_DIR = USER_PRESET_DIR / "develop"
 USER_SCANNER_PRESET_DIR = USER_PRESET_DIR / "scanner"

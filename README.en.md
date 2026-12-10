@@ -33,7 +33,7 @@ Open a photo from the gallery and compare stocks on a portrait, landscape, or bu
 
 ![Desktop workbench](docs/images/desktop-0.5.1/workbench.en.png)
 
-[Desktop guide](docs/DESKTOP_GUIDE.en.md) · [Compare emulsion layers](docs/SHOWCASE.en.md#coatings)
+[Desktop guide](docs/DESKTOP_GUIDE.en.md) · [Upgrade and back up a profile](docs/DESKTOP_GUIDE.en.md#profile-backup) · [Compare emulsion layers](docs/SHOWCASE.en.md#coatings)
 
 ## Features
 

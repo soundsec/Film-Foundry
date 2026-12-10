@@ -33,7 +33,7 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 
 ![桌面工作台](docs/images/desktop-0.5.1/workbench.zh.png)
 
-[桌面使用指南](docs/DESKTOP_GUIDE.md) · [乳剂分层样张](docs/SHOWCASE.md#coatings)
+[桌面使用指南](docs/DESKTOP_GUIDE.md) · [升级与备份个人资料](docs/DESKTOP_GUIDE.md#profile-backup) · [乳剂分层样张](docs/SHOWCASE.md#coatings)
 
 ## 主要功能
 

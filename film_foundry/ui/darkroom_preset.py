@@ -35,7 +35,10 @@ def save_current(panel):
         for kind, previous in panel._film_workspace_files.unrecorded_presets.items():
             if getattr(panel, kind + '_preset').get() == previous:
                 refs.pop(kind, None)
-        data = preset.from_work(panel._recipe_export_config(), panel.pipeline_mode.get(), refs, options)
+        config = panel._recipe_export_config()
+        data = preset.from_work(config, panel.pipeline_mode.get(), refs, options)
+        if data['mask'] and Path(path).resolve().parent == folder.resolve():
+            preset.keep_mask(path, config.chemistry.light_leak_mask_path)
         atomic_write_json(path, data)
         panel.status.set(text('可直接分享此预设文件：', 'Share this preset file: ') + path)
         if panel.library_view:
@@ -103,11 +106,18 @@ class DarkroomPresetDialog(QtWidgets.QDialog):
         while target.exists():
             try:
                 if preset.load(target)[0] == data:
-                    break
+                    if not data['mask']:
+                        break
+                    from filecmp import cmp
+                    attachment = preset.mask_attachment(target, data['mask'])
+                    if attachment.is_file() and cmp(attachment, self.chosen[1].chemistry.light_leak_mask_path, shallow=False):
+                        break
             except (ValueError, KeyError, TypeError):
                 pass
             index += 1
             target = folder / f'{src.stem} ({index}).ffroom'
+        if data['mask']:
+            preset.keep_mask(target, self.chosen[1].chemistry.light_leak_mask_path)
         if not target.exists():
             atomic_write_json(target, data)
         with QtCore.QSignalBlocker(self.presets):
@@ -138,7 +148,11 @@ class DarkroomPresetDialog(QtWidgets.QDialog):
                 if name and not getattr(workflow, kind + '_preset_path')(name).is_file():
                     raise ValueError(text('本机缺少基础预设：', 'Missing local base preset: ') + name)
             if data['mask']:
-                mask, _ = QtWidgets.QFileDialog.getOpenFileName(self, text('选择本机漏光蒙版：', 'Locate local leak mask: ') + data['mask'])
+                local = preset.mask_attachment(path, data['mask'])
+                if Path(path).resolve().parent == preset.library_directory().resolve() and local.is_file():
+                    mask = str(local)
+                else:
+                    mask, _ = QtWidgets.QFileDialog.getOpenFileName(self, text('选择本机漏光蒙版：', 'Locate local leak mask: ') + data['mask'])
                 if not mask or Path(mask).name != data['mask']:
                     raise ValueError(text('需要同名的漏光蒙版：', 'Required leak mask: ') + data['mask'])
                 config.chemistry.light_leak_mask_path = mask

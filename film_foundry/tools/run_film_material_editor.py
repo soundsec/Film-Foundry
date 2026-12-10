@@ -6,6 +6,7 @@ material classes, identities, curve previews, and material-side controls.
 
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 from dataclasses import asdict, replace
 import copy
 import json
@@ -33,7 +34,7 @@ PROJECT_ROOT = app_root()
 RESOURCE_ROOT = resource_root()
 PRESET_DIR = RESOURCE_ROOT / "film_foundry" / "presets"
 FILM_PRESET_DIR = PRESET_DIR / "film"
-USER_FILM_PRESET_DIR = PROJECT_ROOT / "user_presets" / "film"
+USER_FILM_PRESET_DIR = profile_root() / "film"
 APP_TITLE = "Film Foundry - Silver-Halide Film Material Editor"
 SUPPORTED_MEDIUM_FAMILY = "film"
 MATERIAL_CLASS_SPECS: dict[str, dict[str, str]] = {

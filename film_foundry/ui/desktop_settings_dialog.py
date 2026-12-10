@@ -26,6 +26,8 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         form.addRow(text('工作区目录', 'Workspace folder'), row)
         self.workspace.setToolTip(text('会话保存在 sessions，默认结果保存在 outputs/日期。更改目录不搬动已有文件。',
             'Sessions go in sessions; default results go in outputs/date. Existing files are not moved.'))
+        self.removed_works = set()
+        self.forget_import_folder = False
         self.import_selection = QtWidgets.QComboBox()
         for key, zh, en in (('ask', '每次询问', 'Ask each time'),
                             ('select', '自动选中导入图像', 'Select imported images'),
@@ -43,7 +45,10 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.folders = QtWidgets.QListWidget();self.folders.addItems(self.values['source_folders']);layout.addWidget(self.folders,1)
         row = QtWidgets.QHBoxLayout();layout.addLayout(row)
         add = QtWidgets.QPushButton(text('添加文件夹…', 'Add folder…'));add.clicked.connect(self.add_folder);row.addWidget(add)
-        remove = QtWidgets.QPushButton(text('移除来源', 'Remove source'));remove.clicked.connect(lambda:self.folders.takeItem(self.folders.currentRow()));row.addWidget(remove);row.addStretch()
+        remove = QtWidgets.QPushButton(text('移除来源', 'Remove source'));remove.clicked.connect(self.remove_folder);row.addWidget(remove);row.addStretch()
+        history = QtWidgets.QPushButton(text('管理已记住的路径…', 'Manage remembered paths…'))
+        history.clicked.connect(self.manage_paths)
+        row.addWidget(history)
         self.folders.setToolTip(text('递归索引图片，不复制原文件；移除来源停止后续检索，已入库图片可在图库单独移除。',
             'Index recursively without copying. Removing a folder stops indexing; remove existing entries in the library.'))
         defaults = QtWidgets.QWidget();tabs.addTab(defaults,text('新工作默认值','New work defaults'))
@@ -253,6 +258,9 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         about = QtWidgets.QPushButton(text('版本、许可与致谢…','Version, licenses & credits…'));layout.addWidget(about)
         from film_foundry.ui.about import show_about
         about.clicked.connect(lambda:show_about(self));layout.addStretch()
+        from film_foundry.ui.storage_settings import StorageSettings
+        self.storage = StorageSettings()
+        tabs.addTab(self.storage, text('个人资料与备份', 'Personal data & backup'))
         self.add_compute_tab()
         self.status = QtWidgets.QLabel();self.status.setWordWrap(True);root.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
@@ -337,9 +345,55 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
                 timer.stop()
         self.tabs.currentChanged.connect(tab_changed)
 
+    def manage_paths(self):
+        from film_foundry.app.desktop_settings import sidebar_key
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle(text('管理图库路径', 'Manage library paths'))
+        dialog.resize(620, 380)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        items = QtWidgets.QListWidget()
+        items.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        layout.addWidget(items)
+        paths = [('folder', self.folders.item(i).text()) for i in range(self.folders.count())]
+        paths += [('work', r['path']) for r in self.values['recent_work'] if r['path'] not in self.removed_works]
+        if self.values.get('gallery_import_dir') and not self.forget_import_folder:
+            paths.append(('import', self.values['gallery_import_dir']))
+        labels = {'folder': text('图库来源', 'Source'), 'work': text('最近工作', 'Recent work'), 'import': text('上次导入', 'Last import')}
+        for kind, path in paths:
+            item = QtWidgets.QListWidgetItem(labels[kind] + ' · ' + path, items)
+            if self.values['sidebar_items'].get(sidebar_key(kind, path), {}).get('locked'):
+                item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsSelectable)
+        select = QtWidgets.QPushButton(text('选中当前不可用的路径', 'Select unavailable paths'))
+        def select_missing():
+            for i, (_, path) in enumerate(paths):
+                items.item(i).setSelected(not Path(path).exists())
+        select.clicked.connect(select_missing)
+        layout.addWidget(select)
+        remove = QtWidgets.QPushButton(text('移除选中引用', 'Remove selected references'))
+        remove.clicked.connect(dialog.accept)
+        layout.addWidget(remove)
+        if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        for item in items.selectedItems():
+            kind, path = paths[items.row(item)]
+            if kind == 'work':
+                self.removed_works.add(path)
+            elif kind == 'import':
+                self.forget_import_folder = True
+            else:
+                for i in reversed(range(self.folders.count())):
+                    if self.folders.item(i).text() == path:
+                        self.folders.takeItem(i)
+
     def choose_workspace(self):
         value = QtWidgets.QFileDialog.getExistingDirectory(self,text('工作区目录','Workspace folder'),self.workspace.text())
         if value:self.workspace.setText(value)
+
+    def remove_folder(self):
+        from film_foundry.app.desktop_settings import sidebar_key
+        item = self.folders.currentItem()
+        if item and not self.values['sidebar_items'].get(sidebar_key('folder', item.text()), {}).get('locked'):
+            self.folders.takeItem(self.folders.row(item))
 
     def add_folder(self):
         value = QtWidgets.QFileDialog.getExistingDirectory(self,text('图库来源','Library source'))
@@ -356,7 +410,17 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
                 resize=self.resize_enabled.isChecked(),long_edge=self.edge.value(),leave_policy=self.policy.currentData(),
                 import_selection=self.import_selection.currentData(), material_preview_source=self.material_preview_source.currentData(),
                 compute_backend=self.compute_backend.currentData(), compute_threads=self.compute_threads.value())
+            from film_foundry.app.desktop_settings import sidebar_key
+            removed = set(self.values['source_folders']) - set(value['source_folders'])
+            forgotten = {sidebar_key('folder', p) for p in removed}
+            value['hidden_folders'] = sorted(set(value['hidden_folders']) | forgotten)
+            forgotten.update(sidebar_key('work', p) for p in self.removed_works)
+            value['sidebar_items'] = {k: v for k, v in value['sidebar_items'].items() if k not in forgotten}
+            value['recent_work'] = [r for r in value['recent_work'] if r['path'] not in self.removed_works]
+            if self.forget_import_folder:
+                value['gallery_import_dir'] = ''
             save_settings(value)
+            self.storage.save()
             QtWidgets.QApplication.instance().setProperty("hoverHelp", value["hover_help"])
             if not value["hover_help"]:QtWidgets.QToolTip.hideText()
         except (ValueError,OSError) as exc:self.status.setText(str(exc));return

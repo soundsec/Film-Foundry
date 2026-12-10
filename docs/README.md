@@ -6,6 +6,7 @@
 | --- | --- |
 | [开发中源码快照](DEVELOPMENT_SNAPSHOT.md) · [English](DEVELOPMENT_SNAPSHOT.en.md) | 近期源码更新、历次快照与安装包版本差异 |
 | [桌面使用指南](DESKTOP_GUIDE.md) · [English](DESKTOP_GUIDE.en.md) | 安装、图库、工作台、预设、试条、扫描、导出、CLI 与材料母带 |
+| [升级与备份个人资料](DESKTOP_GUIDE.md#profile-backup) | 选择资料与缓存位置、恢复预设、清理图库路径 |
 | [命令行与批处理](DESKTOP_GUIDE.md#cli) · [Python／IDE 脚本](DESKTOP_GUIDE.md#scripts) | 运行现成配置或会话、目录批处理、分阶段保存与材料配方重放 |
 | [桌面翻译指南](TRANSLATING.md) · [English](TRANSLATING.en.md) | 导出翻译模板、制作并导入桌面语言包 |
 | [Android 翻译与移植](../android/TRANSLATING.md) | 运行时导入 JSON 译本、复用桌面词条或随自定义 APK 分发 |

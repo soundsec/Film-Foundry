@@ -1,4 +1,5 @@
 """Local desktop workspace policy. No image ownership or numerical defaults live here."""
+from film_foundry.app.user_locations import profile_root
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -10,11 +11,11 @@ from film_foundry.core.atomic_io import atomic_write_json, strict_json_load
 
 def settings_path():
     return Path(os.environ.get('FILM_FOUNDRY_DESKTOP_SETTINGS',
-        Path(os.environ.get('FILM_FOUNDRY_UI_SETTINGS', app_root()/'user_presets'/'desktop_ui.json')).with_name('desktop_workspace.json')))
+        Path(os.environ.get('FILM_FOUNDRY_UI_SETTINGS', profile_root()/'desktop_ui.json')).with_name('desktop_workspace.json')))
 
 
 def load_settings():
-    defaults = dict(workspace=str(app_root()), source_folders=[], recent_work=[], last_interrupted_batch=None, leave_policy='ask',
+    defaults = dict(workspace=str(app_root()), source_folders=[], gallery_import_dir="", recent_work=[], last_interrupted_batch=None, leave_policy='ask',
                     import_selection='ask', material_preview_source='color24',
                     hover_help=True, gallery_layout='wall', gallery_wall_density='medium', gallery_grid_density='medium',
                     fast_mode=False, quality='standard', expert=False, expert_mode='expected',

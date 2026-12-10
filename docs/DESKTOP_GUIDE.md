@@ -6,7 +6,7 @@
 
 ## 目录
 
-- [安装与启动](#start)
+- [安装与启动](#start) · [个人资料与备份](#profile-backup)
 - [工作台、任务、预览与保存配置](#workbench) · [乳剂分层与颗粒](#coatings)
 - [保存工作、自动恢复与预设分享](#preset-sharing)
 - [材料、冲洗与扫描目录](#presets)
@@ -45,9 +45,19 @@ python -m film_foundry.tools.run_desktop_gui
 
 ### Windows 便携版
 
-在 GitHub Releases 下载便携包后，解压并**保留完整的 `FilmFoundry` 文件夹**运行 `FilmFoundry.exe`。Alpha 包尚未进行代码签名，首次运行可能出现系统安全提示。
+在 GitHub Releases 下载便携包后，将整个 ZIP 解压到一个新文件夹，再运行里面的 `FilmFoundry.exe`。Alpha 包尚未进行代码签名，首次运行可能出现系统安全提示。
 
 ---
+
+<a id="profile-backup"></a>
+
+## 个人资料与备份（Windows 0.5.2）
+
+打开「全局设置 → 个人资料与备份」。设置和用户预设默认保存在 `%LOCALAPPDATA%\FilmFoundry\user_presets`，缩略图缓存默认保存在 `%LOCALAPPDATA%\FilmFoundry\cache`。两个目录可分别指定。保存并重启后，桌面、独立编辑器和 CLI 共用选定的资料库。
+
+- **升级或换盘**：从 0.5.1 升级时，选择旧程序旁的 `user_presets` 即可继续使用。要搬到另一个盘，点击「复制当前资料并切换位置…」，选好位置后保存并重启。
+- **备份与恢复**：点击「导出当前设置与预设资源…」生成 `.ffbackup`。在另一台电脑点击「从备份恢复到新目录…」，选择上级文件夹，再保存并重启。备份包含预设、飞虫剪影、可找到的蒙版和图库索引。原图、工作文件和成片请另行备份。
+- **清理图库路径**：在「全局设置 → 工作区与图库 → 管理已记住的路径」选中要移除的来源、最近工作或上次导入目录。可用「选中当前不可用的路径」筛选，再取消选中暂时离线的移动盘。移除引用会保留磁盘上的文件。
 
 <a id="workbench"></a>
 
@@ -113,7 +123,7 @@ python -m film_foundry.tools.run_desktop_gui
   - **镜像与调焦**：反装默认左右镜像（可选 **保持相机构图** 或 **上下翻转**，厂印边字保持材料自身方向）。**自动补偿焦面偏移**默认关闭，开启后按片基厚度与折射率计算（近轴残差 $d / n$，如 125 µm、折射率 1.48 约 84.46 µm），也可手动输入 µm 偏移；失焦程度随拍摄光圈在等曝光量下换算。
   - **支持体透射与 HARMAN RED 125 参考**：通用反装光路经过未冲洗支持体（透射率 $10^{-D}$，彩负永久支持体取 `clear_support_density_rgb` 且逐通道不超过总基底，银盐黑白与反转片取完整 `film_base_density_rgb`）与初始炭黑背层。若体验红敏反装风格，可直接载入[配套 RED 125 参考配方](../film_foundry/presets/harman_red_125_reference.json)，或仅在装片设置中选择 **HARMAN RED 125 曲线参考**（CLI：`--film-side base --rear-profile harman_red_125 --rear-mirror horizontal`，可选 `--rear-auto-refocus`）。
 - **镜前可见光滤镜**：在同一 **镜前滤镜与曝光条件…** 窗口可选黄、橙、红、绿、蓝、天光镜，或选择 **自定义透射率** 直接设定 R / G / B 透射百分比。勾选**中性损光补偿**会补足中性光总感光量并保留偏色/黑白反差分离；关闭则保留实际损光（对照损光时请关闭扫描自动归一化）。滤镜随新曝光冻结进潜影。
-- **片门飞虫剪影库**：在胶片工作台展开 **片门脏物 → 飞虫库**（或工艺编辑器），可**手绘**虫翼轮廓或导入透明 PNG / 高反差剪影图（保存在 `user_presets/insects`），并在实景全图与固定放大框中即时对照 **小飞蚊 / 普通 / 大飞蛾** 三档尺寸。点击 **使用所选虫形** 并开启片门 **飞虫** 即可参与曝光；切换片门身份可更换落点与角度，工作存档与 FFC2 分享码均自带所选剪影副本。
+- **片门飞虫剪影库**：在胶片工作台展开 **片门脏物 → 飞虫库**（或工艺编辑器），可**手绘**虫翼轮廓或导入透明 PNG / 高反差剪影图（保存在个人资料目录的 `insects` 子目录），并在实景全图与固定放大框中即时对照 **小飞蚊 / 普通 / 大飞蛾** 三档尺寸。点击 **使用所选虫形** 并开启片门 **飞虫** 即可参与曝光；切换片门身份可更换落点与角度，工作存档与 FFC2 分享码均自带所选剪影副本。
 - **三色分离与合成**：打开 **工作 → 三色分离与合成**，可从单张照片自动曝光红、绿、蓝三张黑白底片，或按 R/G/B 顺序载入三份已冲洗黑白介质；切换至 **合成** 可微调通道像素位移与曝光，导出 16 位彩色 PNG、参数记录及三份可独立重扫的 NPZ。
 
 ```bash
@@ -536,7 +546,7 @@ python -m film_foundry.app.cli full docs/images/fruit-and-leaves.jpg outputs/exa
 python -m film_foundry.app.cli full input_images outputs/prints \
   --preset film_foundry/presets/generic_color_negative.json --progress
 python -m film_foundry.app.cli full input_images outputs/session-prints \
-  --session user_presets/film_foundry_session.json --progress
+  --session session.json --progress
 ```
 
 `--progress` 将各阶段进度输出到标准错误流。中断后用相同命令追加 `--resume` 可跳过主输出已完整的文件（更换配方时请使用新输出目录）。
@@ -600,7 +610,7 @@ subprocess.run(
 
 ### 独立编辑器
 
-自定义预设保存在根目录 `user_presets/`，同名时优先于内置预设。除在主窗口内嵌打开外，也可独立启动三个编辑器：
+自定义预设保存在选定的个人资料目录，同名时优先于内置预设。除在主窗口内嵌打开外，也可独立启动三个编辑器：
 
 - 材料编辑器：`python -m film_foundry.tools.run_film_material_editor`
 - 药浴工艺编辑器：`python -m film_foundry.tools.run_develop_process_editor`

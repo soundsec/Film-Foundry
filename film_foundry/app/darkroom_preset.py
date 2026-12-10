@@ -16,6 +16,20 @@ def library_directory():
     return workflow.USER_PRESET_DIR / 'darkroom'
 
 
+def mask_attachment(room_path, name):
+    if not name or Path(name).name != name or ':' in name:
+        raise ValueError("Invalid mask name")
+    return Path(room_path).with_suffix('.assets') / name
+
+
+def keep_mask(room_path, mask):
+    from film_foundry.core.atomic_io import atomic_copy2
+    source = Path(mask)
+    target = mask_attachment(room_path, source.name)
+    if source.resolve() != target.resolve():
+        atomic_copy2(source, target)
+
+
 def _name(value):
     if not isinstance(value, str) or value in ('.', '..') or any(c in value for c in '/\\:\x00'):
         raise ValueError('Invalid preset resource name')

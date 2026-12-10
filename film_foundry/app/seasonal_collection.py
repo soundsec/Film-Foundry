@@ -5,6 +5,7 @@ An unlocked catalog stays unlocked when the puzzle phrase is replaced.
 """
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 import json
 import os
 import re
@@ -13,7 +14,6 @@ from collections import OrderedDict
 from threading import RLock
 from pathlib import Path
 
-from film_foundry.app.paths import app_root
 from film_foundry.core.atomic_io import atomic_write_json
 from film_foundry.app.finder_resources import payload, resource_path
 from film_foundry.core.file_cache import FileRevisionCache, file_revision
@@ -46,7 +46,7 @@ def puzzle_cipher(identity: str) -> str:
 
 def state_path() -> Path:
     override = os.environ.get("FILM_FOUNDRY_SEASONAL_STATE")
-    return Path(override) if override else app_root() / "user_presets/seasonal_unlock.json"
+    return Path(override) if override else profile_root() / "seasonal_unlock.json"
 
 
 _state_cache = FileRevisionCache(8)

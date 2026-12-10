@@ -92,11 +92,7 @@ try {
         "outputs",
         "outputs\negatives",
         "outputs\positives",
-        "user_presets",
-        "user_presets\film",
-        "user_presets\develop",
-        "languages",
-        "user_presets\scanner"
+        "languages"
     ) | ForEach-Object {
         New-Item -ItemType Directory -Force -Path (Join-Path $PortableRoot $_) | Out-Null
     }

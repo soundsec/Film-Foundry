@@ -3,6 +3,7 @@
 Processes embed their solutions. Saving a solution to the user's library is
 optional and never changes the process's reaction capability or dependencies.
 """
+from film_foundry.app.user_locations import profile_root
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -15,7 +16,7 @@ from film_foundry.contracts.bath_solution import validate_solution
 from film_foundry.model.config import DarkroomConfig, DEVELOP_LOOK_FIELDS, SCAN_LOOK_FIELDS
 from film_foundry.core.atomic_io import atomic_write_json, strict_json_loads
 from film_foundry.app.preset_validation import checked_config, full_settings, migrate_look_fields, object_fields, text_file, version
-from film_foundry.app.paths import app_root, preset_root
+from film_foundry.app.paths import preset_root
 from film_foundry.app.preset_catalog import is_listed_builtin
 from film_foundry.core.file_cache import FileRevisionCache
 
@@ -255,7 +256,7 @@ def apply_items(config, items):
 
 
 def library_root():
-    return app_root() / 'user_presets'
+    return profile_root()
 
 
 def save_items(items, *, root=None):

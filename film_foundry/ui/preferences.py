@@ -1,6 +1,7 @@
 """Local display preferences, separate from recipes, sessions and media."""
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 from functools import lru_cache
 import copy
 import json
@@ -9,14 +10,13 @@ from pathlib import Path
 import tempfile
 from threading import Lock
 
-from film_foundry.app.paths import app_root
 from film_foundry.core.file_cache import FileRevisionCache
 from film_foundry.ui.color_schemes import THEME_KEYS, normalize_custom
 
 
 def preferences_path() -> Path:
     override = os.environ.get("FILM_FOUNDRY_UI_SETTINGS")
-    return Path(override) if override else app_root() / "user_presets" / "desktop_ui.json"
+    return Path(override) if override else profile_root() / "desktop_ui.json"
 
 
 _documents = FileRevisionCache(8)

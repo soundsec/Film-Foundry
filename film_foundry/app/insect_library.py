@@ -1,4 +1,5 @@
 """Local film-gate silhouettes. Recipes carry their own copy of the coverage."""
+from film_foundry.app.user_locations import profile_root
 import base64
 from pathlib import Path
 from uuid import uuid4
@@ -6,7 +7,6 @@ from uuid import uuid4
 import numpy as np
 from PIL import Image, ImageOps
 
-from film_foundry.app.paths import app_root
 from film_foundry.contracts.insect_silhouette import SIDE, silhouette_pixels
 from film_foundry.core.atomic_io import atomic_write_json, strict_json_load
 
@@ -51,7 +51,7 @@ def make_silhouette(name, mask):
 
 class InsectLibrary:
     def __init__(self, directory=None):
-        self.directory = Path(directory) if directory is not None else app_root() / 'user_presets' / 'insects'
+        self.directory = Path(directory) if directory is not None else profile_root() / 'insects'
 
     def entries(self):
         records, unreadable = [], []

@@ -6,6 +6,7 @@
 | --- | --- |
 | [Development Source Snapshot](DEVELOPMENT_SNAPSHOT.en.md) | Recent source updates, historical checkpoints, and differences from released installers |
 | [Desktop Guide](DESKTOP_GUIDE.en.md) | Installation, gallery, workbench, presets, test strips, scanning, export, CLI, and material masters |
+| [Upgrade and back up a profile](DESKTOP_GUIDE.en.md#profile-backup) | Choose personal data and cache folders, restore presets and manage remembered paths |
 | [Command Line & Batches](DESKTOP_GUIDE.en.md#cli) · [Python / IDE Scripts](DESKTOP_GUIDE.en.md#scripts) | Run saved recipes or sessions, process folders, save stages separately, and replay material recipes |
 | [Desktop Translation Guide](TRANSLATING.en.md) | Export templates, edit JSON dictionaries, and import desktop language packs |
 | [Android Translation & Porting](../android/TRANSLATING.md) | Import a JSON language pack at runtime, reuse desktop translations, or bundle one for a custom build |

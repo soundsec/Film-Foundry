@@ -6,6 +6,7 @@ same widgets for the distinct positive-transparency parameter package.
 
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 from dataclasses import asdict
 import copy
 from pathlib import Path
@@ -38,7 +39,7 @@ PROJECT_ROOT = app_root()
 RESOURCE_ROOT = resource_root()
 PRESET_DIR = RESOURCE_ROOT / "film_foundry" / "presets"
 SCANNER_PRESET_DIR = PRESET_DIR / "scanner"
-USER_SCANNER_PRESET_DIR = PROJECT_ROOT / "user_presets" / "scanner"
+USER_SCANNER_PRESET_DIR = profile_root() / "scanner"
 APP_TITLE = "Film Foundry - Negative Scanner Render Editor"
 SUPPORTED_INTERPRETER_KEY = "negative_scan"
 SUPPORTED_TARGET_MEDIUM_PROCESS = "negative"

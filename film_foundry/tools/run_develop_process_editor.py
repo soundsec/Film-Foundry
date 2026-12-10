@@ -7,6 +7,7 @@ Material-specific editors and scan/view editors remain separate.
 
 from __future__ import annotations
 
+from film_foundry.app.user_locations import profile_root
 from dataclasses import asdict
 import copy
 from pathlib import Path
@@ -43,7 +44,7 @@ PROJECT_ROOT = app_root()
 RESOURCE_ROOT = resource_root()
 PRESET_DIR = RESOURCE_ROOT / "film_foundry" / "presets"
 DEVELOP_PRESET_DIR = PRESET_DIR / "develop"
-USER_DEVELOP_PRESET_DIR = PROJECT_ROOT / "user_presets" / "develop"
+USER_DEVELOP_PRESET_DIR = profile_root() / "develop"
 APP_TITLE = "Film Foundry - Silver-Halide Film Process Program Editor"
 SUPPORTED_MEDIUM_PROCESSES = {"", "film", "negative", "reversal", "slide", "positive"}
 DEVELOP_RECIPE_SCALAR_FIELDS = (
@@ -974,7 +975,18 @@ class DevelopProcessEditor:
                 detail = local_text(f"{path.name} 已存在。", f"{path.name} already exists.")
             if not message_box.askyesno(local_text("覆盖冲洗流程", "Overwrite Process Preset"), f"{detail}\n{local_text('是否继续？', 'Continue?')}", parent=self.root):
                 return
-        save_json(path, self._preset_payload(config))
+        payload = self._preset_payload(config)
+        mask = config.chemistry.light_leak_mask_path
+        if mask:
+            from uuid import uuid4
+            from film_foundry.core.atomic_io import atomic_copy2
+            source = Path(mask).resolve()
+            folder = profile_root() / 'masks'
+            if not source.is_relative_to(folder.resolve()):
+                source = atomic_copy2(source, folder / uuid4().hex / source.name)
+            payload['develop']['light_leak_mask_path'] = str(source)
+            self.light_leak_mask_path.set(str(source))
+        save_json(path, payload)
         self.preset_name.set(stem)
         self._refresh_preset_choices()
         self.status.set(local_text(f"已保存用户冲洗流程：{path}", f"Saved user process preset: {path}"))

@@ -602,7 +602,9 @@ class DesktopLibrary(QtWidgets.QWidget):
 
     def import_dialog(self,*,materials=False):
         mask='Materials (*.npz *result.json)' if materials else 'Images / materials (*.jpg *.jpeg *.png *.tif *.tiff *.webp *.bmp *.dng *.npz *result.json)'
-        paths,_=QtWidgets.QFileDialog.getOpenFileNames(self,text('导入图像或材料','Import images or materials'),'',mask)
+        from film_foundry.app.desktop_settings import load_settings
+        folder = load_settings().get('gallery_import_dir', '')
+        paths,_=QtWidgets.QFileDialog.getOpenFileNames(self,text('导入图像或材料','Import images or materials'),folder,mask)
         return self.import_paths(paths)
 
     def import_paths(self,paths):
@@ -613,6 +615,13 @@ class DesktopLibrary(QtWidgets.QWidget):
                 from film_foundry.app.catalog_assets import path_key
                 failed = {path_key(f['path']) for f in failures}
                 imported = {path_key(p) for p in paths} - failed
+                if imported:
+                    from film_foundry.app.desktop_settings import load_settings, save_settings
+                    folder = str(next(Path(p).resolve().parent for p in paths if path_key(p) in imported))
+                    settings = load_settings()
+                    if settings.get('gallery_import_dir') != folder:
+                        settings['gallery_import_dir'] = folder
+                        save_settings(settings)
                 images = {p for p in imported if Path(p).suffix.lower() in SUPPORTED_EXTENSIONS}
                 material_paths = imported.intersection(path_key(a['path']) for a in self.catalog.assets() if a['role'] != 'source')
                 collection = 1 if imported & material_paths else 0

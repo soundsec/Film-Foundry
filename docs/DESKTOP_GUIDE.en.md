@@ -6,7 +6,7 @@ This guide covers desktop installation, the gallery and single-window workbench,
 
 ## Table of Contents
 
-- [Installation and Launch](#start)
+- [Installation and Launch](#start) · [Personal data and backup](#profile-backup)
 - [Workbench, Tasks, Previews, and Controls](#workbench) · [Emulsion layers and grain](#coatings)
 - [Saving Work, Automatic Recovery, and Preset Sharing](#preset-sharing)
 - [Material, Development, and Scanner Catalog](#presets)
@@ -45,9 +45,19 @@ python -m film_foundry.tools.run_desktop_gui
 
 ### Windows portable build
 
-Download the portable package from GitHub Releases, extract it, and **keep the entire `FilmFoundry` folder intact** before running `FilmFoundry.exe`. Alpha builds are unsigned and may trigger a Windows SmartScreen prompt.
+Download the portable package from GitHub Releases, extract the entire ZIP into a new folder and run `FilmFoundry.exe` from that folder. Alpha builds are unsigned and may trigger a Windows SmartScreen prompt.
 
 ---
+
+<a id="profile-backup"></a>
+
+## Personal data and backup (Windows 0.5.2)
+
+Open **Global settings → Personal data & backup**. The default profile is `%LOCALAPPDATA%\FilmFoundry\user_presets` and the default thumbnail cache is `%LOCALAPPDATA%\FilmFoundry\cache`. You can choose each folder independently. Save and restart to use the selected profile in the desktop app, standalone editors and CLI.
+
+- **Upgrade or change drives.** When upgrading from 0.5.1, select the `user_presets` folder beside the old executable. To move to another drive, choose **Copy current profile to another location…**, pick the destination, then save and restart.
+- **Back up or restore.** Choose **Back up current settings and presets…** to create an `.ffbackup` file. On another computer, choose **Restore backup into a new folder…**, select the parent folder, then save and restart. The backup includes presets, insect silhouettes, available masks and the gallery index. Back up original photos, work files and scans separately.
+- **Remove gallery paths.** Under **Global settings → Workspace & library → Manage remembered paths**, select source folders, recent work or the last import folder to remove. **Select unavailable paths** can help you find old entries. Deselect any temporarily disconnected drives you want to keep. Removing a reference preserves the files on disk.
 
 <a id="workbench"></a>
 
@@ -113,7 +123,7 @@ Select `.dng` files directly from the gallery. Desktop decodes black/white level
   - **Mirroring & focus shift**: Base-first loading mirrors horizontally by default (or choose **Camera orientation** / **Vertical**; factory edge marks keep film coordinates). **Automatically compensate focus shift** starts off and tracks paraxial residual $d / n$ from support thickness and refractive index (e.g., `125 µm` at `n = 1.48` yields `84.46 µm`, or enter a manual µm shift; defocus scales with taking aperture at equal exposure).
   - **Support transmission & HARMAN RED 125**: Generic reverse exposure attenuates incident light through the unprocessed permanent support ($10^{-D}$ per RGB band, using `clear_support_density_rgb` capped by total base on color negatives and full `film_base_density_rgb` on silver B&W/reversals) plus initial carbon backing. Load the [matched RED 125 reference recipe](../film_foundry/presets/harman_red_125_reference.json) for calibrated stock, standard C41, and fixed scan, or pick **HARMAN RED 125 wedge reference** inside loading controls (CLI: `--film-side base --rear-profile harman_red_125 --rear-mirror horizontal`, optional `--rear-auto-refocus`).
 - **Visible-light lens filters**: In the same **Lens filter & exposure conditions…** dialog, pick Yellow, Orange, Red, Green, Blue, Skylight, or custom RGB transmittance percentages. Enabling **neutral-light compensation** restores neutral total exposure while preserving color shifts or B&W tonal separation; disabling it retains true filter light loss (turn off scanner auto-normalization when comparing exposure loss). Selected filters freeze into the latent image.
-- **Gate insect silhouette library**: Expand **Gate dirt → Insect library** in the film workspace (or process editor) to hand-draw silhouettes or import transparent PNGs / high-contrast shapes (`user_presets/insects`), previewing **Small gnat**, **Normal**, and **Large moth** sizes on the full scene and a fixed loupe crop. Click **Use selected shape** and enable **Insects** for exposure; resetting gate identity changes placement and angle, and workspaces/FFC2 codes embed the chosen silhouette.
+- **Gate insect silhouette library**: Expand **Gate dirt → Insect library** in the film workspace (or process editor) to hand-draw silhouettes or import transparent PNGs / high-contrast shapes (the `insects` subfolder of your profile), previewing **Small gnat**, **Normal**, and **Large moth** sizes on the full scene and a fixed loupe crop. Click **Use selected shape** and enable **Insects** for exposure; resetting gate identity changes placement and angle, and workspaces/FFC2 codes embed the chosen silhouette.
 - **Three-color separation & registration**: Open **Work → Three-Color Separation & Composite** to expose one photo into three R/G/B monochrome negatives, or load three already-developed B&W media in R, G, B order. Switch to **Composite** to adjust per-channel pixel offsets and exposure, then export a 16-bit color PNG, parameter record, and three independently rescannable NPZ files.
 
 ```bash
@@ -516,7 +526,7 @@ Explicit CLI flags override loaded configuration values. Run `python -m film_fou
 python -m film_foundry.app.cli full input_images outputs/prints \
   --preset film_foundry/presets/generic_color_negative.json --progress
 python -m film_foundry.app.cli full input_images outputs/session-prints \
-  --session user_presets/film_foundry_session.json --progress
+  --session session.json --progress
 ```
 
 `--progress` reports stage progress on stderr. Re-run with `--resume` after an interruption to skip files whose primary outputs are already complete (use a fresh output folder when changing recipes).
@@ -569,7 +579,7 @@ subprocess.run(
 
 ### Standalone editors
 
-User presets live in `user_presets/` and take precedence over built-in presets of the same name. Besides opening them inside the main window, you can launch each editor standalone:
+User presets live in the configured profile folder and take precedence over built-in presets of the same name. Besides opening them inside the main window, you can launch each editor standalone:
 
 - Material editor: `python -m film_foundry.tools.run_film_material_editor`
 - Development process editor: `python -m film_foundry.tools.run_develop_process_editor`

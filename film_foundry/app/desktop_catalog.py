@@ -4,6 +4,7 @@ Rating semantics match Android GalleryPreferences / GalleryQuery: 0 is unrated,
 1..5 stars, a separate favorite flag, and any/gt/lt/ge/le comparisons. Storage
 is desktop-local; this is not a phone SharedPreferences synchronization format.
 """
+from film_foundry.app.user_locations import profile_root
 from pathlib import Path
 import os
 import stat
@@ -12,7 +13,6 @@ from uuid import uuid4
 from copy import deepcopy
 from time import time
 
-from film_foundry.app.paths import app_root
 from film_foundry.core.atomic_io import atomic_write_json, strict_json_load
 
 from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
@@ -22,7 +22,7 @@ IMAGE_SUFFIXES = SUPPORTED_EXTENSIONS
 
 class DesktopCatalog:
     def __init__(self, path=None):
-        self.path = Path(path or os.environ.get('FILM_FOUNDRY_CATALOG', app_root()/'user_presets'/'desktop_catalog.json'))
+        self.path = Path(path or os.environ.get('FILM_FOUNDRY_CATALOG', profile_root()/'desktop_catalog.json'))
         self.entries = []
         self.results = []
         self.asset_annotations = {}
