@@ -269,7 +269,7 @@ def _case_density_accidents(ctx: AuditContext) -> ArrayArtifacts:
         process_mode="monobath",
         fixer_exhaustion=0.65,
         chemical_stain=0.62,
-        silver_plating=0.58,
+        silver_plating=0.58, legacy_optical_artifacts=True,
     )
     result = apply_density_accident_components(
         _material_density(ctx),

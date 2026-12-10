@@ -24,13 +24,15 @@ from film_foundry.core.film_process.integration import (
     shape_positive_density_fraction,
     shape_positive_dye_chroma,
 )
-from film_foundry.core.film_process.operators import (
+from .substances import BathCoupler, DyeProduct
+from .coating_program import compile_coating_program
+from .execution import apply_process_program
+from .program_model import (
     CompatibilityProfile,
     FilmProcessAction,
     FilmProcessProgram,
     FilmProcessResult,
     FilmProcessStep,
-    apply_process_program,
 )
 from film_foundry.core.film_process.programs import (
     black_and_white_negative_program,
@@ -46,6 +48,9 @@ from film_foundry.core.film_process.recipe import (
 )
 
 __all__ = [
+    "compile_coating_program",
+    "BathCoupler",
+    "DyeProduct",
     "CompatibilityProfile",
     "FilmFinalMedium",
     "FilmProcessAction",

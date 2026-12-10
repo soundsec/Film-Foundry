@@ -1,0 +1,44 @@
+{
+  "film": {
+    "name": "Kodachrome 1938",
+    "recommended_ei": 10,
+    "medium_process": "slide",
+    "image_polarity": "positive",
+    "color_process": "color",
+    "base_density_role": "support_only",
+    "clear_support_density_rgb": [0.04, 0.04, 0.04],
+    "film_base_density_rgb": [0.04, 0.04, 0.04],
+    "auxiliary_layer_amount": 0,
+    "density_min": [0, 0, 0],
+    "density_max": [1, 1, 1],
+    "hd_gamma": [0.5, 0.5, 0.5],
+    "log_exposure_toe": [-2, -2, -2],
+    "log_exposure_shoulder": [0, 0, 0],
+    "hd_toe_width": 0.12,
+    "hd_shoulder_width": 0.16,
+    "halation_exponential_radius": 0.01,
+    "granularity_sigma": [0.0075, 0.007125, 0.00825],
+    "reaction_profile": {
+      "model": "film_bath_response_v2",
+      "composition": {
+        "sensitive_phase": "silver_halide",
+        "incorporated_couplers": "absent",
+        "basis": "design",
+        "source": "FF family design. Historical daylight speed and selective reversal process."
+      },
+      "reagents": {}
+    },
+    "coating_stack": {
+      "model": "ordered_coatings_v1",
+      "exposure_basis": "physical",
+      "layers": [
+        {"id": "B", "kind": "emulsion", "record": "B", "sensitivity_rgb": [0, 0, 1], "speed_ev": -2.6780719},
+        {"id": "yellow-filter", "kind": "filter", "density_rgb": [0, 0, 3]},
+        {"id": "G", "kind": "emulsion", "record": "G", "sensitivity_rgb": [0, 1, 0.5], "speed_ev": -2.6780719},
+        {"id": "R", "kind": "emulsion", "record": "R", "sensitivity_rgb": [1, 0, 0.5], "speed_ev": -2.6780719},
+        {"id": "support", "kind": "support"}
+      ]
+    },
+    "recommended_develop_preset": "selective_1938_like_color_reversal"
+  }
+}

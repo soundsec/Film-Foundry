@@ -974,7 +974,7 @@ def apply_density_accident_components(
         * (1.0 + 0.20 * agitation_deficit)
     )
     stain_strength = float(np.clip(state.chemical_stain * stain_pathology, 0.0, 1.0))
-    plating_strength = float(np.clip(state.silvering_factor, 0.0, 1.5))
+    plating_strength = float(np.clip(state.silvering_factor, 0.0, 1.5)) if recipe.legacy_optical_artifacts else 0.0
     reticulation_strength = float(np.clip(state.reticulation_strength, 0.0, 1.0))
     if (
         stain_strength <= 1e-6

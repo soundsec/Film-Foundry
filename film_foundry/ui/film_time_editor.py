@@ -2,7 +2,9 @@
 from copy import deepcopy
 from film_foundry.ui.qt import QtWidgets
 from film_foundry.ui.curve_editor import text
-from film_foundry.contracts.film_time import MODELS,RESPONSE_MODEL,RESPONSE_MODEL_V2,VECTORS,SCALARS,validate_history,validate_response
+from film_foundry.contracts.film_time import (MODELS, RESPONSE_MODEL, RESPONSE_MODEL_V2, RESPONSE_MODEL_V3,
+                                              VECTORS, SCALARS, validate_history, validate_response,
+                                              surface_printout_enabled)
 
 FIELDS={
  'storage':(('duration_days','时长 / 天','Duration / days',365.),('temperature_c','温度 °C','Temperature °C',20.),('relative_humidity','相对湿度 0–1','Relative humidity 0–1',.5)),
@@ -130,7 +132,7 @@ class FilmTimeDialog(QtWidgets.QDialog):
             self.enabled=QtWidgets.QCheckBox(text('启用材料时间响应','Enable material time response'));self.enabled.setChecked(config.film.time_response is not None);form.addRow(self.enabled)
             values=validate_response(config.film.time_response or {'model':RESPONSE_MODEL_V2})
             self.surface_light=QtWidgets.QCheckBox(text('表面残盐也参与受光','Include surface salt in light exposure'))
-            self.surface_light.setChecked(values['model']==RESPONSE_MODEL_V2);form.addRow(self.surface_light)
+            self.surface_light.setChecked(surface_printout_enabled(values));form.addRow(self.surface_light)
             self.surface_light.setEnabled(self.enabled.isChecked());self.enabled.toggled.connect(self.surface_light.setEnabled)
             self.surface_light.setToolTip(text('表面漂白盐沿同一末段受光条件转为等量银，保留原附着位置与乳剂归属。使用各层光剂量的均值及漂白盐相对响应；已定影或移出的盐不再反应，不额外生成染料。旧v1材料需明确开启。','Surface bleached salt converts to equal silver-equivalent mass in the same final light stage, preserving attachment. Uses mean layer dose and the bleached-salt response; fixed or removed salt cannot react, and no dye is generated. Enable explicitly for legacy v1 stocks.'))
             for key in (*VECTORS,*SCALARS):
@@ -140,9 +142,24 @@ class FilmTimeDialog(QtWidgets.QDialog):
                     control=QtWidgets.QDoubleSpinBox();control.setDecimals(6);control.setRange(0.,10.) if key in VECTORS else control.setRange(*SCALARS[key][1:]);control.setValue(value);line.addWidget(control);widgets.append(control)
                 self.controls[key]=widgets;form.addRow(text(*LABELS[key]),container)
                 container.setEnabled(self.enabled.isChecked());self.enabled.toggled.connect(container.setEnabled)
+            self.fog_group=QtWidgets.QGroupBox(text('储存灰雾使用独立温湿响应','Separate storage-fog response to temperature and humidity'))
+            self.fog_group.setCheckable(True)
+            self.fog_group.setChecked('storage_fog_environment' in values)
+            self.fog_group.setEnabled(self.enabled.isChecked())
+            self.enabled.toggled.connect(self.fog_group.setEnabled)
+            fog_form=QtWidgets.QFormLayout(self.fog_group);form.addRow(self.fog_group)
+            self.fog_controls={}
+            for key in ('temperature_q10','humidity_sensitivity'):
+                control=QtWidgets.QDoubleSpinBox()
+                control.setDecimals(6);control.setRange(*SCALARS[key][1:])
+                control.setValue(values.get('storage_fog_environment',values)[key])
+                fog_form.addRow(text(*LABELS[key]),control)
+                self.fog_controls[key]=control
             page.setToolTip(text('三列依次为材料R/G/B感光层，黑白材料取均值。系数是创作型降阶响应，不是品牌材料标定。曝光后随材料冻结。','Columns are material R/G/B-sensitive layers; monochrome uses their mean. These are creative reduced responses, not calibrated stock constants; they freeze at exposure.'))
             self.storage=TimeHistoryEditor('storage',config.film.storage_history,config_provider=self.target_config);tabs.addTab(self.storage,text('曝光前储存','Storage before exposure'))
             self.enabled.toggled.connect(self.storage.refresh_target);self.surface_light.toggled.connect(self.storage.refresh_target)
+            self.fog_group.toggled.connect(self.storage.refresh_target)
+            for control in self.fog_controls.values():control.valueChanged.connect(self.storage.refresh_target)
             for controls in self.controls.values():
                 for control in controls:control.valueChanged.connect(self.storage.refresh_target)
             from film_foundry.ui.film_exposure_editor import ReciprocityEditor
@@ -162,8 +179,12 @@ class FilmTimeDialog(QtWidgets.QDialog):
 
     def read_response(self):
         if not self.enabled.isChecked():return None
-        return validate_response({'model':RESPONSE_MODEL_V2 if self.surface_light.isChecked() else RESPONSE_MODEL,
-            **{k:([w.value() for w in ws] if k in VECTORS else ws[0].value()) for k,ws in self.controls.items()}})
+        result={k:([w.value() for w in ws] if k in VECTORS else ws[0].value()) for k,ws in self.controls.items()}
+        result['model']=RESPONSE_MODEL_V2 if self.surface_light.isChecked() else RESPONSE_MODEL
+        if self.fog_group.isChecked():
+            result.update(model=RESPONSE_MODEL_V3, surface_salt_printout=self.surface_light.isChecked(),
+                          storage_fog_environment={k:w.value() for k,w in self.fog_controls.items()})
+        return validate_response(result)
 
     def apply(self):
         try:

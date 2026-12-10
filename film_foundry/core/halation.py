@@ -589,6 +589,22 @@ def apply_parameterized_warm_return(
     return output
 
 
+def rear_filter_path(film, side, *, layer_addition):
+    """Passes still owed before the returned light reaches a receptor."""
+    if not film.physical_coating_optics:
+        return None
+    filters = [row for row in film.coating_stack["layers"] if row.get("rear_return_absorber")]
+    if not filters:
+        return None
+    density = sum(row["density_rgb"][0] for row in filters)
+    # Emulsion-first: out and back. Base-first: the incoming beam crosses
+    # once. RGB injection pays that pass in optical_path with the primary
+    # beam; an addition injected directly at the receptors bypasses it.
+    passes = 2 if side == "emulsion" else int(layer_addition)
+    return {"filter_ids": [row["id"] for row in filters], "single_pass_density": density,
+            "passes_before_injection": passes, "return_multiplier": 10. ** (-passes * density)}
+
+
 def halation_return_field(
     image: np.ndarray,
     film: FilmStockConfig,
@@ -598,6 +614,8 @@ def halation_return_field(
     allow_empty_none: bool = False,
     source_model: str = FULL_HALATION_SOURCE_MODEL,
     source_workers: int = 1,
+    film_side: str = "emulsion",
+    layer_addition: bool = False,
 ) -> np.ndarray | None:
     """Build one scalar material-return field before choosing its coupling."""
     image = np.asarray(image, dtype=np.float32)
@@ -606,6 +624,9 @@ def halation_return_field(
 
     backing = exposure_return(film.carbon_backing)
     return_fraction = 1.0 if backing is None else backing['return_fraction']
+    path = rear_filter_path(film, film_side, layer_addition=layer_addition)
+    if path is not None:
+        return_fraction *= path["return_multiplier"]
     if return_fraction == 0.0:
         return None if allow_empty_none else np.zeros(image.shape[:2], dtype=np.float32)
 
@@ -657,7 +678,7 @@ def apply_halation(
     source_model: str = FULL_HALATION_SOURCE_MODEL,
     source_workers: int = 1,
     exposure_ceiling: float | None = 4.0,
-    *, consume_input: bool = False,
+    *, consume_input: bool = False, film_side: str = "emulsion",
 ) -> np.ndarray:
     """用 PSF 对高光泄漏能量做卷积，再以暖色散射能量加回线性图像。"""
     image = np.asarray(image, dtype=np.float32)
@@ -671,6 +692,7 @@ def apply_halation(
         work_long_edge=work_long_edge,
         source_model=source_model,
         source_workers=source_workers,
+        film_side=film_side,
     )
     return apply_parameterized_warm_return(image, spread, film, exposure_ceiling=exposure_ceiling,
                                            consume_input=consume_input)

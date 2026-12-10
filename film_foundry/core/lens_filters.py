@@ -29,7 +29,7 @@ def filter_loss_ev(film, key, side="emulsion"):
         for row, gain in optical_path(film, side):
             signal = received_light(samples * gain, film, row, count, RECORDS.index(row["record"]))
             doses += np.maximum(0., signal) * (row["amount"] * 2.**row["speed_ev"])
-        transmission = doses[1] / doses[0] if doses[0] > 0 else 1.
+        transmission = doses[1] / doses[0] if doses[0] > 0 else 0.
     elif (film.spectral_exposure_profile is None and film.monochrome_exposure_model == MONO_LEGACY_EXPOSURE
             and film.color_process.strip().lower().replace("-", "_").replace(" ", "_") in {"bw", "black_white", "monochrome"}):
         transmission = np.dot(throughput, (.2126, .7152, .0722))

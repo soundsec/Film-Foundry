@@ -186,6 +186,7 @@ def half_frame_work(paths, mode, config, output, *, control=None, on_result=None
     cfg.chemistry.frame_long_edge_mm = 38. if mode == 'native' else 24.
     if cfg.film.spatial_reference_short_edge_mm is None:
         cfg.film.spatial_reference_short_edge_mm = 24.
+    first_slot = (cfg.film_border.strip_frame_index or 1) if cfg.film.halide_pattern else 1
     groups = (paths,) if mode == 'native' else [(p,) for p in paths]
     parts, media, records = [], [], []
 
@@ -222,13 +223,16 @@ def half_frame_work(paths, mode, config, output, *, control=None, on_result=None
                 master = path
             else:
                 window = ('left', 'right')[index-1] if mode == 'post' else ('pair' if mode == 'native' else None)
+                slot = first_slot + index - 1
                 cfg.film_border = replace(cfg.film_border, frame_number=index, imprint_pair_gate=window)
+                if cfg.film.halide_pattern is not None:
+                    cfg.film_border = replace(cfg.film_border, strip_frame_index=slot)
                 # Transform each photograph before it meets the unexposed margins.
                 gate_config = replace(cfg, exposure=replace(cfg.exposure, invert_photo=False))
                 medium, master, _ = develop_image_file(path, root / f'gate-{index}', gate_config, control=control,
                     source_loader=_gate_loader(group, independent=mode == 'single', landscape_pair=landscape_pair,
                                                invert_photo=cfg.exposure.invert_photo),
-                    frame_identity={'roll_id':run_id,'frame_index':index})
+                    frame_identity={'roll_id':run_id,'frame_index':slot})
                 scan = scan_medium_output(medium, cfg, str(cfg.scanner.interpretation_mode or 'auto'))
                 del medium
             if mode == 'post':

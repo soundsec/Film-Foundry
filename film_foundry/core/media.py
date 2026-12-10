@@ -9,6 +9,7 @@ do not scatter string comparisons through the engine.
 from __future__ import annotations
 
 from film_foundry.model.config import DarkroomConfig
+from .base_optics import base_type as chromogenic_base_type
 
 
 NEGATIVE_PROCESSES = {"negative", "color_negative", "bw_negative", "film_negative"}
@@ -38,7 +39,7 @@ def config_development_process(config: DarkroomConfig) -> str:
     preset behavior, except that a legacy develop preset explicitly declaring
     reversal/slide may still route a negative material through reversal.
     """
-    if getattr(config.chemistry, "process_steps", None) is not None:
+    if config.chemistry.coating_program is not None or getattr(config.chemistry, "process_steps", None) is not None:
         from film_foundry.core.film_process.recipe import program_from_develop_recipe
         from film_foundry.core.implementation_plan import resolve_implementation_plan
         plan=resolve_implementation_plan(config)
@@ -72,6 +73,9 @@ def is_positive_process(config: DarkroomConfig) -> bool:
 
 def is_monochrome_process(config: DarkroomConfig) -> bool:
     """Return whether the selected program produces a monochrome silver image."""
+    if config.chemistry.coating_program is not None:
+        from .film_process.recipe import resolve_program_key
+        return resolve_program_key(config.chemistry).startswith("bw_")
     if getattr(config.chemistry, "process_steps", None) is not None:
         from film_foundry.contracts.process_steps import validate_process_steps
         return is_monochrome_material(config) or not any(step["action"] == "develop_color" for step in validate_process_steps(config.chemistry.process_steps))
@@ -91,18 +95,12 @@ def is_monochrome_material(config: DarkroomConfig) -> bool:
     return color_process in {"bw", "black_white", "monochrome"}
 
 
-def chromogenic_base_type(film):
-    masked = any(total > clear + 1e-6 for total, clear in zip(
-        film.film_base_density_rgb, film.clear_support_density_rgb, strict=True))
-    return "orange_mask" if masked else "clear_base"
-
-
-def developed_medium_contract(config: DarkroomConfig) -> dict[str, object]:
+def developed_medium_contract(config: DarkroomConfig, *, process_trace=()) -> dict[str, object]:
     contract = nominal_medium_contract(config)
-    if config.chemistry.process_steps is None:
+    if config.chemistry.process_steps is None and config.chemistry.coating_program is None:
         return contract
     from .film_process.polarity import material_response_polarity
-    assessment = material_response_polarity(config)
+    assessment = material_response_polarity(config, process_trace)
     response = assessment["response"]
     polarity = response if response in ("positive", "negative") else "undetermined"
     interpreters = {"positive": POSITIVE_TRANSPARENCY_INTERPRETERS,
@@ -127,14 +125,8 @@ def nominal_medium_contract(config: DarkroomConfig) -> dict[str, object]:
     color_process = normalized_process(getattr(config.film, "color_process", "color"))
     is_mono = is_monochrome_process(config)
     material_is_mono = is_monochrome_material(config)
-    native_process = config_medium_process(config)
     chromogenic_mono = color_process == 'chromogenic_monochrome'
-    clear_base_material = (material_is_mono or native_process in {"slide", "reversal", "positive"}
-                           or chromogenic_mono and chromogenic_base_type(config.film) == "clear_base")
-    experimental_clear_mask = (
-        not material_is_mono
-        and float(getattr(config.chemistry, "mask_bleach_completion", 0.0)) >= 0.98
-    )
+    stock_base = chromogenic_base_type(config.film)
 
     if process in NEGATIVE_PROCESSES or process.endswith("_negative"):
         return {
@@ -142,7 +134,7 @@ def nominal_medium_contract(config: DarkroomConfig) -> dict[str, object]:
             "medium_process": "negative",
             "image_polarity": "negative",
             "view_mode": "transmissive",
-            "base_type": "clear_base" if (clear_base_material or experimental_clear_mask) else "orange_mask",
+            "base_type": stock_base,
             "color_system": (
                 "silver_bw"
                 if material_is_mono
@@ -157,7 +149,7 @@ def nominal_medium_contract(config: DarkroomConfig) -> dict[str, object]:
             "medium_process": process,
             "image_polarity": "positive",
             "view_mode": "transmissive",
-            "base_type": "clear_base" if (clear_base_material or experimental_clear_mask) else "orange_mask",
+            "base_type": stock_base,
             "color_system": (
                 "silver_bw"
                 if material_is_mono

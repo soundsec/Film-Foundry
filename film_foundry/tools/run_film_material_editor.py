@@ -375,8 +375,20 @@ class FilmMaterialEditor:
         choice.grid(row=1,column=3,sticky='ew',pady=3)
         def display_class(value):
             with QtCore.QSignalBlocker(choice.qt):choice.qt.setCurrentIndex(keys.index(value) if value in keys else -1)
+        def select_class(index):
+            if index < 0:
+                return
+            selected = keys[index]
+            profile = self._base_config.film.reaction_profile if self._base_config else None
+            composition = (profile or {}).get('composition', {})
+            if material_identity_for_class(selected)['color_process'] == 'monochrome' and composition.get('incorporated_couplers') == 'present':
+                display_class(self.material_class.get())
+                self.status.set(local_text('当前材料含成色剂。请用「构建材料」创建银像黑白材料。',
+                                           'This material contains couplers. Use Compose material to create silver B&W film.'))
+                return
+            self.material_class.set(selected)
         self.material_class._bind_view(display_class,choice)
-        choice.qt.currentIndexChanged.connect(lambda index:self.material_class.set(keys[index]) if index>=0 else None)
+        choice.qt.currentIndexChanged.connect(select_class)
         ui.Label(header, text="当前介质").grid(row=2, column=0, sticky="w", pady=3)
         medium_row = ui.Frame(header)
         medium_row.grid(row=2, column=1, columnspan=3, sticky="ew", pady=3, padx=(8, 0))
@@ -444,7 +456,7 @@ class FilmMaterialEditor:
         row = self._section(controls, "H-D 曲线 / 染料密度", row)
         row = self._vector(controls, "hd_gamma", "H-D gamma RGB", 0.20, 1.20, row)
         row = self._vector(controls, "density_min", "D-min / 片基灰雾", 0.00, 0.35, row)
-        row = self._vector(controls, "density_max", "D-max / 最大密度", 0.80, 2.80, row)
+        row = self._vector(controls, "density_max", "D-max / 最大密度", 0.80, 4.00, row)
         row = self._vector(controls, "log_exposure_toe", "toe 位置 logE", -3.40, -1.20, row)
         row = self._vector(controls, "log_exposure_shoulder", "shoulder 位置 logE", -0.20, 1.20, row)
         row = self._scalar(controls, "hd_toe_width", "toe 宽度", 0.04, 0.60, row)
@@ -501,8 +513,8 @@ class FilmMaterialEditor:
         row = self._vector(controls, "cross_process_layer_balance", "非原生材料额外层兼容倍率（与程序倍率相乘）", 0.00, 2.00, row)
 
         row = self._section(controls, "片基 / 颗粒 / 解析力", row)
-        row = self._vector(controls, "film_base_density_rgb", "综合色罩 / 片基 RGB 光学密度（可自定义颜色）", 0.00, 1.30, row)
-        row = self._vector(controls, "clear_support_density_rgb", "透明片基 RGB 密度下限", 0.00, 0.50, row)
+        row = self._vector(controls, "film_base_density_rgb", "综合色罩 / 片基 RGB 光学密度（可自定义颜色）", 0.00, 32., row)
+        row = self._vector(controls, "clear_support_density_rgb", "透明片基 RGB 密度下限", 0.00, 32., row)
         row = self._scalar(controls, "base_dye_interaction_strength", "片基—染料光谱耦合强度", 0.00, 1.00, row)
         row = self._scalar(controls, "experimental_mask_bleach_susceptibility", "实验性色罩漂白敏感度", 0.00, 1.00, row)
         row = self._scalar(controls, "experimental_mask_bleach_dye_damage", "实验性色罩漂白染料损伤", 0.00, 1.00, row)
@@ -748,7 +760,8 @@ class FilmMaterialEditor:
 
     def _vector(self, parent: ui.Frame, key: str, label: str, min_value: float, max_value: float, row: int) -> int:
         from film_foundry.ui.film_parameter_help import field_label,describe_control
-        vars_ = (ui.FloatValue(value=0.0), ui.FloatValue(value=0.0), ui.FloatValue(value=0.0))
+        initial = min_value if key == 'density_max' else 0.
+        vars_ = tuple(ui.FloatValue(value=initial) for _ in range(3))
         self.vector_vars[key] = vars_
         label_widget=ui.Label(parent,text=field_label(key,label))
         label_widget.grid(row=row,column=0,sticky='w',pady=3)
@@ -765,11 +778,14 @@ class FilmMaterialEditor:
                 cell,
                 from_=min_value,
                 to=max_value,
-                increment=(max_value - min_value) / 200.0,
+                increment=0.01 if key in ("density_max", "film_base_density_rgb", "clear_support_density_rgb") else (max_value - min_value) / 200.0,
+                expand_on_load=key in ("density_max", "film_base_density_rgb", "clear_support_density_rgb"),
                 textvariable=var,
                 width=9,
                 justify="center",
             )
+            if key in ("film_base_density_rgb", "clear_support_density_rgb"):
+                spin.qt.setDecimals(6)
             spin.grid(row=0, column=1, sticky="ew")
             describe_control(key,spin)
             vector_frame.columnconfigure(index, weight=1, uniform="rgb_vector")
@@ -1106,7 +1122,8 @@ class FilmMaterialEditor:
 
         base = np.asarray(config.film.film_base_density_rgb, dtype=np.float32)
         transmittance = np.clip(10.0 ** (-base), 0.0, 1.0)
-        swatch = tuple(int(round(value * 255.0)) for value in transmittance)
+        from film_foundry.core.color import linear_to_srgb
+        swatch = tuple(int(round(value * 255.0)) for value in linear_to_srgb(transmittance))
         draw.rectangle((x0, 14, x0 + 46, 26), fill=swatch, outline=(90, 86, 78))
         draw.text((x0 + 54, 12), f"{config.film.name}  |  base preview", fill=(42, 38, 34))
         draw.text((x0, height - 29), "log10(relative exposure)", fill=(70, 66, 58))

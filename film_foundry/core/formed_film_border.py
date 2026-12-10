@@ -332,7 +332,7 @@ def form_film_border(medium, config, snapshot, program_kind):
             raise ValueError("Native film rebates require a silver-halide optical master")
         from .native_film_strip import finish_strip
         optical = finish_strip(medium, config, border, dose, holes)
-        return record_strip(optical, border, layout, label, snapshot)
+        return record_strip(optical, border, layout, label, snapshot, config.film)
     from film_foundry.core.film_process import integration
     processors = {
         'bw_negative': integration.develop_bw_negative_reduced,
@@ -366,7 +366,9 @@ def form_film_border(medium, config, snapshot, program_kind):
         # describes only the common baths; the image keeps its original timeline.
         baths = [event for event in timeline['events'] if event['kind'] not in ('emulsion_wear', 'emulsion_shear')]
         chemistry = replace(chemistry, process_events={**timeline, 'events': baths} if baths else None)
-    response = processors[program_kind](exposure, config.film, chemistry,
+    # Attached rebates use a tone calibration ramp, whose columns are dose samples, not stock positions.
+    ramp_stock = replace(config.film, halide_pattern=None) if config.film.halide_pattern else config.film
+    response = processors[program_kind](exposure, ramp_stock, chemistry,
                                        retain_latent_fraction=False, retain_grain_moments=False)
     position = np.clip(dose/dose_range,0,1) * (count - 1)
     lo = position.astype(np.int32); hi = np.minimum(lo+1, count-1)
@@ -429,6 +431,16 @@ def form_film_border(medium, config, snapshot, program_kind):
         support = np.asarray(final.clear_support_density_rgb if final.clear_support_density_rgb is not None
                              else final.base_density_rgb) + np.asarray(final.auxiliary_density_rgb) * final.auxiliary_remaining
         optical_strip = mix_density(optical_strip, support, coverage)
+    passive_strip = passive_density = None
+    if medium.non_imaging_pools is not None:
+        from .film_process.non_imaging import optical_density
+        specs = medium.metadata["film_process_model"]["non_imaging_layers"]
+        ramp = response.process_result.state.non_imaging_pools
+        ramp = np.broadcast_to(ramp, (*exposure.shape[:2], *ramp.shape[2:]))
+        passive_strip = lookup(ramp.reshape(*exposure.shape[:2], -1)).reshape(*dose.shape, *ramp.shape[2:])
+        passive_density = optical_density(passive_strip, specs)
+        optical_strip += passive_density
+        passive_strip *= (1-holes)[..., None, None]
     # A perforation transmits air, including partially covered edge pixels.
     optical_strip = -np.log10(holes[..., None] + (1-holes[..., None]) * np.power(10., -optical_strip))
     layers = getattr(response, 'density_cmy', None)
@@ -456,10 +468,27 @@ def form_film_border(medium, config, snapshot, program_kind):
     kwargs.update({name: surround(getattr(medium, name), history_strip)
                    for name in ('linear_input', 'after_mtf', 'after_halation')})
     kwargs['optical_density_rgb'] = surround(medium.optical_density_rgb, optical_strip)
+    if medium.colored_coupler_amounts is not None:
+        remaining = (1-holes) if coverage is None else (1-holes)*coverage
+        ramp = response.process_result.final_medium.colored_coupler_amounts
+        kwargs["colored_coupler_amounts"] = surround(medium.colored_coupler_amounts, lookup(ramp) * remaining[..., None])
+    if medium.bath_dyes:
+        remaining = (1-holes) if coverage is None else (1-holes)*coverage
+        dyes = {}
+        for key, pool in medium.bath_dyes.items():
+            ramp = (response.process_result.state.bath_dyes or {}).get(key)
+            strip = (np.zeros((*dose.shape, pool.shape[-1]), np.float32) if ramp is None else
+                     lookup(ramp) * remaining[..., None])
+            dyes[key] = surround(pool, strip)
+        kwargs["bath_dyes"] = dyes
+    if passive_strip is not None:
+        gate = np.broadcast_to(medium.non_imaging_pools, (*medium.frame_shape[:2], *passive_strip.shape[2:]))
+        kwargs["non_imaging_pools"] = surround(gate, passive_strip)
     if medium.spectral_medium is not None:
-        from film_foundry.core.spectral_optics import final_pool_amounts
+        from film_foundry.core.film_process.bath_dyes import spectral_sources
         spectrum = medium.spectral_medium
-        _, components = final_pool_amounts(response.process_result.final_medium)
+        _, components, external = spectral_sources(response.process_result, config.film.spectral_material_profile,
+                                                  final_profile=spectrum.profile)
         strip_components = lookup(components) * (1-holes[..., None])
         zeros = np.zeros(dose.shape+(3,), dtype=np.float32)
         gate_coverage = spectrum.emulsion_coverage
@@ -468,12 +497,27 @@ def form_film_border(medium, config, snapshot, program_kind):
         surface = spectrum.post_process_density_rgb
         if ink and surface is None:
             surface = np.zeros(medium.frame_shape, dtype=np.float32)
+        strip_overlay = pigment*(1-holes[...,None])*(1-wear[...,None] if wear is not None else 1.) if ink else zeros
+        if passive_density is not None:
+            strip_overlay = strip_overlay + passive_density * (1-holes[...,None])
+        gate_covered = spectrum.covered_density_rgb
+        covered_strip = zeros
+        if external is not None:
+            dye_strip = lookup(external) * (1-holes[..., None])
+            if gate_covered is not None or coverage is not None:
+                if gate_covered is None:
+                    gate_covered = np.zeros(medium.frame_shape, np.float32)
+                covered_strip = dye_strip
+            else:
+                strip_overlay = strip_overlay + dye_strip
+                if surface is None:
+                    surface = np.zeros(medium.frame_shape, dtype=np.float32)
         kwargs['spectral_medium'] = replace(
             spectrum, component_amounts=surround(spectrum.component_amounts, strip_components),
-            post_process_density_rgb=surround(surface, pigment*(1-holes[...,None])*(1-wear[...,None] if wear is not None else 1.) if ink else zeros),
+            post_process_density_rgb=surround(surface, strip_overlay),
             emulsion_coverage=surround(gate_coverage, coverage if coverage is not None else np.ones_like(dose)),
-            covered_density_rgb=surround(spectrum.covered_density_rgb, zeros))
-    return record_strip(replace(medium, **kwargs), border, layout, label, snapshot)
+            covered_density_rgb=surround(gate_covered, covered_strip))
+    return record_strip(replace(medium, **kwargs), border, layout, label, snapshot, config.film)
 
 
 def factory_label(border, film):
@@ -482,7 +526,7 @@ def factory_label(border, film):
                     if c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -').strip()[:max_label] or 'FILM FOUNDRY'
 
 
-def record_strip(medium, border, layout, label, snapshot):
+def record_strip(medium, border, layout, label, snapshot, film):
     rows = layout.image_rect[1]
     native = border.formation_mode != "attached"
     leak = snapshot.get("edge_leak_rgb_v1")
@@ -559,7 +603,12 @@ def record_strip(medium, border, layout, label, snapshot):
         'light_leak_domain': 'full_strip' if native else 'edge_irradiance_continuation_v1' if leak is not None else 'none',
         'limitations': [] if native else ['no_rebate_spatial_bath_or_surface_accidents', 'no_rebate_grain'],
     }
-    return replace(medium, metadata=metadata)
+    identity = medium.base_type
+    if medium.colored_coupler_amounts is not None:
+        from .base_optics import base_type
+        identity = base_type(film, np.any(medium.colored_coupler_amounts))
+        metadata["base_type"] = identity
+    return replace(medium, base_type=identity, metadata=metadata)
 
 
 def image_gate_rows(medium, config=None):

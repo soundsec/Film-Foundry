@@ -22,7 +22,7 @@ FIELDS={
     'silver_retention':(('留银比例','Silver retention'),
         ('通过降低漂白去银保留原有银像；与表面银沉积是不同操作。不同负片／正片观察方式会产生不同影调。','Retains existing image silver by reducing bleaching; distinct from surface silver deposition. Negative and positive observation yield different tones.')),
     'silver_plating':(('表面银沉积','Surface silver deposition'),
-        ('表面反应形成的附着银层，独立于乳剂内部银像；由现有表面模型计算，不是亮度覆盖。','Attached surface silver, distinct from emulsion image silver, calculated by the surface model rather than a brightness overlay.')),
+        ('控制沉积液用量。在冲洗程序编辑器设置浴中银浓度和还原当量。','Controls applied solution volume. Set silver concentration and reducing equivalents in the process editor.')),
     'development_adjacency_strength':(('邻接效应','Adjacency effect'),
         ('显影局部差异导致的边缘响应。采用降阶空间算子，不模拟完整扩散场。','Edge response caused by local development differences, using reduced spatial operators rather than full diffusion.')),
     'push_stops':(('迫冲／减冲 EV','Push / pull EV'),

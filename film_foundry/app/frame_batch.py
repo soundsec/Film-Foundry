@@ -14,6 +14,17 @@ def frame_identity_for_item(settings, item_index, item_count):
     return value
 
 
+def bind_stock_slot(config, identity):
+    """Bind an explicitly identified exposure even when the rebate is hidden."""
+    if config.film.halide_pattern is None or not identity or "frame_index" not in identity:
+        return config
+    from dataclasses import replace
+    slot = identity["frame_index"]
+    if config.film_border.strip_frame_index == slot:
+        return config
+    return replace(config, film_border=replace(config.film_border, strip_frame_index=slot))
+
+
 def has_frame_code(border):
     plate=border.factory_composition
     if plate and plate.get("version")==2:
@@ -29,10 +40,13 @@ def needs_strip_index(border):
                                       or (border.format_key=="half_frame" and border.factory_repeat=="stock_frame")))
 
 
-def numbered_border(border, index, *, actual_slot=False):
+def numbered_border(border, index, *, actual_slot=False, patterned=False):
     from dataclasses import replace
+    if patterned:
+        first = border.strip_frame_index or 1
+        border = replace(border, strip_frame_index=index if actual_slot else first + index - 1)
     if border.frame_number is not None:
         return replace(border, frame_number=index if actual_slot else border.frame_number + index - 1)
-    if needs_strip_index(border):
+    if not patterned and needs_strip_index(border):
         return replace(border, strip_frame_index=index)
     return border

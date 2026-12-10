@@ -426,7 +426,7 @@ def test_large_light_leak_uses_bounded_global_control_field_at_full_output_size(
 def test_density_accident_component_optimization_preserves_component_formula():
     density = np.linspace(0.1, 1.2, 41 * 57 * 3, dtype=np.float32).reshape(41, 57, 3)
     original = density.copy()
-    recipe = ChemistryConfig(chemical_stain=0.63, silver_plating=0.44)
+    recipe = ChemistryConfig(chemical_stain=0.63, silver_plating=0.44, legacy_optical_artifacts=True)
     film = FilmStockConfig()
 
     components = apply_density_accident_components(
@@ -464,7 +464,7 @@ def test_deferred_accident_master_is_exactly_the_eager_compatibility_master():
     original = density.copy()
     recipe = ChemistryConfig(
         chemical_stain=0.71,
-        silver_plating=0.58,
+        silver_plating=0.58, legacy_optical_artifacts=True,
         reticulation_strength=0.66,
     )
     film = FilmStockConfig()
@@ -567,7 +567,7 @@ def test_light_leak_uses_local_entry_instead_of_four_edge_frame():
 
 def test_surface_silver_plating_adds_neutral_density_without_stain():
     density = np.ones((96, 120, 3), dtype=np.float32) * 0.5
-    recipe = ChemistryConfig(silver_plating=0.7, chemical_stain=0.0)
+    recipe = ChemistryConfig(silver_plating=0.7, chemical_stain=0.0, legacy_optical_artifacts=True)
 
     processed, maps = apply_density_accidents(
         density,
@@ -593,7 +593,7 @@ def test_surface_silver_plating_is_optically_neutral_on_color_material():
     )
     processed, _ = apply_density_accidents(
         density,
-        ChemistryConfig(silver_plating=0.8),
+        ChemistryConfig(silver_plating=0.8, legacy_optical_artifacts=True),
         rng=np.random.default_rng(19),
         film=film,
     )

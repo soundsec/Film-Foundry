@@ -141,7 +141,9 @@ def _run(source, output, latent, config, metadata, boundary, stop_after, control
         medium = develop_negative_from_latent(latent.copy(), config, rng=_rng(metadata['rng_initial']), process_run=request)
     except FilmProcessPaused as paused:
         metadata = dict(metadata, status=paused.reason, boundary={
-            'next_step': paused.boundary.next_step, 'trace': [asdict(row) for row in paused.boundary.trace],
+            'next_step': paused.boundary.next_step,
+            'trace': [{key: value for key, value in asdict(row).items() if value is not None}
+                      for row in paused.boundary.trace],
             'binding': paused.boundary.binding})
         # Cancellation also preserves a real last-completed boundary. Never
         # write checkpoint contents to a final-medium filename.

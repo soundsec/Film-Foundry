@@ -58,6 +58,12 @@ class BathSequenceView(QtCore.QObject):
             self.action.addItem(text(*ACTIONS[key]), key)
         form.addRow(text('处理类型','Process type'), self.action)
         self.action.currentIndexChanged.connect(self.action_changed)
+        self.depth_label = QtWidgets.QLabel(text('乳剂渗入深度','Emulsion penetration'))
+        self.depth = QtWidgets.QDoubleSpinBox()
+        self.depth.setRange(0., 100.)
+        self.depth.setSuffix(' %')
+        form.addRow(self.depth_label, self.depth)
+        self.depth.valueChanged.connect(self.depth_changed)
         self.numbers = {}
         advanced=QtWidgets.QWidget();advanced_form=QtWidgets.QFormLayout(advanced);polish_form(advanced_form)
         self.advanced_toggle=QtWidgets.QToolButton();self.advanced_toggle.setText(text('搅拌时长、疲劳与入浴条件','Agitation duration, exhaustion & transfer'))
@@ -127,11 +133,16 @@ class BathSequenceView(QtCore.QObject):
             if self.row!=table.currentRow():dialog.common_conditions_toggle.setChecked(False)
             self.row=table.currentRow()
             valid=self.row>=0 and table.cellWidget(self.row,0) is not None
+            depth_visible = valid and table.cellWidget(self.row,0).currentData() == 'rehalogenate_and_bleach_dye'
+            self.depth_label.setVisible(depth_visible)
+            self.depth.setVisible(depth_visible)
             if valid:
                 action=table.cellWidget(self.row,0)
                 self.title.setText(f'{self.row+1:02d} · {action.currentText()}')
                 self.action.setCurrentIndex(self.action.findData(action.currentData()))
                 self.action.setToolTip(action.toolTip())
+                if depth_visible:
+                    self.depth.setValue(100. * (action.property('original_row') or {}).get('front_depth', 1.))
                 for column,(key,_,_) in enumerate(self.fields,1):
                     item=table.item(self.row,column)
                     if item is not None:
@@ -143,11 +154,26 @@ class BathSequenceView(QtCore.QObject):
             else:self.title.setText(text('选择一个步骤','Select a step'))
             editable=valid and dialog.custom.isChecked()
             for widget in (self.action,*self.numbers.values(),*self.chemistry.values()):widget.setEnabled(editable)
+            self.depth.setEnabled(depth_visible and (editable or bool(dialog.config.chemistry.coating_program)))
             self.read_only.hide()
             self.title.setToolTip(self.read_only.toolTip() if not editable else self.action.toolTip())
             for i,button in enumerate(self.mode_buttons if hasattr(self,'mode_buttons') else ()):
                 button.setChecked(dialog.custom.isChecked()==bool(i))
         finally:self.loading=False
+
+    def depth_changed(self,value):
+        if self.loading or self.row < 0:return
+        action = self.dialog.table.cellWidget(self.row,0)
+        if not self.dialog.custom.isChecked():
+            program = self.dialog.config.chemistry.coating_program
+            source = action.property('source_bath') - 1
+            bath = program['sequence'][source]['bath']
+            program['objects']['working_baths'][bath]['front_depth'] = value / 100.
+            self.dialog.native_rows()
+            return
+        row = dict(action.property('original_row') or {})
+        row['front_depth'] = value / 100.
+        action.setProperty('original_row',row)
 
     def number_changed(self,column,value):
         if self.loading or self.row<0:return

@@ -900,6 +900,7 @@ class NumberInput(Widget):
         increment: float = 0.1,
         textvariable: ObservableValue | None = None,
         command: Callable[[], Any] | None = None,
+        expand_on_load: bool = False,
         **kwargs: Any,
     ) -> None:
         spin = _ScrollSafeNumber(parent._content_widget())
@@ -913,7 +914,12 @@ class NumberInput(Widget):
         if textvariable is not None:
             def update(value: Any) -> None:
                 blocker = QtCore.QSignalBlocker(spin)
-                spin.setValue(float(value))
+                number = float(value)
+                if expand_on_load and number > spin.maximum():
+                    spin.setMaximum(number)
+                if expand_on_load and number < spin.minimum():
+                    spin.setMinimum(number)
+                spin.setValue(number)
                 del blocker
 
             textvariable._bind_view(update, self)

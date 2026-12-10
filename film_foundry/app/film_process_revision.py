@@ -24,6 +24,10 @@ def _authored_config(metadata):
 def revision_options(metadata):
     if metadata.get('scope') not in ('frozen_program_prepared_inventory_v4','frozen_program_wet_history_v5'):return []
     reasons=locked_baths(metadata)
+    for i, step in enumerate(metadata['boundary']['binding']['program']['steps']):
+        if step.get('silver_contact') is not None:
+            source = step['bath_index'] if step.get('bath_index') is not None else i
+            reasons.setdefault(source + 1, 'explicit_working_solution')
     rows=metadata['surface_state']['definition']['baths']
     config=_authored_config(metadata);recipe=config.chemistry
     # Show authored conditions, before any per-frame variation/projection.

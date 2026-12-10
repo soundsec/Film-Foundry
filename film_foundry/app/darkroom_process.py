@@ -12,6 +12,10 @@ def editable_bath_rows(config, program):
     from film_foundry.core.process_operations import source_bath_rows
     from film_foundry.core.film_process.recipe import _base_program_from_develop_recipe
     rows = deepcopy(source_bath_rows(config, program))
+    if config.chemistry.coating_program is not None:
+        for row, stage in zip(rows, config.chemistry.coating_program['sequence'], strict=True):
+            row['label'] = stage.get('bath') or stage['light']
+        return rows
     if config.chemistry.process_steps is not None:
         return rows
     native = _base_program_from_develop_recipe(config.chemistry, mode=config.mode,
@@ -25,3 +29,19 @@ def editable_bath_rows(config, program):
             if step.dye_destruction_basis == 'explicit':
                 row['strength'] = step.strength
     return rows
+
+
+def swap_coating_stages(recipe, first, second):
+    """Swap two 1-based source positions, retaining each stage's incident and bath settings."""
+    sequence = list(recipe.coating_program['sequence'])
+    if not 1 <= min(first, second) <= max(first, second) <= len(sequence):
+        raise ValueError('Unknown coating process stage')
+    sequence[first-1], sequence[second-1] = sequence[second-1], sequence[first-1]
+    positions = {first: second, second: first}
+    for row in (recipe.process_events or {}).get('events', ()):
+        for field in ('bath', 'before_bath', 'after_bath'):
+            if row.get(field) in positions:
+                row[field] = positions[row[field]]
+    for row in recipe.bath_overrides or ():
+        row['bath'] = positions.get(row['bath'], row['bath'])
+    recipe.coating_program['sequence'] = sequence

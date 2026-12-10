@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
 from film_foundry.contracts.spectral_exposure import SpectralExposureProfile
 from film_foundry.contracts.spectral_optics import SpectralMaterialProfile
 from film_foundry.contracts.material_snapshot import MaterialSnapshot
+from film_foundry.contracts.photochemistry import EVIDENCE_MODEL
 
 from film_foundry.core.development import EffectiveDevelopmentState
+from film_foundry.core.base_optics import base_and_mask_density as _base_and_mask_density, spectral_mask_present
 from film_foundry.core.film_process.formation_history import material_development
 from film_foundry.core.derived_cache import pseudoinverse_3x3
 from film_foundry.core.execution_topology import reference_execution_enabled
@@ -19,7 +21,7 @@ from film_foundry.core.film_process.model import (
     ReducedFilmMaterial,
     compose_optical_density_rgb,
 )
-from film_foundry.core.film_process.operators import (
+from film_foundry.core.film_process.program_model import (
     CompatibilityProfile,
     FilmProcessResult,
 )
@@ -123,29 +125,18 @@ class ReducedColorDevelopment:
         return np.broadcast_to(values[..., None], (*values.shape, 3))
 
 
-def _base_and_mask_density(
-    film: FilmStockConfig,
-) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Split the legacy total base density into support and coloured mask.
-
-    Only native colour-negative material carries an integral orange mask in
-    this reduced model.  Reversal and monochrome stocks keep their complete
-    base density in the clear-support component.
-    """
-    total = np.clip(np.asarray(film.film_base_density_rgb, dtype=np.float32), 0.0, None)
-    native_negative = str(film.image_polarity).strip().lower() == "negative"
-    if _is_monochrome_material(film) or not native_negative:
-        return tuple(float(value) for value in total), (0.0, 0.0, 0.0)
-    clear = np.minimum(
-        total,
-        np.clip(np.asarray(film.clear_support_density_rgb, dtype=np.float32), 0.0, None),
-    )
-    mask = np.maximum(total - clear, 0.0)
-    return tuple(float(value) for value in clear), tuple(float(value) for value in mask)
+def _declared_couplers(film):
+    profile = film.reaction_profile
+    if profile and profile.get("model") == EVIDENCE_MODEL:
+        return profile["composition"]["incorporated_couplers"]
+    return None
 
 
 def _is_monochrome_material(film: FilmStockConfig) -> bool:
-    return film.effective_record_count == 1
+    mono = film.effective_record_count == 1
+    if mono and _declared_couplers(film) == "present":
+        raise ValueError("A coupler-bearing film needs a chromogenic recording topology")
+    return mono
 
 
 def _material_degradation_state(
@@ -236,6 +227,9 @@ def _material_latent_curve_kwargs(
 
 def _silver_material(film: FilmStockConfig, layer_count: int) -> ReducedFilmMaterial:
     layers = max(int(layer_count), 1)
+    from film_foundry.contracts.coating_stack import has_masking_couplers
+    if has_masking_couplers(film.coating_stack):
+        return replace(_color_material(film, layers), color_system="silver_on_color_material")
     clear_support, mask_density = _base_and_mask_density(film)
     return ReducedFilmMaterial(
         key=str(film.name),
@@ -290,12 +284,14 @@ def _compatibility_for_program(
     time_response=validate_time_response(film.time_response)
     from film_foundry.contracts.process_events import validate_process_response
     dye_attack=validate_process_response(film.process_response).get('dye_attack_l_mmol_s',.002)
-    program_positive = "reversal" in str(program_key).strip().lower()
     native_mono = _is_monochrome_material(film)
-    program_mono = str(program_key).strip().lower().startswith("bw_")
-    if str(program_key) == "custom" and program is not None:
+    if program is not None:
         program_positive = program.output_polarity == "positive"
         program_mono = not any(step.action.value == "develop_color" for step in program.steps)
+    else:
+        # Compatibility for older callers supplying only a built-in program key.
+        program_positive = "reversal" in str(program_key).strip().lower()
+        program_mono = str(program_key).strip().lower().startswith("bw_")
     mask_bleach = float(
         np.clip(getattr(film, "experimental_mask_bleach_susceptibility", 1.0), 0.0, 1.0)
     )
@@ -304,6 +300,7 @@ def _compatibility_for_program(
     )
     if native_positive == program_positive and native_mono == program_mono:
         return CompatibilityProfile(
+            reaction_profile=film.reaction_profile,
             time_response=time_response,
             dye_attack_l_mmol_s=dye_attack,
             mask_bleach=mask_bleach,
@@ -318,6 +315,7 @@ def _compatibility_for_program(
         else configured_balance
     )
     return CompatibilityProfile(
+        reaction_profile=film.reaction_profile,
         time_response=time_response,
         dye_attack_l_mmol_s=dye_attack,
         silver_development=float(np.clip(film.cross_process_silver_development, 0.0, 1.0)),
@@ -397,6 +395,51 @@ def stock_record_exposure(image_linear, film, count, latent_layer_exposure_addit
     return layer_exposure, None if stored is None else stored[1]
 
 
+def _stock_dose(image, film, material, side, addition, duration, coupler_pattern=None):
+    if film.ordered_coatings:
+        return coatings.coating_exposure(image, film, material, side, addition, duration, coupler_pattern)
+    exposure, fog = stock_record_exposure(image, film, material.layer_count, addition, duration)
+    return material, exposure, fog
+
+
+def _artwork_dose(image, film, material, side, addition, duration, window, row_start):
+    from ..roll_coating import has_field, sample_field
+    pattern = film.halide_pattern
+    dyed = has_field(pattern, "dye")
+    flash = has_field(pattern, "flash")
+    from film_foundry.contracts.coating_stack import has_masking_couplers
+    variable_mask = has_masking_couplers(film.coating_stack) and has_field(pattern, "coupler")
+    exposure = None
+    dark = None
+    for rows, u, v in window.blocks(row_start, len(image)):
+        transmission = np.power(10., -window.dye_density(film, u, v)) if dyed else None
+        scene = image[rows]
+        if dyed and side == "emulsion":
+            scene = scene * transmission
+        extra = addition
+        if extra is not None:
+            extra = extra.slice_rows(rows.start, rows.stop) if hasattr(extra, "slice_rows") else extra[rows]
+        ratios = sample_field(u, v, pattern, "coupler") if variable_mask else None
+        physical, part, fog = _stock_dose(scene, film, material, side, extra, duration, ratios)
+        if flash:
+            lamp = sample_field(u, v, pattern, "flash")
+            active = np.any(lamp > 0, axis=-1)
+            if active.any():
+                if dyed:
+                    lamp *= transmission
+                # Factory light reaches the front of the stock, independently of the camera shutter.
+                _, light, _ = _stock_dose(lamp, film, material, "emulsion", None, None, ratios)
+                if dark is None:
+                    _, dark, _ = _stock_dose(np.zeros((1, 1, 3), np.float32), film, material, "emulsion", None, None)
+                part += np.maximum(light-dark, 0.) * active[..., None]
+        if rows.start == 0 and rows.stop == len(image):
+            return physical, part, fog
+        if exposure is None:
+            exposure = np.empty((*image.shape[:2], part.shape[-1]), np.float32)
+        exposure[rows] = part
+    return physical, exposure, fog
+
+
 def _material_latent_state(
     image_linear: np.ndarray,
     film: FilmStockConfig,
@@ -406,6 +449,8 @@ def _material_latent_state(
     film_side: str = "emulsion",
     exposure_duration_seconds: float | None = None,
     workers: int = 1,
+    roll_window=None,
+    row_start=0,
 ) -> FilmProcessState:
     """Freeze material-only latent activation before any process operator.
 
@@ -414,12 +459,19 @@ def _material_latent_state(
     temperature, concentration, exhaustion, push/pull, and compensation enter
     only through the subsequently constructed process program.
     """
-    if film.ordered_coatings:
-        material, layer_exposure, fog = coatings.coating_exposure(
-            image_linear, film, material, film_side, latent_layer_exposure_addition, exposure_duration_seconds)
+    if film.halide_pattern is not None and roll_window is None:
+        from ..roll_coating import RollWindow
+        from film_foundry.model.config import FilmBorderConfig
+        roll_window = RollWindow.from_gate(FilmBorderConfig(), image_linear.shape)
+    from ..roll_coating import has_field
+    from film_foundry.contracts.coating_stack import has_masking_couplers
+    if film.halide_pattern and (has_field(film.halide_pattern, "flash") or has_field(film.halide_pattern, "dye")
+                                or has_masking_couplers(film.coating_stack) and has_field(film.halide_pattern, "coupler")):
+        material, layer_exposure, fog = _artwork_dose(image_linear, film, material, film_side,
+            latent_layer_exposure_addition, exposure_duration_seconds, roll_window, row_start)
     else:
-        layer_exposure, fog = stock_record_exposure(
-            image_linear, film, material.layer_count, latent_layer_exposure_addition, exposure_duration_seconds)
+        material, layer_exposure, fog = _stock_dose(image_linear, film, material, film_side,
+            latent_layer_exposure_addition, exposure_duration_seconds)
     from ..formation_observer import observer, exposure_row
     sink = observer.get()
     if sink is not None:
@@ -428,10 +480,20 @@ def _material_latent_state(
         layer_exposure,
         preserve_original_developability=False,
         consume_layer_exposure=True,
-        workers=workers,
+        workers=workers, roll_window=roll_window, halide_pattern=film.halide_pattern, row_start=row_start,
     )
+    if roll_window is not None:
+        roll_window.apply_coupler(state.coupler, film, row_start)
+        if state.halide.shape[:2] == (roll_window.height, roll_window.width):
+            state.roll_window = roll_window
     state.exposure_duration_seconds = exposure_duration_seconds
+    if film.ordered_coatings:
+        from .non_imaging import initial_pools, layer_definitions
+        state.non_imaging_pools = initial_pools(layer_definitions(film.coating_stack))
     state.auxiliary_remaining = float(np.clip(film.auxiliary_layer_amount, 0.0, 1.0))
+    if material.masking_coupler_density_rgb is not None:
+        state.masking_coupler_remaining = float(bool(material.masking_couplers) or any(material.masking_coupler_density_rgb)
+                                                or spectral_mask_present(film.spectral_material_profile))
     if fog is not None:
         state.developability += (1.-state.developability)*fog
     if not film.ordered_coatings and film.spectral_exposure_profile is not None:
@@ -441,10 +503,11 @@ def _material_latent_state(
     return state
 
 
-def freeze_material_latent_state(image_linear, film, material, *, latent_layer_exposure_addition=None, exposure_duration_seconds=None, film_side="emulsion", workers=1):
+def freeze_material_latent_state(image_linear, film, material, *, latent_layer_exposure_addition=None, exposure_duration_seconds=None, film_side="emulsion", workers=1, roll_window=None, row_start=0):
     """Public freeze boundary; private work-grid estimates do not need a snapshot."""
     state = _material_latent_state(image_linear, film, material,
-        latent_layer_exposure_addition=latent_layer_exposure_addition, film_side=film_side, exposure_duration_seconds=exposure_duration_seconds, workers=workers)
+        latent_layer_exposure_addition=latent_layer_exposure_addition, film_side=film_side, exposure_duration_seconds=exposure_duration_seconds, workers=workers,
+        roll_window=roll_window, row_start=row_start)
     state.film_side = film_side
     state.material_snapshot = MaterialSnapshot(portable_film_parameters(asdict(film)))
     if film.ordered_coatings:
@@ -582,6 +645,8 @@ def _bw_optical_masters(
         base_density_rgb=dye_and_base_rgb,
         auxiliary_density_rgb=auxiliary_component,
     )
+    if result.final_medium.colored_coupler_density_rgb is not None:
+        optical += result.final_medium.colored_coupler_density_rgb
     return optical, clear_base
 
 
@@ -991,11 +1056,12 @@ def _color_material(film: FilmStockConfig, layer_count: int | None = None) -> Re
     if layers not in {1, 3} or (layers == 1 and not material_is_mono):
         raise ValueError("colour-program material topology does not match the stock")
     clear_support, mask_density = _base_and_mask_density(film)
+    no_couplers = material_is_mono or _declared_couplers(film) == "absent"
     return ReducedFilmMaterial(
         key=str(film.name),
         layer_count=layers,
         halide_capacity=(1.0,) * layers,
-        coupler_capacity=(0.0 if material_is_mono else 1.0,) * layers,
+        coupler_capacity=(0.0 if no_couplers else 1.0,) * layers,
         dye_absorption_matrix=tuple(
             tuple(float(value) for value in row) if layers == 3 else (0.0,)
             for row in film.dye_absorption_matrix
@@ -1245,6 +1311,12 @@ def develop_color_negative_reduced(
         ).reshape(3)
         + auxiliary_density_rgb
     ).astype(np.float32, copy=False)
+    if result.final_medium.colored_coupler_density_rgb is not None:
+        optical_density_rgb += result.final_medium.colored_coupler_density_rgb
+    external = result.final_medium.bath_dye_density_rgb
+    if external is not None:
+        optical_density_rgb += external
+        density_cmy += _rgb_density_to_layer_proxy(external, film)
     return ReducedColorDevelopment(
         density_cmy=density_cmy,
         optical_density_rgb=optical_density_rgb,
@@ -1458,6 +1530,12 @@ def develop_color_reversal_reduced(
         ).reshape(3)
         + auxiliary_density_rgb
     ).astype(np.float32, copy=False)
+    if result.final_medium.colored_coupler_density_rgb is not None:
+        optical_density_rgb += result.final_medium.colored_coupler_density_rgb
+    external = result.final_medium.bath_dye_density_rgb
+    if external is not None:
+        optical_density_rgb += external
+        density_cmy += _rgb_density_to_layer_proxy(external, film)
     return ReducedColorDevelopment(
         density_cmy=density_cmy,
         optical_density_rgb=optical_density_rgb,

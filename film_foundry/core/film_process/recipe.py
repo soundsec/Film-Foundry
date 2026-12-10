@@ -7,7 +7,7 @@ from dataclasses import replace, asdict
 import numpy as np
 
 from film_foundry.core.development import build_effective_development
-from film_foundry.core.film_process.operators import (
+from film_foundry.core.film_process.program_model import (
     FilmProcessAction,
     FilmProcessProgram,
     FilmProcessStep,
@@ -44,6 +44,11 @@ def resolve_program_key(
     coupled_intervals: int = 8,
 ) -> str:
     """Resolve ``auto`` without treating the program name as the final state."""
+    if recipe.coating_program is not None:
+        from .coating_program import recipe_program
+        program = recipe_program(recipe)
+        color = any(s.action == FilmProcessAction.DEVELOP_COLOR for s in program.steps)
+        return ("color_" if color else "bw_") + ("reversal" if program.output_polarity == "positive" else "negative")
     if getattr(recipe, "process_steps", None) is not None:
         from film_foundry.contracts.process_steps import validate_process_steps
         rows = validate_process_steps(recipe.process_steps)
@@ -84,7 +89,31 @@ def program_from_develop_recipe(
     coupled_intervals: int = 8,
 ) -> FilmProcessProgram:
     from film_foundry.core.film_process.time_history import attach_time_operations
-    return attach_time_operations(_program_with_events(recipe,mode=mode,material_process=material_process,layer_count=layer_count,coupled_intervals=coupled_intervals),recipe)
+    program = _program_with_events(recipe,mode=mode,material_process=material_process,layer_count=layer_count,coupled_intervals=coupled_intervals)
+    from .reversal_transfer import attach_reversal_transfer
+    program = attach_time_operations(attach_reversal_transfer(program, recipe), recipe)
+    events = (recipe.process_events or {}).get("events", ())
+    if not events or not any(s.leaves_pore_liquor for s in program.steps):
+        return program
+    from film_foundry.contracts.process_events import validate_process_events
+    events = validate_process_events(recipe.process_events)["events"]
+    steps = []
+    wet = False
+    for index, step in enumerate(program.steps):
+        steps.append(step)
+        wet = step.pore_liquor_after(wet)
+        if not wet:
+            continue
+        bath = step.bath_index + 1 if step.bath_index is not None else index + 1
+        for identity, event in enumerate(events):
+            if event.get("after_bath") != bath and event.get("before_bath") != bath + 1:
+                continue
+            if event["kind"] != "wash":
+                raise ValueError("Only water washes can intervene during pore liquor carryover")
+            steps.append(FilmProcessStep(FilmProcessAction.WASH_PORE_LIQUOR, label=f"pore_wash_{identity+1}",
+                                         bath_index=bath-1, bath_entry=False, process_event_index=identity,
+                                         pore_wash_event=event))
+    return replace(program, steps=tuple(steps))
 
 
 def _program_with_events(recipe, *, mode, material_process, layer_count, coupled_intervals):
@@ -132,7 +161,7 @@ def _program_with_bath_overrides(recipe, **context):
     """Keep native stage semantics; only explicitly selected baths change kinetics."""
     from film_foundry.contracts.bath_overrides import merge_bath_overrides, CONDITIONS
     from film_foundry.core.bath_kinetics import solution_completion, coupled_reaction_plan
-    if not recipe.bath_overrides:
+    if not recipe.bath_overrides or recipe.coating_program is not None:
         return _base_program_from_develop_recipe(recipe, **context)
     if recipe.process_steps is not None:
         rows = merge_bath_overrides(recipe.process_steps, recipe.bath_overrides)
@@ -158,10 +187,27 @@ def _program_with_bath_overrides(recipe, **context):
         for subindex,(action,start,end,completion) in enumerate(plan):
             developing = action in ('develop_silver','develop_color')
             adjusted.append(replace(step, action=FilmProcessAction(action), strength=completion,
+                reagent=_step_reagent(solution, action),
+                fix_targets=_fix_targets(solution, action),
+                fixer_tank=solution.get('fixer_tank'),
                 bath_entry=subindex==0, reaction_window=(start,end) if solution.get('secondary') else None,
                 developability_gamma=step.developability_gamma if developing else 1.,
                 highlight_compensation=step.highlight_compensation if developing else 0.))
     return replace(program, steps=tuple(adjusted))
+
+
+def _fix_targets(solution, action):
+    if not solution or action != 'fix_halide':
+        return None
+    component = solution if solution['action'] == action else solution['secondary']
+    return tuple(component['fix_targets']) if 'fix_targets' in component else None
+
+
+def _step_reagent(solution, action):
+    if not solution or "reagent" not in solution:
+        return None
+    component = solution if solution["action"] == action else solution["secondary"]
+    return component["reagent"]
 
 
 def _base_program_from_develop_recipe(
@@ -173,15 +219,56 @@ def _base_program_from_develop_recipe(
     coupled_intervals: int = 8,
 ) -> FilmProcessProgram:
     """Build an executable reduced program from existing recipe controls."""
+    if recipe.coating_program is not None:
+        from .coating_program import recipe_program, stage_conditions
+        declared = recipe_program(recipe)
+        rows = tuple({"action": step.action.value, "label": step.label, "strength": step.strength, **stage_conditions(step)}
+                     for step in declared.steps)
+        if recipe.bath_overrides:
+            from film_foundry.contracts.bath_overrides import merge_bath_overrides
+            rows = merge_bath_overrides(rows, recipe.bath_overrides)
+            for source, row in zip(declared.steps, rows):
+                if source.silver_contact is not None and "solution" in row:
+                    raise ValueError("A specified silver working solution cannot take a second bath override")
+                if "solution" in row and source.printing_light is not None:
+                    raise ValueError("A printing light cannot take a working-bath override")
+                if source.bath_coupler and (row.get("solution") or {}).get("secondary"):
+                    raise ValueError("An external coupler supply requires a single color-development contact")
+                if source.nucleator_dose is not None and (row.get("solution") or {}).get("secondary"):
+                    raise ValueError("A developer nucleator requires a single development contact")
+        controls = replace(recipe, coating_program=None, process_steps=rows, bath_overrides=None)
+        kinetic = _base_program_from_develop_recipe(controls, mode=mode, material_process=material_process,
+                                                   layer_count=layer_count, coupled_intervals=coupled_intervals)
+        steps = []
+        for step in kinetic.steps:
+            source = declared.steps[step.bath_index]
+            if source.bath_conditions is not None:
+                row = rows[step.bath_index]
+                step = replace(step, bath_conditions=(row["time_min"], row["temperature_c"]))
+            if source.unconditioned_bleach_fraction is not None and step.action == FilmProcessAction.BLEACH_SILVER:
+                step = replace(step, unconditioned_bleach_fraction=source.unconditioned_bleach_fraction)
+            if not step.bath_entry:
+                steps.append(step)
+            elif source.printing_light is not None or source.silver_contact is not None:
+                steps.append(replace(source, bath_index=step.bath_index))
+            else:
+                steps.append(replace(step, bath_coupler=source.bath_coupler, nucleator_dose=source.nucleator_dose))
+        return replace(declared, steps=tuple(steps), compatible_interpreters=(
+            "positive_transparency_scan" if declared.output_polarity == "positive" else "negative_scan",))
     if getattr(recipe, "process_steps", None) is not None:
         from film_foundry.contracts.process_steps import validate_process_steps, CONDITION_RANGES, CHEMISTRY_FIELDS, validate_process_conditions
         rows = validate_process_steps(recipe.process_steps)
         adjusted = []
+        bath_conditions = {}
+        condition_fields = (*CONDITION_RANGES, *CHEMISTRY_FIELDS)
         for bath_index,row in enumerate(rows):
-            controls = {key: row.get(key, getattr(recipe, key)) for key in (*CONDITION_RANGES, *CHEMISTRY_FIELDS)}
+            controls = {key: row.get(key, getattr(recipe, key)) for key in condition_fields}
             validate_process_conditions(controls)
-            local = replace(recipe, **controls)
-            effective = build_effective_development(local)
+            condition_key = tuple(controls.values())
+            if condition_key not in bath_conditions:
+                local = replace(recipe, **controls)
+                bath_conditions[condition_key] = local, build_effective_development(local)
+            local, effective = bath_conditions[condition_key]
             strength = float(row.get("strength", 1.0)) * float(np.clip(effective.progress_ratio, 0., 1.))
             action = FilmProcessAction(row["action"])
             if row.get('solution') is not None:
@@ -192,6 +279,10 @@ def _base_program_from_develop_recipe(
             elif action == FilmProcessAction.BLEACH_SILVER:
                 strength *= 1.0 - float(local.silver_retention)
             step=FilmProcessStep(action, strength=strength, label=str(row.get("label", "")),bath_index=bath_index,
+                front_depth=row.get("front_depth"),
+                reagent=_step_reagent(row.get("solution"), action.value),
+                fix_targets=_fix_targets(row.get("solution"), action.value),
+                fixer_tank=(row.get('solution') or {}).get('fixer_tank'),
                 developability_gamma=float(effective.gamma_factor) if action in {FilmProcessAction.DEVELOP_SILVER, FilmProcessAction.DEVELOP_COLOR} else 1.0,
                 highlight_compensation=float(effective.highlight_compensation) if action in {FilmProcessAction.DEVELOP_SILVER, FilmProcessAction.DEVELOP_COLOR} else 0.0,
                 dye_destruction_basis=str(row.get('dye_destruction_basis','explicit')) if action == FilmProcessAction.DESTROY_DYE else "compatibility")
@@ -202,6 +293,8 @@ def _base_program_from_develop_recipe(
                 for subindex,(reaction,start,end,completion) in enumerate(plan):
                     developing=reaction in ('develop_silver','develop_color')
                     adjusted.append(replace(step,action=FilmProcessAction(reaction),strength=float(row.get('strength',1.))*completion,
+                        reagent=_step_reagent(row['solution'], reaction),
+                        fix_targets=_fix_targets(row['solution'], reaction),
                         label=f'{step.label or "bath_"+str(bath_index+1)}:{reaction}',
                         bath_entry=subindex==0,reaction_window=(start,end),
                         developability_gamma=step.developability_gamma if developing else 1.,
@@ -213,7 +306,7 @@ def _base_program_from_develop_recipe(
             adjusted.append(FilmProcessStep(FilmProcessAction.DESTROY_DYE, strength=float(recipe.dye_damage_strength), label="explicit_process_dye_damage", dye_destruction_basis="explicit",bath_index=len(rows)-1,bath_entry=False))
         # The polarity probe uses a compatible reference material. Compatibility
         # loss must not be treated as an explicit command to erase all dye.
-        positive = _custom_positive_reference([{"action": step.action.value, "strength": step.strength} for step in adjusted
+        positive = _custom_positive_reference([{"action": step.action.value, "strength": step.strength, "front_depth": step.front_depth} for step in adjusted
             if not (step.action == FilmProcessAction.DESTROY_DYE and step.dye_destruction_basis == 'compatibility')])
         return FilmProcessProgram(key="custom", steps=tuple(adjusted), output_polarity="positive" if positive else "negative",
             compatible_interpreters=("positive_transparency_scan" if positive else "negative_scan",))
@@ -358,6 +451,24 @@ def process_program_payload(program: FilmProcessProgram) -> dict[str, object]:
         "steps": [
             {
                 "action": step.action.value,
+                **({"front_depth": step.front_depth} if step.front_depth is not None else {}),
+                **({"conditions": {"time_min": step.bath_conditions[0], "temperature_c": step.bath_conditions[1]}}
+                   if step.bath_conditions is not None else {}),
+                **({"silver_contact": step.silver_contact.definition()} if step.silver_contact is not None else {}),
+                **({"pore_wash_event": dict(step.pore_wash_event)} if step.pore_wash_event is not None else {}),
+                **({"bath_coupler": asdict(step.bath_coupler)} if step.bath_coupler is not None else {}),
+                **({"nucleator_dose": step.nucleator_dose} if step.nucleator_dose is not None else {}),
+                **({"unconditioned_bleach_fraction": step.unconditioned_bleach_fraction}
+                   if step.unconditioned_bleach_fraction is not None else {}),
+                **({"printing_light": step.printing_light} if step.printing_light is not None else {}),
+                **({"printing_wavelength_nm": step.printing_wavelength_nm} if step.printing_wavelength_nm is not None else {}),
+                **({"printing_spectrum": {"wavelengths_nm": step.printing_spectrum[0],
+                                          "dose_per_nm": step.printing_spectrum[1]}}
+                   if step.printing_spectrum is not None else {}),
+                **({"reagent": step.reagent} if step.reagent is not None else {}),
+                **({"fixer_tank": dict(step.fixer_tank)} if step.fixer_tank is not None else {}),
+                **({"fix_targets": list(step.fix_targets)} if step.fix_targets is not None else {}),
+                **({"reversal_transfer": dict(step.reversal_transfer)} if step.reversal_transfer is not None else {}),
                 "label": step.label,
                 "strength": float(step.strength),
                 "bath_index": step.bath_index,
@@ -400,6 +511,14 @@ def _custom_positive_reference(steps):
             elif action == "activate_remaining_halide": activation += (1 - activation) * f
             elif action == "bleach_silver":
                 n = silver * f; silver -= n; bleached += n
+            elif action == "rehalogenate_and_bleach_dye":
+                fraction = step["front_depth"] * f
+                returned = silver * fraction
+                ready = activation * halide
+                silver -= returned
+                dye *= 1. - fraction
+                halide += returned
+                activation = ready / halide if halide else 0.
             elif action == "fix_halide": halide *= 1 - f; bleached *= 1 - f
             elif action == "remove_silver": silver *= 1 - f
             elif action == "destroy_dye": dye *= 1 - f

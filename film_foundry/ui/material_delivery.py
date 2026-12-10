@@ -132,6 +132,9 @@ class MaterialDeliveryMixin:
                 control.setValue(value)
                 if hasattr(control,'set_reset_value'):control.set_reset_value(value)
         del blockers
+        if self.session.storage_book:
+            for part in ('stock', 'pod'):
+                self.session.storage_book['selected'].pop(f'{self.kind} / {part}', None)
         if invert_photo is not None:
             if getattr(self, '_planning_batch', False):
                 self.batch_invert_photo = invert_photo
@@ -161,9 +164,10 @@ class MaterialDeliveryMixin:
         page.closed.connect(lambda:self._print_views.remove(page) if page in self._print_views else None)
         page.show()
 
-    def material_values(self):
-        return {k: c.currentData() if isinstance(c, QtWidgets.QComboBox) else c.value()
-                for k, c in self.material_controls.items()}
+    def material_values(self, *, baseline=False):
+        values = {k: c.currentData() if isinstance(c, QtWidgets.QComboBox) else c.value()
+                  for k, c in self.material_controls.items()}
+        return values if baseline else self.session.material_for_lot(values)
 
     def save_definition(self):
         from film_foundry.core.atomic_io import atomic_write_json

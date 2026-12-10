@@ -5,7 +5,7 @@ from film_foundry.ui.curve_editor import text
 
 
 class HalfFrameDialog(QtWidgets.QDialog):
-    def __init__(self, paths=(), *, formed=False, parent=None):
+    def __init__(self, paths=(), *, formed=False, first_stock_slot=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(text('半格冲扫','Half-frame darkroom'))
         self.resize(600, 260)
@@ -19,6 +19,12 @@ class HalfFrameDialog(QtWidgets.QDialog):
             if not formed or key != 'native':
                 self.mode.addItem(text(zh,en), key)
         form.addRow(text('处理方式','Processing'), self.mode)
+        self.stock_slot = None
+        if first_stock_slot is not None and not formed:
+            self.stock_slot = QtWidgets.QSpinBox()
+            self.stock_slot.setRange(1, 9999)
+            self.stock_slot.setValue(first_stock_slot)
+            form.addRow(text('卷材起始格（新曝光）', 'Starting stock frame (new exposures)'), self.stock_slot)
         self.fields = []
         for i, label in enumerate((text('第一格','First frame'), text('第二格','Second frame'))):
             row = QtWidgets.QHBoxLayout()
@@ -62,6 +68,9 @@ class HalfFrameDialog(QtWidgets.QDialog):
         self.paths = [Path(f.text().strip()) for f in self.fields if f.text().strip()]
         if not self.fields[0].text().strip() or (self.mode.currentData() != 'single' and len(self.paths) != 2) or not all(p.is_file() for p in self.paths):
             self.hint.setText(text('请选择所需格位的来源文件。','Choose an existing source for each required frame.'))
+            return
+        if self.stock_slot is not None and self.stock_slot.value() == 9999 and len(self.paths) == 2 and self.paths[1].suffix.lower() != '.npz':
+            self.hint.setText(text('第二格超过卷材格号上限。', 'The second exposure exceeds the stock frame limit.'))
             return
         if self.mode.currentData() == 'native' and any(p.suffix.lower() == '.npz' for p in self.paths):
             self.hint.setText(text('原生双拼需要曝光前的照片。已冲底片请选择后期双拼。','Native pairs need source photos. Use post pairs for developed film.'))

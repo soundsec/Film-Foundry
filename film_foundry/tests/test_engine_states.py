@@ -224,6 +224,7 @@ def test_monochrome_grain_keeps_deferred_stain_and_plating_in_portable_master():
     clean.enable_grain = True
     accidents = copy.deepcopy(clean)
     accidents.chemistry.chemical_stain = 0.85
+    accidents.chemistry.legacy_optical_artifacts = True
     accidents.chemistry.silver_plating = 0.75
 
     clean_medium = develop_negative(image, clean, rng=np.random.default_rng(29))
@@ -288,6 +289,7 @@ def test_surface_silver_enters_rgb_master_as_neutral_broadband_density():
         (0.03, 0.22, 1.0),
     )
     plated = copy.deepcopy(clean)
+    plated.chemistry.plating_silver_mg_l = 100.
     plated.chemistry.silver_plating = 0.8
 
     clean_medium = develop_negative(image, clean, rng=np.random.default_rng(19))
@@ -2238,6 +2240,7 @@ def test_surface_plating_and_material_degradation_are_recorded_in_final_medium()
     config = DarkroomConfig()
     config.enable_grain = False
     config.enable_halation = False
+    config.chemistry.legacy_optical_artifacts = True
     config.chemistry.silver_plating = 0.65
     config.chemistry.fixer_exhaustion = 0.5
     config.film.material_degradation = 0.7

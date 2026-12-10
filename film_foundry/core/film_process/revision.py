@@ -114,9 +114,32 @@ def _program(value):
     steps=[]
     for row in value['steps']:
         row=deepcopy(row);row['action']=FilmProcessAction(row['action'])
-        for key in ('layer_selectivity','dye_coupling_ratio','reaction_window','chemical_contact','chemical_placement'):
+        for key in ('layer_selectivity','dye_coupling_ratio','reaction_window','chemical_contact','chemical_placement','bath_conditions'):
             if row.get(key) is not None:row[key]=tuple(row[key])
         if row.get('formation_response') is not None:row['formation_response']=BathFormationResponse(**row['formation_response'])
+        if row.get('silver_contact') is not None:
+            from .silver_contact import SilverContact, SilverWorkingSolution
+            contact = row['silver_contact']
+            row['silver_contact'] = SilverContact(**{**contact, 'solution': SilverWorkingSolution(**contact['solution'])})
+        if row.get('bath_coupler') is not None:
+            from .substances import BathCoupler, declared_product
+            supply = row['bath_coupler']
+            data = dict(supply['product'])
+            key, rgb = data.pop('key'), data.pop('density_rgb')
+            product = declared_product(key, data or rgb)
+            if tuple(rgb) != product.density_rgb:
+                raise ValueError("Archived dye absorption differs from its product")
+            row['bath_coupler'] = BathCoupler(product, supply['equivalents_per_pixel'])
+        if row.get('wet_path') is not None:
+            from .wet_exposure import WetLayer, WetLightPath, LineLightPath, SpectrumLightPath
+            path = dict(row['wet_path'])
+            path['layers'] = tuple(WetLayer(layer['coating_id'], tuple(layer['incident_rgb']), tuple(layer['response']))
+                                   for layer in path['layers'])
+            if 'wavelengths_nm' in path:
+                path['wavelengths_nm'] = tuple(path['wavelengths_nm'])
+                row['wet_path'] = SpectrumLightPath(**path)
+            else:
+                row['wet_path'] = LineLightPath(**path) if 'wavelength_nm' in path else WetLightPath(**path)
         steps.append(FilmProcessStep(**row))
     return FilmProcessProgram(**{**value,'steps':tuple(steps),'compatible_interpreters':tuple(value['compatible_interpreters'])})
 

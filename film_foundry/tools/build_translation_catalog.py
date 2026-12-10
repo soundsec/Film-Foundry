@@ -9,8 +9,8 @@ def collect():
     def add(zh,en):
         if isinstance(zh,str) and isinstance(en,str) and any('\u3400'<=c<='\u9fff' for c in zh) and not any('\u3400'<=c<='\u9fff' for c in en):
             pairs.setdefault(en,zh)
-    for directory in ('ui','tools'):
-        for path in sorted((root/directory).glob('*.py')):
+    for pattern in ('ui/*.py', 'tools/*.py', 'app/material_designs.py'):
+        for path in sorted(root.glob(pattern)):
             if path.name in ('translation_catalog.py','build_translation_catalog.py'):continue
             tree=ast.parse(path.read_text(encoding='utf-8-sig'))
             for node in ast.walk(tree):

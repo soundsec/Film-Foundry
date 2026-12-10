@@ -1,8 +1,8 @@
 """Aperture measurements of finished material bodies under a unit illuminant."""
 from dataclasses import replace
 import math
-import numpy as np
 from film_foundry.app.material_families import observe
+from film_foundry.core.densitometry import aperture_density
 from film_foundry.core.material_family import observation_border
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.qt import QtCore, QtWidgets
@@ -17,7 +17,7 @@ def sample_density(body, view, x, y, aperture):
     patch=replace(body,fields={key:array[rows,cols] for key,array in body.fields.items()})
     unit=replace(view,include_border=False,illuminant_rgb=(1.,1.,1.),exposure_ev=0.)
     radiance=observe(patch,unit)
-    return -np.log10(np.maximum(radiance,1e-10)).mean(axis=(0,1))
+    return aperture_density(radiance, minimum_flux=1e-10)
 
 
 class MaterialProbe(QtCore.QObject):

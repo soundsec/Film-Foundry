@@ -71,6 +71,7 @@ class MaterialBatchDialog(MaterialLabWindow):
         if self.leak_strength.value():
             exposure_index=next(i for i,(op,_) in enumerate(steps) if op=='expose')
             steps.insert(exposure_index+1,('light_leak',self._operation_parameters('light_leak',fresh=True)))
+        steps=[(op,self.session.bath_for_lot(op,params)) for op,params in steps]
         size=self.work_size.value();view=self.conditions();seed=int(self.seed.value())
         from film_foundry.app.workspace_jobs import process_material_photos
         from film_foundry.app.control import CancelFlag,WorkflowControl

@@ -11,12 +11,34 @@ FIELDS=(('time_min','反应时间 min','Reaction time min'),('temperature_c','�
         ('concentration','浓度倍数','Concentration'),('agitation','搅拌速率','Agitation rate'),('agitation_time_s','累计搅拌秒数','Total agitation seconds'),
         ('developer_exhaustion','显影液疲劳','Developer exhaustion'),('fixer_exhaustion','定影液疲劳','Fixer exhaustion'),('bath_transfer_s','入浴变温时间 s','Bath temperature transition s'))
 ACTIONS={'develop_silver':('银显影','Silver development'),'develop_color':('彩色显影','Color development'),
+         'condition_silver':('银像调节','Silver conditioning'),
+         'rehalogenate_and_bleach_dye':('分层漂色与再卤化','Depth-controlled dye bleach and rehalogenation'),
          'activate_remaining_halide':('二次曝光／活化','Re-exposure / activation'),'bleach_silver':('漂白银','Silver bleach'),
          'fix_halide':('定影','Fix'),'remove_silver':('去银','Silver removal'),'remove_auxiliary':('清除附加层','Auxiliary clearing'),
-         'bleach_mask_dye':('色罩漂白','Mask bleach'),'destroy_dye':('染料损伤','Dye destruction')}
+         'bleach_mask_dye':('有色成色剂漂白','Masking-coupler bleach'),'destroy_dye':('染料损伤','Dye destruction')}
 
 
 class RollProcessDialog(QtWidgets.QDialog):
+    def _named_stages(self):
+        program = self.config.chemistry.coating_program
+        if not program:
+            return []
+        labels = {'first': ('首显','First developer'), 'cyan_developer': ('青显','Cyan developer'),
+                  'yellow_developer': ('黄显','Yellow developer'), 'magenta_developer': ('品红显影','Magenta developer'),
+                  'conditioner': ('银像调节','Silver conditioner'), 'bleach': ('漂白','Bleach'), 'fix': ('定影','Fix')}
+        lights = {'red': ('红光','Red light'), 'blue': ('蓝光','Blue light'), 'white': ('白光','White light')}
+        stages = []
+        for row in program['sequence']:
+            name = row.get('bath') or row['light']
+            names = lights if 'light' in row else labels
+            label = text(*names[name]) if name in names else name
+            if 'light' in row:
+                side = text('片基面','base side') if row['side'] == 'base' else text('乳剂面','emulsion side')
+                stages.append((f'{label} · {side}', None))
+            else:
+                stages.append((label, program['objects']['working_baths'][name]['action']))
+        return stages
+
     def __init__(self,config,parent=None,*,principle_only=True,peek=None):
         super().__init__(parent);self.setWindowTitle(text('折腾模式 · 药浴与步骤','Darkroom · Baths & steps'));self.resize(1080,720)
         self.principle_only=principle_only;self.peek=peek;self._peek_dialog=None
@@ -29,7 +51,7 @@ class RollProcessDialog(QtWidgets.QDialog):
         scroll.setWidget(self.tabs);outer.addWidget(scroll,1)
         baths=QtWidgets.QWidget();self.tabs.addTab(baths,text('药浴','Baths'));layout=QtWidgets.QVBoxLayout(baths);form=QtWidgets.QFormLayout();layout.addLayout(form)
         from film_foundry.ui.process_operations_editor import ProcessOperationsEditor
-        self.operations=ProcessOperationsEditor(recipe.process_events);self.tabs.addTab(self.operations,text('操作与事故','Operations & incidents'))
+        self.operations=ProcessOperationsEditor(recipe.process_events,stages=self._named_stages());self.tabs.addTab(self.operations,text('操作与事故','Operations & incidents'))
         from film_foundry.ui.film_time_editor import TimeHistoryEditor
         self.latent_wait=TimeHistoryEditor('latent',recipe.latent_wait,config_provider=lambda:self.config);self.tabs.addTab(self.latent_wait,text('潜影等待','Latent waiting'))
         self.post_light=TimeHistoryEditor('light',recipe.post_process_light,config_provider=lambda:self.config);self.tabs.addTab(self.post_light,text('冲洗后受光','Light after processing'))
@@ -88,7 +110,7 @@ class RollProcessDialog(QtWidgets.QDialog):
         rows=editable_bath_rows(self.config,native)
         for index,row in enumerate(rows,1):
             if row['action'] in self.actions:
-                self.add_row(row);self.table.cellWidget(self.table.rowCount()-1,0).setProperty('source_bath',index)
+                self.add_row(row, source_bath=index)
                 self.table.setVerticalHeaderItem(self.table.rowCount()-1,QtWidgets.QTableWidgetItem(str(index)))
         self.custom.setChecked(recipe.process_steps is not None);self.table.setEnabled(self.custom.isChecked());self.custom.toggled.connect(self.table.setEnabled)
         self.custom.toggled.connect(lambda enabled:self.program.setEnabled(not enabled));self.program.setEnabled(not self.custom.isChecked())
@@ -101,6 +123,13 @@ class RollProcessDialog(QtWidgets.QDialog):
         self.custom.toggled.connect(self.set_row_editability);self.set_row_editability(self.custom.isChecked())
         from film_foundry.ui.bath_sequence_view import BathSequenceView
         self.sequence_view=BathSequenceView(self,layout,FIELDS)
+        if recipe.coating_program:
+            self.program.setItemText(self.program.currentIndex(), config.chemistry.developer_name or text('材料工艺','Material process'))
+            self.program.setEnabled(False)
+            self.sequence_view.mode_buttons[1].hide()
+            for button in self.row_buttons[2:4]:
+                button.setEnabled(True)
+                button.setToolTip(text('移动此工序及绑定的事故与药液设置。','Move this step with its incidents and bath settings.'))
         self.table.setCurrentCell(0,0)
         for control in self.controls.values():control.valueChanged.connect(self._shared_conditions_changed)
         for control in self.chemistry.values():control.currentTextChanged.connect(self._shared_conditions_changed)
@@ -166,16 +195,20 @@ class RollProcessDialog(QtWidgets.QDialog):
         config=deepcopy(self.config);config.chemistry=recipe
         for index,row in enumerate(editable_bath_rows(config,program),1):
             if row['action'] in self.actions and not (recipe.program_key=='color_negative_bleach_bypass' and not recipe.bath_overrides and row['action']=='bleach_silver'):
-                self.add_row(row);self.table.cellWidget(self.table.rowCount()-1,0).setProperty('source_bath',index)
+                self.add_row(row, source_bath=index)
                 self.table.setVerticalHeaderItem(self.table.rowCount()-1,QtWidgets.QTableWidgetItem(str(index)))
         self.set_row_editability(False)
         self.table.setCurrentCell(max(0,min(previous_row,self.table.rowCount()-1)),0)
 
-    def add_row(self,row=None):
+    def add_row(self,row=None,*,source_bath=None):
         row=row if isinstance(row,dict) else {'action':'develop_silver'}
         index=self.table.rowCount();self.table.insertRow(index);action=QtWidgets.QComboBox()
         for key in self.actions:action.addItem(text(*ACTIONS[key]),key)
         action.setCurrentIndex(action.findData(row['action']));self.table.setCellWidget(index,0,action)
+        if source_bath is not None:
+            action.setProperty('source_bath',source_bath)
+            if self.operations.stages:
+                action.setItemText(action.currentIndex(), self.operations.stages[source_bath-1][0])
         action.setProperty('solution',deepcopy(row.get('solution')))
         action.setProperty('original_row',deepcopy(row))
         def describe_action(*_):
@@ -205,6 +238,10 @@ class RollProcessDialog(QtWidgets.QDialog):
         for i in range(self.table.rowCount()):
             action=self.table.cellWidget(i,0);row=deepcopy(action.property('original_row') or {})
             row['action']=action.currentData()
+            if row['action']=='rehalogenate_and_bleach_dye':
+                row.setdefault('front_depth',1.)
+            else:
+                row.pop('front_depth',None)
             if row['action']!='destroy_dye':row.pop('dye_destruction_basis',None)
             for j,(key,_,_) in enumerate(FIELDS):
                 value=float(self.table.item(i,j+1).text())
@@ -239,7 +276,24 @@ class RollProcessDialog(QtWidgets.QDialog):
 
     def move(self,delta):
         current=self.table.currentRow();target=current+delta
-        if not 0<=target<self.table.rowCount():return
+        if current < 0 or not 0<=target<self.table.rowCount():return
+        if self.config.chemistry.coating_program:
+            from film_foundry.app.darkroom_process import swap_coating_stages
+            recipe = self.config.chemistry
+            try:
+                recipe.process_events = self.operations.read()
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                return
+            source = self.table.cellWidget(current,0).property('source_bath')
+            destination = self.table.cellWidget(target,0).property('source_bath')
+            swap_coating_stages(recipe, source, destination)
+            self.operations.stages = self._named_stages()
+            self.operations.rows = deepcopy((recipe.process_events or {}).get('events', []))
+            self.operations.refresh(self.operations.current)
+            self.native_rows()
+            self.table.setCurrentCell(target,0)
+            return
         try:rows=self.rows()
         except ValueError:self.status.setText(text('先修正无效数字','Correct invalid numbers first'));return
         rows[current],rows[target]=rows[target],rows[current];self.table.setRowCount(0)

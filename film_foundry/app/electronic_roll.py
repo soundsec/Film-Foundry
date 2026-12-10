@@ -222,7 +222,7 @@ class RollSession:
                     from film_foundry.app.frame_batch import numbered_border
                     from film_foundry.core.formed_film_border import _border_config
                     border = numbered_border(_border_config(state.film_border_snapshot), frame['frame_index'], actual_slot=True)
-                blank = unexposed_latent_like(state, film_border=border)
+                blank = unexposed_latent_like(state, film_border=border, frame_index=frame['frame_index'])
                 del state
                 from film_foundry.core.incident_identity import frame_token
                 blank.incident_frame_seed=frame_token(identity)

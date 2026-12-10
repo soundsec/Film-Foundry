@@ -30,6 +30,7 @@ class MaterialLabSession:
     def __init__(self,kind):
         if kind not in FAMILIES:raise ValueError("Unknown material window")
         self.kind=kind;self.module,self.material_type=FAMILIES[kind]
+        self.storage_book = None
         self.image=None;self.state=None;self.group=None;self.source_name="";self.source_path=''
         self.optical_source=None;self.optical_body_id=None;self.optical_relay=None
         self.optical_reference=None
@@ -133,9 +134,24 @@ class MaterialLabSession:
     def _final_group(self,state):
         return self.module.products(state) if state.stage in self.module.FINAL_STAGES else None
 
+    def material_for_lot(self, parameters):
+        if not self.storage_book or not self.storage_book['selected']:
+            return parameters
+        from .storage_targets import resolve_targets, sheet_targets
+        data = asdict(self.material_type(**parameters))
+        return resolve_targets(data, sheet_targets(self.kind, data), self.storage_book)
+
+    def bath_for_lot(self, operation, parameters):
+        target = f"{self.kind} / {operation} bath"
+        if not self.storage_book or target not in self.storage_book["selected"]:
+            return parameters
+        from .storage_targets import resolve_targets, sheet_bath_fields
+        return resolve_targets(dict(parameters), {target: sheet_bath_fields(self.module, operation)}, self.storage_book)
+
     def process(self,operation,parameters=None,material=None,seed=0,*,material_version=None):
         if operation not in self.operations:raise ValueError("当前阶段不可执行此操作")
         parameters=resolve_parameters(self.module,operation,dict(parameters or {}))
+        parameters=self.bath_for_lot(operation, parameters)
         # Detach caller-owned values and reject non-portable arrays before work.
         parameters=json.loads(json.dumps(parameters,allow_nan=False))
         exposure = self.image
@@ -143,7 +159,7 @@ class MaterialLabSession:
             from film_foundry.core.color import inverted_photo_exposure
             exposure = inverted_photo_exposure(self.image, linear_input=True)
         if self.state is None:
-            material=self.material_type(**(material or {}))
+            material=self.material_type(**self.material_for_lot(material or {}))
             if operation=="prepare":
                 version={'schema_version':material_version} if material_version is not None else {}
                 candidate=self.module.prepare(self.image.shape[:2],material,group_id=str(uuid4()),seed=seed,**version)
@@ -188,6 +204,7 @@ class MaterialLabSession:
         """Fork the captured state, or replay an executed prefix on the retained exposure."""
         from film_foundry.app.material_history import capture,restore
         branch=MaterialLabSession(self.kind)
+        branch.storage_book=deepcopy(self.storage_book)
         restore(branch,capture(self))
         if completed is None:return branch
         recipe=self.recipe()
@@ -248,7 +265,7 @@ class MaterialLabSession:
         if self.image is None or self.state is not None or self.group is not None:
             raise ValueError('Standard processing requires a fresh sheet source')
         from film_foundry.app.material_reference import reference_operations
-        definition=self.material_type(**(material or {}))
+        definition=self.material_type(**self.material_for_lot(material or {}))
         steps = reference_operations(self.kind,self.module,definition)
         for index, (operation,parameters) in enumerate(steps, 1):
             if control:control.check_cancel()

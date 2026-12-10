@@ -18,6 +18,14 @@ def _rgb(value, name):
     return [_number(v, name, 0., 32.) for v in value]
 
 
+def validate_non_imaging(spec):
+    vectors = ("silver_density_rgb", "salt_density_rgb", "permanent_density_rgb")
+    if not isinstance(spec, dict) or set(spec) != {"initial_silver", *vectors}:
+        raise ValueError("Non-imaging layer needs initial silver and the three optical coefficients")
+    return {"initial_silver": _number(spec["initial_silver"], "initial_silver", 0., 32.),
+            **{key: _rgb(spec[key], key) for key in vectors}}
+
+
 def validate_stack(stack):
     if stack is None:
         return None
@@ -41,6 +49,15 @@ def validate_stack(stack):
         ids.add(key)
         kind = raw.get("kind")
         row = dict(id=key, kind=kind, density_rgb=_rgb(raw.get("density_rgb", [0., 0., 0.]), "density_rgb"))
+        if "non_imaging" in raw:
+            spec = raw["non_imaging"]
+            if kind != "filter" or basis != "physical" or not isinstance(spec, dict):
+                raise ValueError("Non-imaging material requires a physical filter layer")
+            row["non_imaging"] = validate_non_imaging(spec)
+            amount = row["non_imaging"]["initial_silver"]
+            if "density_rgb" not in raw:
+                row["density_rgb"] = _rgb([p + amount*s for p,s in zip(
+                    spec["permanent_density_rgb"], spec["silver_density_rgb"])], "initial density")
         if kind == "emulsion":
             record = raw.get("record")
             if record not in RECORDS:
@@ -51,6 +68,17 @@ def validate_stack(stack):
                        coupler_fraction=_number(raw.get("coupler_fraction", 1.), "coupler_fraction", 0., 1.))
             if raw.get("sensitivity_rgb") is not None:
                 row["sensitivity_rgb"] = _rgb(raw["sensitivity_rgb"], "sensitivity_rgb")
+            if "iodide_mole_fraction" in raw:
+                row["iodide_mole_fraction"] = _number(raw["iodide_mole_fraction"], "iodide_mole_fraction", 0., 1.)
+            if "masking_coupler" in raw:
+                spec = raw["masking_coupler"]
+                if basis != "physical" or not isinstance(spec, dict) or set(spec) != {"fraction", "density_rgb"}:
+                    raise ValueError("A colored coupler needs a fraction and unit RGB density on a physical emulsion")
+                fraction = _number(spec["fraction"], "colored coupler fraction", 0., 1.)
+                rgb = _rgb(spec["density_rgb"], "colored coupler density")
+                if not fraction or not any(rgb) or not row["coupler_fraction"]:
+                    raise ValueError("A colored coupler needs a positive inventory and absorption")
+                row["masking_coupler"] = {"fraction": fraction, "density_rgb": rgb}
             if "band_nm" in raw:
                 band = raw["band_nm"]
                 if (not isinstance(band, (list, tuple)) or len(band) != 2 or
@@ -68,12 +96,22 @@ def validate_stack(stack):
             if kind == "support" or basis != "physical" or "band_nm" in row:
                 raise ValueError("A coating spectrum needs physical optics and replaces the passband")
             row["spectrum"] = validate_curve(raw["spectrum"])
+        if "rear_return_absorber" in raw:
+            if type(raw["rear_return_absorber"]) is not bool or kind != "filter":
+                raise ValueError("rear_return_absorber is a boolean filter property")
+            if raw["rear_return_absorber"]:
+                if basis != "physical" or len(set(row["density_rgb"])) != 1 or "spectrum" in row:
+                    raise ValueError("The scalar rear-return path requires a neutral RGB filter in a physical stack")
+            row["rear_return_absorber"] = raw["rear_return_absorber"]
         unknown = raw.keys() - row.keys()
         if unknown:
             raise ValueError(f"Unknown coating fields: {sorted(unknown)}")
         rows.append(row)
     if not any(row["kind"] == "emulsion" for row in rows):
         raise ValueError("The stack needs at least one photosensitive coating")
+    last_receptor = max(i for i, row in enumerate(rows) if row["kind"] == "emulsion")
+    if any(row.get("rear_return_absorber") for row in rows[:last_receptor]):
+        raise ValueError("Place rear-return filters behind all photosensitive coatings")
     result = dict(model=MODEL, layers=rows)
     if "mode" in stack:
         result["mode"] = stack["mode"]
@@ -105,6 +143,8 @@ def has_layer_separation(stack, *, silver_only=False):
     if not stack:
         return False
     layers = stack["layers"]
+    if has_masking_couplers(stack) or any("non_imaging" in row for row in layers):
+        return True
     if any(row["kind"] == "filter" and (any(row.get("density_rgb", ())) or
            any(v < 1 for _, v in row.get("spectrum", ()))) for row in layers):
         return True
@@ -117,10 +157,14 @@ def has_layer_separation(stack, *, silver_only=False):
             return True
     if any(any(row.get("density_rgb", ())) for row in receptors):
         return True
-    responses = {(row.get("speed_ev", 0.), row.get("development_rate", 1.), None if silver_only else row.get("coupler_fraction", 1.),
+    responses = {(row.get("iodide_mole_fraction"), row.get("speed_ev", 0.), row.get("development_rate", 1.), None if silver_only else row.get("coupler_fraction", 1.),
                   tuple(row.get("sensitivity_rgb", ())), tuple(row.get("band_nm", ())),
                   tuple(map(tuple, row.get("spectrum", ())))) for row in receptors}
     return len(responses) > 1
+
+
+def has_masking_couplers(stack):
+    return bool(stack and any("masking_coupler" in row for row in stack["layers"]))
 
 
 def split_emulsion(layers, index):

@@ -4,6 +4,7 @@ from copy import deepcopy
 
 RESPONSE_MODEL='film_time_response_v1'
 RESPONSE_MODEL_V2='film_time_response_v2'
+RESPONSE_MODEL_V3='film_time_response_v3'
 MODELS={'storage':'film_storage_history_v1','latent':'film_latent_wait_v1','light':'film_residual_light_v1'}
 DURATION_LIMITS={'storage':36500.,'latent':876000.,'light':876000.}
 VECTORS={
@@ -24,11 +25,26 @@ def number(value,low,high,name):
     return float(value)
 
 
+def surface_printout_enabled(response):
+    return bool(response and (response['model'] == RESPONSE_MODEL_V2 or
+                response['model'] == RESPONSE_MODEL_V3 and response['surface_salt_printout']))
+
+
 def validate_response(value):
     if value is None:return None
-    if not isinstance(value,dict) or value.get('model') not in (RESPONSE_MODEL,RESPONSE_MODEL_V2) or set(value)-{'model',*VECTORS,*SCALARS}:
+    if not isinstance(value,dict) or value.get('model') not in (RESPONSE_MODEL,RESPONSE_MODEL_V2,RESPONSE_MODEL_V3):
         raise ValueError('Invalid film time response')
     result={'model':value['model']}
+    if value['model'] == RESPONSE_MODEL_V3:
+        fog = value.get('storage_fog_environment')
+        if not isinstance(fog,dict) or set(fog) != {'temperature_q10','humidity_sensitivity'}:
+            raise ValueError('Declare temperature and humidity response for storage fog')
+        if not isinstance(value.get('surface_salt_printout'),bool):
+            raise ValueError('Declare whether surface salt participates in print-out')
+        result['storage_fog_environment'] = {k:number(v,*SCALARS[k][1:],k) for k,v in fog.items()}
+        result['surface_salt_printout'] = value['surface_salt_printout']
+    if set(value) - {*result,*VECTORS,*SCALARS}:
+        raise ValueError('Unknown film time response fields')
     for key,default in VECTORS.items():
         vector=value.get(key,default)
         if not isinstance(vector,(tuple,list)) or len(vector)!=3:raise ValueError(f'{key} requires three material-layer values')

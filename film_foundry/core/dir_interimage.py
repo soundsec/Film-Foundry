@@ -162,6 +162,7 @@ def build_dir_material_response_field(
         program,
         compatibility,
         local_development_rate=contact,
+        material=physical if film.ordered_coatings else material,
         consume_private_state=True,
     )
     if film.ordered_coatings:

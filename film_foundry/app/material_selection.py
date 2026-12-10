@@ -1,5 +1,6 @@
 """Built-in material definitions used when starting a new work."""
 from dataclasses import asdict, replace
+from .preset_catalog import KODACHROME_LIKE_STOCKS
 
 
 VARIANTS = {
@@ -91,16 +92,23 @@ def recommended_film_process(config):
     """An executable standard preset, when the stock supports built-in formation."""
     from film_foundry.app import workflow
     film = config.film
+    recommended = workflow.recommended_standard_develop_preset(config)
+    from film_foundry.app.preset_catalog import EXTERNAL_REVERSAL_PROCESSES
+    if recommended in EXTERNAL_REVERSAL_PROCESSES:
+        return recommended
     if workflow.material_color_category(config) == 'color':
+        composition = (film.reaction_profile or {}).get('composition', {})
         rows = [r for r in (film.coating_stack or {}).get('layers', ()) if r['kind'] == 'emulsion']
-        if rows and all(r.get('coupler_fraction', 1.) == 0 for r in rows):
+        if composition.get('incorporated_couplers') == 'absent' or (
+                rows and all(r.get('coupler_fraction', 1.) == 0 for r in rows)):
             return None
-    return workflow.recommended_standard_develop_preset(config)
+    return recommended
 
 
 # Presentation references for the chooser. A style family can be a design
 # or a technical process. Commercial fitting targets stay in internal records.
 FILM_VARIANT_TAGS = {
+    **dict.fromkeys(KODACHROME_LIKE_STOCKS, 'Kodachrome-like'),
     'clean_digital_like': 'Digital-like',
     'high_contrast_push': 'Push-like',
     'color_reversal_soft': 'Transparency-like',

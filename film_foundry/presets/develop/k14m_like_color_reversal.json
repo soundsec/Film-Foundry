@@ -1,0 +1,59 @@
+{
+  "develop": {
+    "developer_name": "K-14M-like K-LAB schedule",
+    "medium_process": "reversal",
+    "process_mode": "reversal",
+    "coating_program": {
+      "output_polarity": "positive",
+      "objects": {
+        "products": {
+          "cyan": [2.03903, 0.080983, 0.125341],
+          "magenta": [0.292892, 2.016781, 0.503543],
+          "yellow": [0.004448, 0.092408, 1.481759]
+        },
+        "working_baths": {
+          "first": {"action": "develop_silver"},
+          "cyan_developer": {"action": "develop_color", "product": "cyan", "equivalents_per_pixel": 3},
+          "yellow_developer": {"action": "develop_color", "product": "yellow", "equivalents_per_pixel": 3},
+          "magenta_developer": {"action": "develop_color", "product": "magenta", "equivalents_per_pixel": 3, "nucleator_dose": 32},
+          "conditioner": {"action": "condition_silver", "condition_fraction": 1},
+          "bleach": {"action": "bleach_silver", "unconditioned_bleach_fraction": 0.25},
+          "fix": {"action": "fix_halide"}
+        },
+        "lights": {"red": [12, 0, 0], "blue": [0, 0, 12]}
+      },
+      "sequence": [
+        {"bath": "first", "conditions": {"time_min": 2, "temperature_c": 37.2}},
+        {"light": "red", "side": "base"},
+        {"bath": "cyan_developer", "conditions": {"time_min": 2, "temperature_c": 37.8}},
+        {"light": "blue", "side": "emulsion"},
+        {"bath": "yellow_developer", "conditions": {"time_min": 3, "temperature_c": 37.8}},
+        {"bath": "magenta_developer", "conditions": {"time_min": 4, "temperature_c": 37.8}},
+        {"bath": "conditioner", "conditions": {"time_min": 1, "temperature_c": 20}},
+        {"bath": "bleach", "conditions": {"time_min": 5, "temperature_c": 38}},
+        {"bath": "fix", "conditions": {"time_min": 3, "temperature_c": 38}}
+      ]
+    },
+    "process_events": {
+      "model": "film_process_events_v11",
+      "events": [
+        {"kind": "backing_condition", "before_bath": 1, "duration_s": 10},
+        {
+          "kind": "backing_wash",
+          "before_bath": 1,
+          "duration_s": 15,
+          "temperature_c": 29,
+          "back_rubbing": 1,
+          "brush_collection_fraction": 1,
+          "emulsion_contact": 0
+        },
+        {"kind": "wash", "after_bath": 1, "duration_s": 60, "temperature_c": 29, "water_changes": 2},
+        {"kind": "wash", "after_bath": 3, "duration_s": 120, "temperature_c": 38, "water_changes": 2},
+        {"kind": "wash", "after_bath": 5, "duration_s": 120, "temperature_c": 38, "water_changes": 2},
+        {"kind": "wash", "after_bath": 6, "duration_s": 120, "temperature_c": 38, "water_changes": 2},
+        {"kind": "wash", "after_bath": 9, "duration_s": 120, "temperature_c": 38, "water_changes": 2},
+        {"kind": "wash", "after_bath": 9, "duration_s": 60, "temperature_c": 20, "water_changes": 2}
+      ]
+    }
+  }
+}

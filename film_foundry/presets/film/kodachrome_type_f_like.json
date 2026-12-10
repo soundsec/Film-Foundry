@@ -1,0 +1,44 @@
+{
+  "film": {
+    "name": "Kodachrome Type F",
+    "recommended_ei": 12,
+    "medium_process": "slide",
+    "image_polarity": "positive",
+    "color_process": "color",
+    "base_density_role": "support_only",
+    "clear_support_density_rgb": [0.04, 0.04, 0.04],
+    "film_base_density_rgb": [0.04, 0.04, 0.04],
+    "auxiliary_layer_amount": 0,
+    "density_min": [0, 0, 0],
+    "density_max": [1, 1, 1],
+    "hd_gamma": [0.5, 0.5, 0.5],
+    "log_exposure_toe": [-2, -2, -2],
+    "log_exposure_shoulder": [0, 0, 0],
+    "hd_toe_width": 0.12,
+    "hd_shoulder_width": 0.16,
+    "halation_exponential_radius": 0.01,
+    "granularity_sigma": [0.0075, 0.007125, 0.00825],
+    "reaction_profile": {
+      "model": "film_bath_response_v2",
+      "composition": {
+        "sensitive_phase": "silver_halide",
+        "incorporated_couplers": "absent",
+        "basis": "design",
+        "source": "Kodachrome dating guide, K-11. Historical ASA 12. FF blackbody balance at 3800 K; family design emulsion."
+      },
+      "reagents": {}
+    },
+    "coating_stack": {
+      "model": "ordered_coatings_v1",
+      "exposure_basis": "physical",
+      "layers": [
+        {"id": "B", "kind": "emulsion", "record": "B", "sensitivity_rgb": [0, 0, 1], "speed_ev": -1.3660349},
+        {"id": "yellow-filter", "kind": "filter", "density_rgb": [0, 0, 3]},
+        {"id": "G", "kind": "emulsion", "record": "G", "sensitivity_rgb": [0, 1, 0.5], "speed_ev": -2.2834152},
+        {"id": "R", "kind": "emulsion", "record": "R", "sensitivity_rgb": [1, 0, 0.5], "speed_ev": -2.9694432},
+        {"id": "support", "kind": "support"}
+      ]
+    },
+    "recommended_develop_preset": "k11_like_color_reversal"
+  }
+}

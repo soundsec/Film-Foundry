@@ -15,7 +15,7 @@ def _capture_controls(owner):
     return {
         'values': {key: value.get() for key, value in vars(owner).items() if isinstance(value, ObservableValue)},
         'state': {key: deepcopy(getattr(owner, key)) for key in (
-            '_recipe_base', '_profiles', '_frame_identity', '_path_seed_offsets', '_frame_exposure_offsets',
+            '_recipe_base', '_profiles', '_storage_book', '_frame_identity', '_path_seed_offsets', '_frame_exposure_offsets',
             '_scan_version_path', '_film_task_context', '_film_task_context_key',
             '_principle_chemistry', '_expert_operating_mode', '_legacy_effect_controls', '_effect_intent_model')},
         'labels': {key: value.get() for key, value in owner._profile_labels.items()},

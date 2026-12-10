@@ -24,11 +24,17 @@ class CoatingGrain:
         self.product = emulsion_product
         self.pools = {emulsion_product: {}}
         self.local = {}
+        self.coverage = None
+        self.external_grain = None
         if silver_enabled:
             self.pools["silver"] = {}
 
     def capture(self, state, start):
         """Copy retained optical sources before the tile's chemical state is released."""
+        if state.bath_dyes and state.emulsion_coverage is not None:
+            if self.coverage is None:
+                self.coverage = np.ones(self.shape, np.float32)
+            self.coverage[start:start + state.halide.shape[0]] = state.emulsion_coverage
         for product, fields in self.pools.items():
             pool = state.dye if product == "dye" else state.metallic_silver
             if pool is None:
@@ -69,6 +75,8 @@ class CoatingGrain:
         density_range = (np.asarray(film.density_max, np.float32) - np.asarray(film.density_min, np.float32)) * development.d_max_factor
         delta = np.zeros_like(formed)
         seed = rng.integers(2**32, dtype=np.uint32)
+        if self.product == "dye" and not self.pools["dye"]:
+            self.external_grain = (seed, dmin, density_range, chemistry, settings)
         mono = film.effective_record_count == 1
         for i, row in enumerate(self.rows):
             mass = self.pools[self.product].get(i)
@@ -101,6 +109,44 @@ class CoatingGrain:
         if consume_input_as_effective_delta:
             delta -= formed
         return delta
+
+    def bath_dye_grain(self, pools):
+        """Redistribute each retained external product within its own coating."""
+        if not pools or self.external_grain is None:
+            return
+        seed, dmin, density_range, chemistry, settings = self.external_grain
+        options = dict(settings, local_response=None, product_support=None)
+        for i, row in enumerate(self.rows):
+            checkpoint()
+            record = self.indices[i]
+            span = density_range[record]
+            mass = sum(pool[..., i] for pool in pools.values())
+            if span <= 0 or not np.any(mass):
+                continue
+            covered_mass = mass.copy()
+            if self.coverage is not None:
+                np.divide(mass, self.coverage, out=covered_mass, where=self.coverage > 0)
+            source = np.broadcast_to((covered_mass * (span / row["amount"]))[..., None],
+                                     (*self.shape, 3)).copy()
+            source += dmin
+            noise = apply_density_grain(source, self.film, chemistry,
+                                        np.random.default_rng(_seed(seed, row["id"])),
+                                        consume_input_as_effective_delta=True, **options)[..., record]
+            noise *= np.sqrt(row["amount"]) / span
+            multiplier = np.zeros_like(mass)
+            np.divide(noise, covered_mass, out=multiplier, where=covered_mass > 0)
+            np.maximum(multiplier + 1., 0., out=multiplier)
+            for key, pool in pools.items():
+                original = pool[..., i]
+                redistributed = original * multiplier
+                total = redistributed.sum(dtype=np.float64)
+                if total <= 0:
+                    continue
+                redistributed *= original.sum(dtype=np.float64) / total
+                redistributed -= original
+                if self.coverage is not None:
+                    np.divide(redistributed, self.coverage, out=redistributed, where=self.coverage > 0)
+                yield key, redistributed
 
     def silver_grain(self, target, silver_density, plan):
         """Use the same layer-specific silver fields for RGB and spectral media."""

@@ -75,7 +75,7 @@ def write_guide(lang, data, output):
     label(left, 41, "FILM FOUNDRY", "Helvetica-Bold", 12)
     pdf.setFont("Helvetica", 10)
     pdf.setFillColor(muted)
-    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.1")
+    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.2")
     pdf.setStrokeColor(HexColor("#BBAC8F"))
     pdf.line(left, height - 52, width - left, height - 52)
     label(left, 96, data["title"], heading, 33)

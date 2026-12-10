@@ -423,6 +423,12 @@ def export_layer_pack(
                 json.dumps(developed_medium_metadata(negative), ensure_ascii=False, allow_nan=False)
             ),
         }
+        from .film_process.non_imaging import archive_fields
+        medium_arrays.update(archive_fields(negative))
+        from .film_process.dye_archive import archive_fields as dye_archive_fields
+        medium_arrays.update(dye_archive_fields(negative))
+        from .film_process.masking import archive_fields as mask_archive_fields
+        medium_arrays.update(mask_archive_fields(negative))
         if negative.process_surface is not None:
             medium_arrays.update({f'process_surface_{key}':value for key,value in negative.process_surface.items()})
         if getattr(negative, "optical_density_rgb", None) is not None:

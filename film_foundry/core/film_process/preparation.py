@@ -25,8 +25,12 @@ def binding_for(config,shape,program_kind):
     from film_foundry.model.config import DarkroomConfig
     normalized=DarkroomConfig.from_dict(asdict(config))
     config_data = asdict(normalized)
-    if config_data["chemistry"]["legacy_optical_artifacts"]:
-        del config_data["chemistry"]["legacy_optical_artifacts"]
+    for key, value in (("plating_silver_mg_l", 0.), ("plating_reducer_mmol_l", 1.),
+                       ("legacy_optical_artifacts", True)):
+        if config_data["chemistry"][key] == value:
+            del config_data["chemistry"][key]
+    if config_data["film"]["reaction_profile"] is None:
+        config_data["film"].pop("reaction_profile")
     return _json(dict(config=config_data,shape=list(shape[:2]),program_kind=program_kind))
 
 

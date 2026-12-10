@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -12,6 +13,10 @@ from film_foundry.core.material_geometry import MaterialGeometry
 from film_foundry.contracts.spectral_exposure import SpectralExposureProfile
 from film_foundry.contracts.spectral_optics import SpectralMaterialProfile
 from film_foundry.contracts.material_snapshot import MaterialSnapshot
+
+
+if TYPE_CHECKING:
+    from ..roll_coating import RollWindow
 
 
 def _vector(values, length: int, name: str) -> np.ndarray:
@@ -293,8 +298,26 @@ class ReducedFilmMaterial:
     chemical_fog_susceptibility: float = 1.0
     time_response: dict | None = None
     coating_ids: tuple[str, ...] | None = None
+    non_imaging_layers: tuple[dict, ...] = ()
+    iodide_mole_fraction: tuple[float, ...] | None = None
+    masking_couplers: tuple = ()  # (initial colored fraction, unit RGB absorption) per physical emulsion
 
     def __post_init__(self) -> None:
+        if self.masking_couplers:
+            if self.masking_coupler_density_rgb is not None and np.any(self.masking_coupler_density_rgb):
+                raise ValueError("Declare either a uniform mask or layer-colored couplers")
+            if len(self.masking_couplers) != self.layer_count or self.coupler_capacity is None:
+                raise ValueError("Colored couplers require incorporated capacity per emulsion")
+            for (fraction, rgb), capacity in zip(self.masking_couplers, self.coupler_capacity):
+                density = _vector(rgb, 3, "colored coupler absorption")
+                if (not 0 <= fraction <= 1 or np.any(density < 0)
+                        or fraction > 0 and (capacity <= 0 or not np.any(density))):
+                    raise ValueError("Invalid colored coupler inventory or absorption")
+        if self.iodide_mole_fraction is not None:
+            values = np.asarray(self.iodide_mole_fraction, dtype=np.float64)
+            if values.shape != (self.layer_count,) or not np.all((values >= 0) & (values <= 1)):
+                raise ValueError("Declare a solid iodide mole fraction in [0, 1] per emulsion")
+            object.__setattr__(self, "iodide_mole_fraction", tuple(map(float, values)))
         from film_foundry.contracts.film_time import validate_response
         object.__setattr__(self,'time_response',validate_response(self.time_response))
         from film_foundry.contracts.formation_history import validate_fog_susceptibility
@@ -371,6 +394,15 @@ class ReducedFilmMaterial:
                 "latent_extreme_reversal_start_loge",
             )
 
+    def initial_halide(self, shape, *, roll_window=None, pattern=None, row_start=0, out=None):
+        """Fill the stock's unexposed AgX inventory in material coordinates."""
+        capacity = _vector(self.halide_capacity, self.layer_count, "halide_capacity")
+        halide = np.empty(shape, dtype=np.float32) if out is None else out
+        halide[:] = capacity
+        if roll_window is not None:
+            roll_window.apply(halide, pattern, row_start)
+        return halide
+
     def expose(
         self,
         layer_exposure: np.ndarray,
@@ -379,6 +411,9 @@ class ReducedFilmMaterial:
         preserve_original_developability: bool = True,
         consume_layer_exposure: bool = False,
         workers: int = 1,
+        roll_window=None,
+        halide_pattern=None,
+        row_start=0,
     ) -> "FilmProcessState":
         """Create a latent state using one continuous developability field.
 
@@ -404,6 +439,10 @@ class ReducedFilmMaterial:
                 f"layer_exposure must end with {self.layer_count} layers, got {exposure.shape}"
             )
         state_shape = exposure.shape
+        # Patterned stock exists before the exposure response is evaluated. Uniform stock
+        # can defer this allocation until the exposure scratch buffer has been released.
+        halide = (self.initial_halide(state_shape, roll_window=roll_window, pattern=halide_pattern, row_start=row_start)
+                  if roll_window is not None else None)
         if self.latent_gamma is None:
             half = max(float(half_saturation), 1e-6)
             denominator = exposure.copy()
@@ -416,8 +455,8 @@ class ReducedFilmMaterial:
         else:
             developability = _latent_curve(self, exposure, workers)
             del exposure
-        capacity = _vector(self.halide_capacity, self.layer_count, "halide_capacity")
-        halide = np.broadcast_to(capacity, state_shape).copy()
+        if halide is None:
+            halide = self.initial_halide(state_shape)
         silver = np.zeros_like(halide, dtype=np.float32)
         if self.coupler_capacity is None:
             coupler = None
@@ -454,6 +493,14 @@ class FilmProcessState:
     halide: np.ndarray
     developability: np.ndarray
     metallic_silver: np.ndarray
+    # Bleach-ready subset of metallic_silver, already counted in mass and density.
+    conditioned_silver: np.ndarray | None = field(default=None, kw_only=True)
+    non_imaging_pools: np.ndarray | None = field(default=None, kw_only=True)
+    pore_dissolved_silver: np.ndarray | None = field(default=None, kw_only=True)
+    pore_iodide: np.ndarray | None = field(default=None, kw_only=True)
+    bath_dyes: dict[str, np.ndarray] | None = field(default=None, kw_only=True)
+    bath_dye_absorption: dict[str, tuple[float, float, float]] | None = field(default=None, kw_only=True)
+    bath_dye_spectra: dict | None = field(default=None, kw_only=True)
     coupler: np.ndarray | None = None
     dye: np.ndarray | None = None
     bleached_halide: np.ndarray | None = None
@@ -469,6 +516,7 @@ class FilmProcessState:
     film_side: str = field(default="emulsion", kw_only=True)
     rear_optics: dict | None = field(default=None, kw_only=True)
     film_border_snapshot: dict | None = field(default=None, kw_only=True)
+    roll_window: "RollWindow | None" = field(default=None, kw_only=True)
     incident_frame_seed: int | None = field(default=None, kw_only=True)
     emulsion_coverage: np.ndarray | None = None
     emulsion_removed: dict[str, float] | None = None
@@ -482,6 +530,13 @@ class FilmProcessState:
             halide=np.array(self.halide, dtype=np.float32, copy=True),
             developability=np.array(self.developability, dtype=np.float32, copy=True),
             metallic_silver=np.array(self.metallic_silver, dtype=np.float32, copy=True),
+            conditioned_silver=None if self.conditioned_silver is None else self.conditioned_silver.copy(),
+            non_imaging_pools=None if self.non_imaging_pools is None else self.non_imaging_pools.copy(),
+            pore_dissolved_silver=None if self.pore_dissolved_silver is None else self.pore_dissolved_silver.copy(),
+            pore_iodide=None if self.pore_iodide is None else self.pore_iodide.copy(),
+            bath_dyes=None if self.bath_dyes is None else {key: pool.copy() for key, pool in self.bath_dyes.items()},
+            bath_dye_absorption=None if self.bath_dye_absorption is None else dict(self.bath_dye_absorption),
+            bath_dye_spectra=None if self.bath_dye_spectra is None else self.bath_dye_spectra.copy(),
             coupler=None if self.coupler is None else np.array(self.coupler, dtype=np.float32, copy=True),
             dye=None if self.dye is None else np.array(self.dye, dtype=np.float32, copy=True),
             bleached_halide=(
@@ -497,6 +552,7 @@ class FilmProcessState:
             auxiliary_remaining=float(self.auxiliary_remaining),
             masking_coupler_remaining=float(self.masking_coupler_remaining),
             material_geometry=self.material_geometry,
+            roll_window=self.roll_window,
             spectral_exposure_profile=self.spectral_exposure_profile,
             spectral_material_profile=self.spectral_material_profile,
             material_snapshot=self.material_snapshot,
@@ -533,9 +589,34 @@ class FilmProcessState:
         if self.spectral_material_profile is not None and not isinstance(self.spectral_material_profile, SpectralMaterialProfile):
             raise ValueError("spectral_material_profile must be a SpectralMaterialProfile")
         shape = np.asarray(self.halide).shape
+        if (self.pore_iodide is None) != (self.pore_dissolved_silver is None):
+            raise ValueError("Pore liquor requires both iodide and dissolved silver inventories")
+        for pool in (self.pore_iodide, self.pore_dissolved_silver):
+            if pool is not None and (pool.shape != shape or pool.dtype != np.float32
+                                     or not np.isfinite(pool).all() or np.any(pool < 0)):
+                raise ValueError("Invalid pore liquor inventory")
+        if self.bath_dye_spectra is not None:
+            from .substances import ProfileDye
+            for key, product in self.bath_dye_spectra.items():
+                if (not isinstance(product, ProfileDye) or product.key != key or not self.bath_dye_absorption
+                        or tuple(self.bath_dye_absorption.get(key, ())) != product.density_rgb):
+                    raise ValueError("Wet dye spectrum must match its product inventory")
+        if self.bath_dyes is not None or self.bath_dye_absorption is not None:
+            from .substances import DyeProduct
+            if (not isinstance(self.bath_dyes, dict) or not isinstance(self.bath_dye_absorption, dict)
+                    or self.bath_dyes.keys() != self.bath_dye_absorption.keys()):
+                raise ValueError("Bath dyes require matching inventories and absorption definitions")
+            for key, pool in self.bath_dyes.items():
+                DyeProduct(key, self.bath_dye_absorption[key])
+                if pool.shape != shape or pool.dtype != np.float32 or not np.isfinite(pool).all() or np.any(pool < 0):
+                    raise ValueError("Invalid bath dye coating inventory")
         stack = self.material_snapshot.film.get("coating_stack") if self.material_snapshot is not None else None
         if stack is not None and stack.get("mode") == "reduced":
             stack = None
+        if self.non_imaging_pools is not None or stack is not None:
+            from .non_imaging import layer_definitions, validate_pools
+            specs = layer_definitions(stack) if self.material_snapshot is not None else None
+            validate_pools(self.non_imaging_pools, shape[:2], specs)
         if stack is not None:
             layers = stack["layers"]
             if not shape or shape[-1] != sum(r["kind"] == "emulsion" for r in layers):
@@ -545,6 +626,10 @@ class FilmProcessState:
                 raise ValueError("spectral_exposure_profile must be a SpectralExposureProfile")
             if stack is None and (not shape or shape[-1] != self.spectral_exposure_profile.layer_count):
                 raise ValueError("latent pool layers do not match spectral_exposure_profile")
+        if self.roll_window is not None:
+            from ..roll_coating import RollWindow
+            if not isinstance(self.roll_window, RollWindow) or (self.roll_window.height, self.roll_window.width) != shape[:2]:
+                raise ValueError("Roll window dimensions differ from latent pools")
         if self.material_geometry is not None:
             if not isinstance(self.material_geometry, MaterialGeometry):
                 raise ValueError("material_geometry must be a MaterialGeometry")
@@ -571,7 +656,7 @@ class FilmProcessState:
                 valid = valid and maximum <= 1.0 + 1e-6
             if not valid:
                 raise ValueError(f"{name} contains invalid pool values")
-        for name in ("coupler", "dye", "bleached_halide", "original_developability"):
+        for name in ("coupler", "dye", "bleached_halide", "original_developability", "conditioned_silver"):
             raw = getattr(self, name)
             if raw is None:
                 continue
@@ -580,6 +665,8 @@ class FilmProcessState:
                 raise ValueError(f"{name} shape {value.shape} does not match {shape}")
             minimum = float(np.min(value))
             maximum = float(np.max(value))
+            if name == "conditioned_silver" and np.any(value > self.metallic_silver + 1e-6):
+                raise ValueError("Conditioned silver exceeds the metallic silver inventory")
             if name == "original_developability" and not (0.0 <= minimum and maximum <= 1.0):
                 raise ValueError("original_developability must stay within [0, 1]")
             if not (
@@ -657,6 +744,11 @@ class FilmProcessState:
             "auxiliary_remaining": float(self.auxiliary_remaining),
             "masking_coupler_remaining": float(self.masking_coupler_remaining),
         }
+        if self.pore_iodide is not None:
+            totals["pore_iodide"] = float(self.pore_iodide.sum(dtype=np.float64))
+            totals["pore_dissolved_silver"] = float(self.pore_dissolved_silver.sum(dtype=np.float64))
+        for key, pool in (self.bath_dyes or {}).items():
+            totals['bath_dye_' + key] = float(pool.sum(dtype=np.float64))
         if self.emulsion_coverage is not None:
             totals['emulsion_retained_area']=float(np.sum(self.emulsion_coverage,dtype=np.float64))
             totals.update({f'emulsion_removed_{key}':value for key,value in (self.emulsion_removed or {}).items()})
@@ -696,12 +788,17 @@ class FilmFinalMedium:
     # New ordered processing stores actual pools in FilmProcessState. Optical
     # adapters consume these normalized per-covered-area sources and ownership.
     emulsion_coverage: np.ndarray | None = None
+    bath_dye_density_rgb: np.ndarray | None = None
+    has_bath_dye: bool = False
+    colored_coupler_amounts: np.ndarray | None = None  # actual retained amount per coating
+    colored_coupler_density_rgb: np.ndarray | None = None  # per covered area
 
     def __post_init__(self) -> None:
         # frozen=True does not make NumPy buffers immutable. Finalization owns
         # copied pool arrays, so mark those buffers read-only as well and keep
         # the material state safe from scanner/export side effects.
-        for name in ("metallic_silver", "dye", "residual_halide", "bleached_halide", "emulsion_coverage"):
+        for name in ("metallic_silver", "dye", "residual_halide", "bleached_halide", "emulsion_coverage", "bath_dye_density_rgb",
+                     "colored_coupler_amounts", "colored_coupler_density_rgb"):
             value = getattr(self, name)
             if value is None:
                 continue
@@ -846,6 +943,10 @@ Chemical auditing uses FilmProcessState; observers never mutate either object.
             base_density_rgb=_vector(self.base_density_rgb, 3, "base_density_rgb"),
             auxiliary_density_rgb=auxiliary_density_rgb,
         )
+        if self.bath_dye_density_rgb is not None:
+            optical += self.bath_dye_density_rgb
+        if self.colored_coupler_density_rgb is not None:
+            optical += self.colored_coupler_density_rgb
         if self.emulsion_coverage is not None:
             from film_foundry.core.emulsion_integrity import mix_density
             support=np.asarray(self.clear_support_density_rgb if self.clear_support_density_rgb is not None else self.base_density_rgb,np.float32)+auxiliary_density_rgb
@@ -868,7 +969,7 @@ Chemical auditing uses FilmProcessState; observers never mutate either object.
             "components": {
                 "metallic_silver": bool(float(np.max(self.metallic_silver)) > 1e-6),
                 "dye": bool(
-                    self.dye is not None and float(np.max(self.dye)) > 1e-6
+                    self.dye is not None and float(np.max(self.dye)) > 1e-6 or self.has_bath_dye
                 ),
                 "residual_halide": bool(
                     float(np.max(self.residual_halide)) > 1e-6

@@ -6,7 +6,7 @@ import math
 from copy import deepcopy
 import numpy as np
 from film_foundry.core.process_operations import (
-    events_for, source_bath_rows, BathContactRate, control_grid, frame_extent,
+    events_for, source_bath_rows, is_wet_source_bath, BathContactRate, control_grid, frame_extent,
     operation_timeline, _footprint, wash_fraction, hardened_fraction,
     solution_hardening, finish_process_surface_texture)
 from film_foundry.contracts.process_events import (
@@ -22,7 +22,7 @@ from film_foundry.contracts.process_events import CONTACT_KINDS
 
 
 class SurfaceProcessSession:
-    def __init__(self,config,shape,*,program=None,coverage_transitions=None,shear_transitions=None,track_wet_history=False):
+    def __init__(self,config,shape,*,program=None,coverage_transitions=None,shear_transitions=None,pore_wash_fields=None,track_wet_history=False):
         from film_foundry.core.implementation_plan import resolve_implementation_plan
         basic=resolve_implementation_plan(config).basic_formation_only
         if basic:
@@ -31,6 +31,7 @@ class SurfaceProcessSession:
         self.config=config;self.shape=shape;self.program=program
         self.track_wet_history=bool(track_wet_history)
         self.coverage_transitions=coverage_transitions;self.shear_transitions=shear_transitions
+        self.pore_wash_fields = pore_wash_fields
         self.fields=None;self.cursor=0;self.light_done=False;self.timeline=[]
         self.next_step=0;self.schedule=[]
         self.all_events=events_for(config)
@@ -55,7 +56,8 @@ class SurfaceProcessSession:
         scheduled=any(e.get('after_bath',0) or e.get('before_bath',0) for e in self.events)
         program=program or (BathContactRate(config,shape,prepare_surface=False).program if scheduled or config.chemistry.bath_overrides or self.has_backing or self.has_integrity else None)
         rows=source_bath_rows(config,program)
-        baths=[row for row in rows if row['action'] not in ('destroy_dye','activate_remaining_halide')]
+        wet_indices = [i for i in range(len(rows)) if is_wet_source_bath(rows, i, config.chemistry.coating_program)]
+        baths = [rows[i] for i in wet_indices]
         temperatures=[row.get('temperature_c',config.chemistry.temperature_c) for row in baths]
         has_hardener=any(row.get('solution') and row['solution'].get('hardener_g_l',0)>0 for row in rows)
         needs_surface=bool(self.events or len(set(temperatures))>1 or has_hardener or self.has_backing)
@@ -73,8 +75,8 @@ class SurfaceProcessSession:
         self.hardening=self.response['initial_hardening'];self.temperature=float(temperatures[0] if temperatures else config.chemistry.temperature_c)
         self.wet_seconds=float(baths[0].get('time_min',config.chemistry.time_min) if baths else config.chemistry.time_min)*60
         if not needs_surface and not baths:self.wet_seconds=0.
-        first_wet_index=next((i for i,row in enumerate(rows,1) if row['action'] not in ('destroy_dye','activate_remaining_halide')),0)
-        if any(e['kind'] in ('backing_condition','backing_wash','emulsion_wear','emulsion_shear') and 0<e.get('before_bath',0)<=first_wet_index for e in self.events):
+        first_wet_index = wet_indices[0] + 1 if wet_indices else 0
+        if any(e['kind'] in ('backing_condition','backing_wash','emulsion_wear','emulsion_shear','harden','wash') and 0<e.get('before_bath',0)<=first_wet_index for e in self.events):
             # The old path starts after the first bath. A new prebath starts before
             # it: do not count that bath twice, or hydrate dry film retroactively.
             self.wet_seconds=0.
@@ -208,6 +210,8 @@ class SurfaceProcessSession:
     def apply_event(self,event):
         config=self.config;shape=self.shape
         kind=event['kind'];report={'operation':dict(event)}
+        if kind in ('wash', 'harden') and event.get('before_bath'):
+            self.pretreated = True
         before_deposits={key:self.fields[key].copy() for key in OWNED_POOLS if key in self.fields} if self.has_integrity and kind not in ('emulsion_wear','emulsion_shear') else {}
         if kind=='surface_reaction':
             step=event['step'];action=step.action.value
@@ -235,6 +239,8 @@ class SurfaceProcessSession:
             if event['first_wet'] and not self.pretreated:return
             bath=event['conditions'];index=event['bath']
             report={'operation':{'kind':kind,'bath':index,'action':bath['action']}}
+            if 'time_min' in bath and 'temperature_c' in bath:
+                report['contact_conditions'] = {'time_min': bath['time_min'], 'temperature_c': bath['temperature_c']}
             report.update(self.thermal(float(bath.get('temperature_c',config.chemistry.temperature_c)),
                 float(bath.get('bath_transfer_s',config.chemistry.bath_transfer_s)),float(bath.get('time_min',config.chemistry.time_min))*60))
         elif kind=='contaminate':
@@ -262,8 +268,8 @@ class SurfaceProcessSession:
                 removed=self.soluble*wash_fraction(self.response,self.hardening,event)*contact
                 self.soluble-=removed;self.ledger['residue_washed_mg_m2']+=float(np.mean(removed,dtype=np.float64))
             if self.has_backing:
-                carbon_backing.process(self.fields,self.backing,event,contact,
-                    front_owned=self.fields.get('emulsion_carbon_mg_m2'),coverage=self.fields.get('emulsion_coverage'))
+                report.update(carbon_backing.process(self.fields,self.backing,event,contact,
+                    front_owned=self.fields.get('emulsion_carbon_mg_m2'),coverage=self.fields.get('emulsion_coverage')))
                 report.update(carbon_backing.balance(self.fields,self.backing))
             else:report['carbon_processing']='no_carbon_backing'
         elif kind=='emulsion_shear':
@@ -293,9 +299,13 @@ class SurfaceProcessSession:
             report.update(self.thermal(event['temperature_c'],event['transfer_s'],event['duration_s']))
             # Finite changes of fresh water and diffusion through wet gelatin
             # jointly limit exchange. Zero time or zero fresh water removes none.
-            removed=self.soluble*wash_fraction(self.response,self.hardening,event);self.soluble-=removed
+            fraction=wash_fraction(self.response,self.hardening,event)
+            if self.pore_wash_fields and self.event_indices[id(event)] in self.pore_wash_fields:
+                self.pore_wash_fields[self.event_indices[id(event)]] = fraction
+            removed=self.soluble*fraction;self.soluble-=removed
             self.ledger['residue_washed_mg_m2']+=float(np.mean(removed,dtype=np.float64))
-            if self.has_backing:carbon_backing.ordinary_wash(self.fields,wash_fraction(self.response,self.hardening,event))
+            if self.has_backing:
+                report['carbon_transfer_mg_m2']={'water_discharged':carbon_backing.ordinary_wash(self.fields,fraction)}
         elif kind=='temperature':report.update(self.thermal(event['temperature_c'],event['transfer_s'],event['hold_s']))
         elif kind=='dye_bath':report.update(self.thermal(event['temperature_c'],event['transfer_s'],event['duration_s']))
         elif kind=='harden':

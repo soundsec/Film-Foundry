@@ -29,7 +29,7 @@ def test_release_version_and_license_metadata_are_consistent():
     pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     version_match = re.search(r'^version = "([^"]+)"$', pyproject, flags=re.MULTILINE)
     assert version_match is not None
-    assert version_match.group(1) == film_foundry.__version__ == "0.5.1"
+    assert version_match.group(1) == film_foundry.__version__ == "0.5.2"
     assert 'license = "GPL-3.0-or-later"' in pyproject
 
     notice = (PROJECT_ROOT / "LICENSE").read_text(encoding="utf-8")

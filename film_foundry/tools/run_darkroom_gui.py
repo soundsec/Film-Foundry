@@ -1210,11 +1210,13 @@ class DarkroomPanel:
         for key in ("spectral_exposure_profile", "spectral_material_profile"):
             self._set_profile(key, getattr(config.film, key))
         self.material_degradation.set(float(config.film.material_degradation))
+        from film_foundry.app.preset_catalog import EXTERNAL_REVERSAL_PROCESSES
         if (not hasattr(self,'auto_develop') or self.auto_develop.get()) and self.develop_preset.get() in {
             "standard_color_negative",
             "standard_bw_negative",
             "standard_color_reversal",
             "standard_bw_reversal",
+            *EXTERNAL_REVERSAL_PROCESSES,
         }:
             self.develop_preset.set(recommended_standard_develop_preset(config))
         self.exposure_ev.set(float(config.look.exposure_ev))

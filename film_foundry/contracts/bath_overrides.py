@@ -1,6 +1,6 @@
 """Explicit solution conditions on an existing source bath, without reordering it."""
 from copy import deepcopy
-from film_foundry.contracts.process_steps import validate_process_conditions
+from film_foundry.contracts.process_steps import canonical_reagent_rows, validate_process_conditions
 from film_foundry.contracts.bath_solution import ACTIONS, validate_solution
 
 CONDITIONS = ('time_min', 'temperature_c', 'concentration', 'agitation',
@@ -29,7 +29,7 @@ def validate_bath_overrides(value):
 
 
 def merge_bath_overrides(rows, overrides):
-    rows = [deepcopy(row) for row in rows]
+    rows = [deepcopy(row) for row in canonical_reagent_rows(rows)]
     for entry in validate_bath_overrides(overrides) or ():
         index = entry['bath'] - 1
         if index >= len(rows) or rows[index]['action'] != entry['action']:

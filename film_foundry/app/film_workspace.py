@@ -5,7 +5,7 @@ manifest owns only its listed files; replacement refuses foreign content.
 """
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import shutil
@@ -36,7 +36,11 @@ def _session(value):
         raise ValueError('Invalid film session')
     if value.get('pipeline_mode') not in MODES or not isinstance(value.get('config'), dict):
         raise ValueError('Invalid film operation or recipe')
-    DarkroomConfig.from_dict(value['config'])
+    config = DarkroomConfig.from_dict(value['config'])
+    if 'storage_book' in value:
+        from .storage_book import validate_book
+        from .storage_targets import resolve_film
+        value = {**value, 'config': asdict(resolve_film(config, validate_book(value['storage_book'])))}
     normalize_frame_identity(value.get('frame_identity'))
     return deepcopy(value)
 

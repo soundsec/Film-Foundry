@@ -18,10 +18,57 @@ def binding_for(material, program, compatibility):
     # Compare the small complete execution description, including kinetics and
     # time histories. Display/audit program payloads intentionally omit fields.
     coefficients = asdict(material)
+    if not coefficients["masking_couplers"]:
+        del coefficients["masking_couplers"]
+    if coefficients["iodide_mole_fraction"] is None:
+        coefficients.pop("iodide_mole_fraction")
+    if not coefficients["non_imaging_layers"]:
+        del coefficients["non_imaging_layers"]
     if coefficients.get("coating_ids") is None:
         coefficients.pop("coating_ids", None)
+    program_data = asdict(program)
+    for step, source in zip(program_data["steps"], program.steps):
+        if step["front_depth"] is None:
+            del step["front_depth"]
+        if step["bath_conditions"] is None:
+            del step["bath_conditions"]
+        if step["pore_wash_event"] is None:
+            del step["pore_wash_event"]
+        if step["silver_contact"] is None:
+            step.pop("silver_contact")
+        else:
+            step["silver_contact"] = source.silver_contact.definition()
+        if step.get("printing_wavelength_nm") is None:
+            step.pop("printing_wavelength_nm", None)
+        if step.get("printing_spectrum") is None:
+            step.pop("printing_spectrum", None)
+        if step.get("unconditioned_bleach_fraction") is None:
+            step.pop("unconditioned_bleach_fraction", None)
+        if step.get("nucleator_dose") is None:
+            step.pop("nucleator_dose", None)
+        if step.get("wet_path") is None:
+            step.pop("wet_path", None)
+        elif step["wet_path"]["surface_side"] is None:
+            step["wet_path"].pop("surface_side")
+        if step.get("printing_light") is None:
+            step.pop("printing_light", None)
+        if step.get("bath_coupler") is None:
+            step.pop("bath_coupler", None)
+        if step.get("fix_targets") is None:
+            step.pop("fix_targets", None)
+        if step.get("reagent") is None:
+            step.pop("reagent", None)
+        if step.get("fixer_tank") is None:
+            step.pop("fixer_tank", None)
+        if step.get("reversal_transfer") is None:
+            step.pop("reversal_transfer", None)
+    pairing = asdict(compatibility)
+    if pairing["dye_records"] is None:
+        del pairing["dye_records"]
+    if pairing["reaction_profile"] is None:
+        del pairing["reaction_profile"]
     return json.loads(json.dumps({'model': MODEL, 'material': coefficients,
-        'program': asdict(program), 'compatibility': asdict(compatibility)}, allow_nan=False))
+        'program': program_data, 'compatibility': pairing}, allow_nan=False))
 
 
 @dataclass(frozen=True)
