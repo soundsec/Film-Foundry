@@ -91,6 +91,7 @@ class SelectionPreviewSession:
         # Old factory thumbnails used the same uncropped scan. Omit only the
         # identity settings so those read-only examples remain usable.
         if config is not None:
+            recipe['film'].pop('recommended_develop_preset', None)
             # Serialize the effective formation choices in the existing cache
             # key layout so equivalent factory samples remain reusable.
             if not config.exposure.invert_photo:

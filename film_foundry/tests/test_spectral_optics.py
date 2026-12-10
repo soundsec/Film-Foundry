@@ -96,6 +96,7 @@ def test_postprocess_is_retained_without_changing_source_latent(accident):
     state=expose_image_to_latent(image(),cfg)
     before=state.developability.copy()
     cfg.enable_grain=True
+    cfg.chemistry.plating_silver_mg_l = 100.
     setattr(cfg.chemistry, accident, .2)
     medium=develop_negative_from_latent(state.copy(),cfg)
     assert medium.spectral_medium.post_process_density_rgb is not None

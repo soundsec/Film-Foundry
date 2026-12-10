@@ -74,9 +74,9 @@ def _provisional_first_development_source(
         raise ValueError("adjacency requires a process program with development")
     if first_step.reaction_window is not None or process_contact is not None or recipe.latent_wait is not None:
         from film_foundry.core.film_process.operators import provisional_formed_silver_for_bath
-        provisional=provisional_formed_silver_for_bath(state,program,first_step.bath_index,compatibility,process_contact)
+        provisional=provisional_formed_silver_for_bath(state,program,first_step.bath_index,compatibility,process_contact,material=material)
     else:
-        provisional = provisional_developed_halide(state, first_step, compatibility)
+        provisional = provisional_developed_halide(state, first_step, compatibility, material=material)
     if film.ordered_coatings:
         source = np.sum(provisional, axis=-1, dtype=np.float32) / sum(material.halide_capacity)
         return np.clip(source, 0., 1.), str(first_step.label)

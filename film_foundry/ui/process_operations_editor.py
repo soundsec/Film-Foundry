@@ -1,7 +1,7 @@
 """Data-only event sequence editor; numerical responses remain in core."""
 from copy import deepcopy
 from secrets import randbelow
-from film_foundry.contracts.process_events import LOCAL_CONTACT_KINDS, CONTACT_CENTERS, EVENT_MODEL_V16
+from film_foundry.contracts.process_events import CONTACT_BATH_ACTIONS, LOCAL_CONTACT_KINDS, CONTACT_CENTERS, EVENT_MODEL_V16
 from film_foundry.ui.qt import QtWidgets,QtCore
 from film_foundry.ui.curve_editor import text
 from film_foundry.contracts.process_events import EVENT_MODEL,EVENT_MODEL_V2,EVENT_MODEL_V3,EVENT_MODEL_V4,EVENT_MODEL_V5,DISTRIBUTION_FIELDS,EVENT_FIELDS,RESPONSE_RANGES,RESPONSE_V2_RANGES,RESPONSE_MODEL_V2,validate_process_events,validate_process_response
@@ -57,10 +57,12 @@ LABELS.update({'rotation_rpm':('转速 r/min','Rotation speed r/min'),
     'pause_at_fraction':('停转时刻（比例）','Pause start (fraction)'), 'pause_s':('停转时长 s','Pause duration s')})
 LABELS.update({'alkalinity_g_l':('预浴碱活性当量 g/L','Prebath alkali activity g/L'),
     'agitation':('液体搅动','Liquid agitation'),'back_rubbing':('背面擦洗','Back rubbing'),
+    'brush_collection_fraction':('刷头带走的擦脱碳比例','Brush pickup fraction of rubbed-off carbon'),
     'front_rubbing':('乳剂面擦洗','Emulsion rubbing'),'emulsion_contact':('乳剂接触含碳残液比例','Emulsion contact with carbon suspension')})
 
 class ProcessOperationsEditor(QtWidgets.QWidget):
-    def __init__(self,value=None,parent=None):
+    def __init__(self,value=None,parent=None,*,stages=()):
+        self.stages = stages
         super().__init__(parent);self.rows=deepcopy((validate_process_events(value) or {'events':[]})['events']);self.original_model=(value or {}).get('model');self.current=-1;self.controls={};self.loading=False
         layout=QtWidgets.QVBoxLayout(self);bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
         self.kind=QtWidgets.QComboBox()
@@ -70,9 +72,19 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
             button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);bar.addWidget(button)
         split=QtWidgets.QSplitter();layout.addWidget(split,1);self.list=QtWidgets.QListWidget();split.addWidget(self.list)
         scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True);self.form_widget=QtWidgets.QWidget();self.form=QtWidgets.QFormLayout(self.form_widget);scroll.setWidget(self.form_widget);split.addWidget(scroll);split.setStretchFactor(1,2)
-        self.setToolTip(text('浸润操作绑定药浴序号；其余操作按列表顺序发生在药浴完成后。半径0表示整片。这里只指定操作与数量，不输入期望事故强度。','Contact binds to a bath index. Other operations run in order after the baths. Radius 0 covers the frame. Inputs describe quantities and operations, not desired defect strengths.'))
         self.list.currentRowChanged.connect(self.select);self.refresh()
-        self.setToolTip(text('浸润绑定药浴序号。其余操作可插入指定药浴之后；0为全部药浴结束。同一位置按列表顺序执行。','Contact binds to a bath. Other operations run after the selected bath; 0 means after all baths. List order applies within each position.'))
+        self.setToolTip(text('在选定的工序位置执行。同一位置按列表顺序执行。','Events at the same process position run in list order.'))
+
+    def _stage_options(self, combo, field, low, high, selected):
+        combo.clear()
+        if low == 0:
+            combo.addItem(text('全部工序结束后','After all steps'), 0)
+        for index, (label, action) in enumerate(self.stages, 1):
+            if index <= high and (field != 'bath' or action in CONTACT_BATH_ACTIONS):
+                combo.addItem(f'{index:02d} · {label}', index)
+        if combo.findData(selected) < 0:
+            combo.addItem(text(f'{selected} · 无效位置', f'{selected} · invalid target'), selected)
+        combo.setCurrentIndex(combo.findData(selected))
 
     def commit(self):
         if 0<=self.current<len(self.rows):
@@ -95,14 +107,16 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
         if 0<=index<len(self.rows):
             row=self.rows[index]
             fields=dict(EVENT_FIELDS[row['kind']])
-            if row['kind'] in ('backing_condition','backing_wash') or row['kind'] in ('emulsion_wear','emulsion_shear') and self.original_model in (EVENT_MODEL_V10,EVENT_MODEL_V11,EVENT_MODEL_V12,EVENT_MODEL_V13,EVENT_MODEL_V14,EVENT_MODEL_V15,EVENT_MODEL_V16):
-                position='after_bath' if 'after_bath' in row or row['kind'] in ('emulsion_wear','emulsion_shear') and 'before_bath' not in row else 'before_bath'
+            backing = row['kind'] in ('backing_condition','backing_wash')
+            if (backing or row['kind'] in ('wash','harden')
+                    or row['kind'] in ('emulsion_wear','emulsion_shear') and self.original_model in (EVENT_MODEL_V10,EVENT_MODEL_V11,EVENT_MODEL_V12,EVENT_MODEL_V13,EVENT_MODEL_V14,EVENT_MODEL_V15,EVENT_MODEL_V16)):
+                position = 'before_bath' if 'before_bath' in row or backing and 'after_bath' not in row else 'after_bath'
                 self.position=QtWidgets.QComboBox()
                 self.position.addItem(text('药浴之前','Before bath'),'before_bath');self.position.addItem(text('药浴之后','After bath'),'after_bath')
                 self.position.setCurrentIndex(self.position.findData(position));self.form.addRow(text('插入位置','Insertion'),self.position)
                 self.position.currentIndexChanged.connect(self.change_position)
                 fields={position:(1,1,32) if position=='before_bath' else (0,0,32),**fields}
-                self.form_widget.setToolTip(text('默认在首浴之前，先软化再清洗。换水排出松脱颗粒；含碳残液接触乳剂会再附着。通用去附加层不去碳。擦洗尚不模拟乳剂划伤。','Default: before bath 1, soften then wash. Fresh water removes loose particles; dirty emulsion contact can redeposit them. Generic auxiliary removal does not remove carbon. Rubbing does not yet scratch emulsion.'))
+                self.form_widget.setToolTip(text('碳背软化后用水清洗。','Wash after softening the carbon backing.') if backing else '')
             else:
                 self.form_widget.setToolTip('')
                 if row['kind'] not in (*CONTACT_KINDS,'developer_inhibitor','fixer_contact'):fields={'after_bath':(0,0,32),**fields}
@@ -131,6 +145,13 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
                 self.form.addRow(text('接触位置','Contact placement'),combo)
                 fields={**fields,'center_x':(.5,*CONTACT_CENTERS),'center_y':(.5,*CONTACT_CENTERS),'contact_seed':(0,0,2147483647)}
             for key,(default,low,high) in fields.items():
+                if self.stages and key in ('bath','before_bath','after_bath'):
+                    control = QtWidgets.QComboBox()
+                    self._stage_options(control, key, low, high, row.get(key,default))
+                    self.controls[key] = control
+                    self.display_values[key] = control.currentData()
+                    self.form.addRow(text(*LABELS[key]), control)
+                    continue
                 spin=QtWidgets.QSpinBox() if key in ('bath','after_bath','before_bath','distribution_seed','rotation_seed','contact_seed') else QtWidgets.QDoubleSpinBox()
                 if key not in ('bath','after_bath','before_bath','distribution_seed','rotation_seed','contact_seed'):spin.setDecimals(3)
                 if key=='after_bath':
@@ -187,18 +208,26 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
     def change_position(self):
         if self.loading:return
         self.commit();row=self.rows[self.current];key=self.position.currentData()
+        if key == 'before_bath' and row['kind'] in ('wash','harden'):
+            self.original_model = EVENT_MODEL_V16
         old='after_bath' if key=='before_bath' else 'before_bath'
         # Keep the emitting combo alive. Rebuilding its form inside its own
         # signal deletes the sender and can crash during Qt shutdown.
-        spin=self.controls.pop(old);previous=spin.value();row.pop(old,None)
-        spin.setRange(1 if key=='before_bath' else 0,32)
-        spin.setSpecialValueText('' if key=='before_bath' else text('全部药浴结束后','After all baths'))
-        spin.setValue(max(1,previous) if key=='before_bath' else previous)
-        row[key]=spin.value();self.controls[key]=spin;self.display_values.pop(old,None);self.display_values[key]=spin.value()
+        spin=self.controls.pop(old);previous=_control_value(spin);row.pop(old,None)
+        low = int(key == 'before_bath')
+        if self.stages:
+            self._stage_options(spin, key, low, 32, max(low, previous))
+        else:
+            spin.setRange(low,32)
+            spin.setSpecialValueText('' if low else text('全部药浴结束后','After all baths'))
+            spin.setValue(max(low,previous))
+        row[key]=_control_value(spin);self.controls[key]=spin;self.display_values.pop(old,None);self.display_values[key]=row[key]
         self.form.labelForField(spin).setText(text(*LABELS[key]))
 
     def add(self):
         self.commit();kind=self.kind.currentData();row={'kind':kind,**{key:limits[0] for key,limits in EVENT_FIELDS[kind].items()}}
+        if self.stages and kind in CONTACT_KINDS:
+            row['bath'] = next((i for i, (_, action) in enumerate(self.stages, 1) if action in CONTACT_BATH_ACTIONS), 1)
         index=next((i for i,r in enumerate(self.rows) if r['kind'] not in CONTACT_KINDS),len(self.rows)) if kind in CONTACT_KINDS else len(self.rows)
         if kind=='rotary_contact':
             row.update(wetting_model='edge_front_v1',contact_edge='bottom',liquid_level_gradient=0.,meniscus_retention_s=12.,residue_concentration_mg_l=500.)

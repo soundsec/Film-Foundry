@@ -43,7 +43,7 @@ LATENT_OPTIONAL_ARRAY_KEYS = (
 )
 
 
-def unexposed_latent_like(state: FilmProcessState, *, validate_only=False, film_border=None):
+def unexposed_latent_like(state: FilmProcessState, *, validate_only=False, film_border=None, frame_index=None):
     """Create an unexposed slot with the same unprocessed material pools.
 
     A black scene still passes through a photographic toe; an unused slot has
@@ -60,14 +60,32 @@ def unexposed_latent_like(state: FilmProcessState, *, validate_only=False, film_
     blank.exposure_duration_seconds = None
     blank.lens_filter = None
     blank.developability.fill(0)
+    if blank.roll_window is not None and blank.material_snapshot is None:
+        raise ValueError("A patterned roll requires its exposure-time stock")
     if blank.material_snapshot is not None:
         from film_foundry.model.config import DarkroomConfig
         from film_foundry.core.film_process.time_history import storage_response
         parameters = blank.material_snapshot.parameters()
         config = DarkroomConfig.from_dict({'film':parameters})
         film = config.formation_film(frozen_mode=(parameters.get("coating_stack") or {}).get("mode","ordered"))
+        if blank.non_imaging_pools is not None:
+            from .film_process.non_imaging import initial_pools, layer_definitions
+            blank.non_imaging_pools = initial_pools(layer_definitions(film.coating_stack))
         from .film_process.integration import _material_layer_count
         count = _material_layer_count(film, blank)
+        if blank.roll_window is not None:
+            from dataclasses import replace
+            from .film_process.integration import _exposure_material
+            from .film_process.coatings import emulsions, physical_material
+            material = _exposure_material(film)
+            if film.ordered_coatings:
+                material = physical_material(material, emulsions(film))
+            if frame_index is not None:
+                blank.roll_window = replace(blank.roll_window, slot=frame_index)
+            material.initial_halide(blank.halide.shape, roll_window=blank.roll_window, pattern=film.halide_pattern, out=blank.halide)
+            if blank.coupler is not None:
+                blank.coupler[:] = material.coupler_capacity
+                blank.roll_window.apply_coupler(blank.coupler, film)
         stored=storage_response(film,count)
         if stored is not None:
             fog = stored[1]
@@ -81,30 +99,47 @@ def unexposed_latent_like(state: FilmProcessState, *, validate_only=False, film_
         frozen = _border_config(blank.film_border_snapshot)
         border = replace(film_border, transport_axis=frozen.transport_axis) if film_border is not None else frozen
         blank.film_border_snapshot = border_snapshot(border)
-        if border.enabled and border.formation_mode != "attached":
+        native = border.enabled and border.formation_mode != "attached"
+        from .roll_coating import has_field
+        if blank.roll_window is not None and (has_field(film.halide_pattern, "flash")
+                                              or (native and has_field(film.halide_pattern, "dye"))):
+            from .native_film_strip import expose_preflashed_blank
+            expose_preflashed_blank(blank, border if native else None, film)
+        elif native:
             from .native_film_strip import expose_unused_plate
             if blank.material_snapshot is None:
                 raise ValueError("A native factory plate requires its exposure-time stock")
             expose_unused_plate(blank, border, film)
+    elif blank.roll_window is not None:
+        from .roll_coating import has_field
+        if has_field(film.halide_pattern, "flash"):
+            from .native_film_strip import expose_preflashed_blank
+            expose_preflashed_blank(blank, None, film)
     if blank.original_developability is not None:blank.original_developability[:]=blank.developability
     return blank
 
 
 def _snapshot_identity(values):
     fields = ("medium_family", "medium_process", "image_polarity", "color_process",
-              "film_base_density_rgb", "clear_support_density_rgb")
+              "film_base_density_rgb", "clear_support_density_rgb", "base_density_role", "spectral_material_profile",
+              "reaction_profile", "coating_stack")
     return latent_identity_from_film(FilmStockConfig(**{k: values[k] for k in fields if k in values}))
 
 
 def restore_latent_material_identity(metadata):
-    """Recover chromogenic labels from the exposure-time snapshot, when present."""
-    snapshot = (MaterialSnapshot.from_value(metadata[MATERIAL_SNAPSHOT_KEY])
-                if MATERIAL_SNAPSHOT_KEY in metadata else None)
-    if snapshot is not None and normalized_process(snapshot.film.get("color_process")) == "chromogenic_monochrome":
-        values = snapshot.film
-        identity = _snapshot_identity(values)
-        metadata["color_system"] = identity["color_system"]
-        if "film_base_density_rgb" in values and "clear_support_density_rgb" in values:
+    """Read the exposure-time snapshot and repair legacy labels in the in-memory header."""
+    if MATERIAL_SNAPSHOT_KEY not in metadata:
+        return None
+    snapshot = MaterialSnapshot.from_value(metadata[MATERIAL_SNAPSHOT_KEY])
+    values = snapshot.film
+    chromogenic = normalized_process(values.get("color_process")) == "chromogenic_monochrome"
+    has_base = "film_base_density_rgb" in values and "clear_support_density_rgb" in values
+    legacy_mask = has_base and values.get("image_polarity") == "negative" and metadata.get("base_type") == "orange_mask"
+    if chromogenic or legacy_mask or values.get("base_density_role") is not None:
+        identity = _snapshot_identity(snapshot.parameters())
+        if chromogenic:
+            metadata["color_system"] = identity["color_system"]
+        if has_base:
             metadata["base_type"] = identity["base_type"]
     return snapshot
 
@@ -123,7 +158,7 @@ def latent_identity_from_film(film: FilmStockConfig) -> dict[str, Any]:
             "medium_process": str(film.medium_process or "slide"),
             "image_polarity": "positive",
             "view_mode": "transmissive",
-            "base_type": "clear_base",
+            "base_type": chromogenic_base_type(film),
             "color_system": "bw_silver" if mono else "monochrome_dye" if chromogenic else "positive_dye",
             "compatible_interpreters": ["positive_transparency_scan"],
         }
@@ -132,7 +167,7 @@ def latent_identity_from_film(film: FilmStockConfig) -> dict[str, Any]:
         "medium_process": str(film.medium_process or "negative"),
         "image_polarity": "negative",
         "view_mode": "transmissive",
-        "base_type": "clear_base" if mono else chromogenic_base_type(film) if chromogenic else "orange_mask",
+        "base_type": chromogenic_base_type(film),
         "color_system": "bw_silver" if mono else "monochrome_dye" if chromogenic else "color_negative_dye",
         "compatible_interpreters": ["negative_scan"],
     }
@@ -162,6 +197,8 @@ def latent_medium_metadata(
 ) -> dict[str, Any]:
     """JSON object stored beside the pool arrays."""
     state.validate()
+    if state.pore_iodide is not None:
+        raise ValueError("Save retained pore liquor in a reaction checkpoint")
     payload = {
         "kind": LATENT_KIND,
         "stage": LATENT_STAGE,
@@ -172,6 +209,13 @@ def latent_medium_metadata(
         "consumed": False,
     }
     payload.update(identity)
+    payload.pop("roll_window", None)
+    patterned = state.material_snapshot is not None and state.material_snapshot.film.get("halide_pattern") is not None
+    if (state.roll_window is not None) != patterned:
+        raise ValueError("Roll window and patterned stock must be archived together")
+    if state.roll_window is not None:
+        from dataclasses import asdict
+        payload["roll_window"] = asdict(state.roll_window)
     if state.material_snapshot is not None:
         stack = state.material_snapshot.film.get("coating_stack")
         if stack is not None and stack.get("mode", "ordered") == "ordered":
@@ -201,8 +245,9 @@ def latent_medium_metadata(
     if CASCADE_KEY in payload:
         payload[CASCADE_KEY] = validate_cascade(payload[CASCADE_KEY])
     if state.material_snapshot is not None:
-        payload.update(_snapshot_identity(state.material_snapshot.film))
-        payload[MATERIAL_SNAPSHOT_KEY] = state.material_snapshot.as_dict()
+        snapshot = state.material_snapshot.as_dict()
+        payload.update(_snapshot_identity(snapshot["film"]))
+        payload[MATERIAL_SNAPSHOT_KEY] = snapshot
     elif MATERIAL_SNAPSHOT_KEY in payload:
         raise ValueError("material_snapshot belongs to the latent state, not its identity")
     if state.material_geometry is not None:
@@ -242,6 +287,8 @@ def save_exposed_latent(
             json.dumps(metadata, ensure_ascii=False, allow_nan=False)
         ),
     }
+    if state.non_imaging_pools is not None:
+        arrays["non_imaging_pools"] = state.non_imaging_pools
     for key in LATENT_OPTIONAL_ARRAY_KEYS:
         value = getattr(state, key)
         if value is not None:
@@ -342,6 +389,9 @@ def load_exposed_latent(
                     raise ValueError(f"{path} 缺少潜影池 {key}。")
                 pools[key] = _as_layer_pool(data[key], key, path, layer_count=layer_count)
             optional: dict[str, np.ndarray | None] = {}
+            non_imaging = data["non_imaging_pools"] if "non_imaging_pools" in files else None
+            if non_imaging is not None and snapshot is None:
+                raise ValueError("Non-imaging pools require their frozen material")
             for key in LATENT_OPTIONAL_ARRAY_KEYS:
                 if key in files:
                     optional[key] = _as_layer_pool(
@@ -357,7 +407,12 @@ def load_exposed_latent(
     seed = metadata.get("incident_frame_seed")
     if seed is None:
         seed = frame_token(metadata.get(FRAME_IDENTITY_KEY))
+    from .roll_coating import RollWindow
+    window = RollWindow.from_record(metadata.get("roll_window"))
+    if (window is not None) != (snapshot is not None and snapshot.film.get("halide_pattern") is not None):
+        raise ValueError("Roll window and patterned stock must be archived together")
     state = FilmProcessState(
+        roll_window=window,
         incident_frame_seed=seed,
         film_border_snapshot=metadata.get('film_border_snapshot'),
         exposure_duration_seconds=duration_from_record(metadata.get('exposure_conditions')),
@@ -365,6 +420,7 @@ def load_exposed_latent(
         film_side=metadata.get('film_side', 'emulsion'),
         rear_optics=metadata.get('rear_optics'),
         halide=pools["halide"],
+        non_imaging_pools=non_imaging,
         developability=pools["developability"],
         metallic_silver=pools["metallic_silver"],
         coupler=optional["coupler"],

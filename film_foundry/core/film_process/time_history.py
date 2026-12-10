@@ -1,7 +1,7 @@
 """Closed-form, stage-specific film ageing. Rates are creative proxies."""
 from dataclasses import replace
 import numpy as np
-from film_foundry.contracts.film_time import validate_response,validate_history,RESPONSE_MODEL_V2
+from film_foundry.contracts.film_time import validate_response,validate_history,surface_printout_enabled
 
 
 def vector(response,key,layers):
@@ -17,14 +17,21 @@ def environment(row,response):
 
 def storage_response(film,layers):
     history=validate_history(film.storage_history,'storage')
-    if history is None:return None
+    if history is None:
+        if film.stored_speed_remaining == 1.:
+            return None
+        return np.full(layers, film.stored_speed_remaining, np.float32), np.zeros(layers, np.float32)
     response=validate_response(film.time_response)
     if response is None:raise ValueError('Storage history requires material time response')
     years=sum(row['duration_days']/365.*environment(row,response) for row in history['segments'])
-    if years==0:return None
+    if years==0 and film.stored_speed_remaining == 1.:return None
+    fog_years = years
+    if 'storage_fog_environment' in response:
+        fog_years = sum(row['duration_days']/365.*environment(row,response['storage_fog_environment'])
+                        for row in history['segments'])
     speed=np.exp2(-np.minimum(100.,vector(response,'storage_speed_loss_stops_per_year',layers)*years))
-    fog=-np.expm1(-vector(response,'storage_fog_rate_per_year',layers)*years)
-    return speed.astype(np.float32),fog.astype(np.float32)
+    fog=-np.expm1(-vector(response,'storage_fog_rate_per_year',layers)*fog_years)
+    return (speed * film.stored_speed_remaining).astype(np.float32),fog.astype(np.float32)
 
 
 def attach_time_operations(program,recipe):
@@ -75,7 +82,7 @@ def light_surface_halide(fields,history,response):
     scalar response uses the mean layer dose, not a new exposure or dye pool.
     """
     response=validate_response(response)
-    if response is None or response['model']!=RESPONSE_MODEL_V2 or history is None or 'surface_halide_mg_m2' not in fields:
+    if not surface_printout_enabled(response) or history is None or 'surface_halide_mg_m2' not in fields:
         return None
     history=validate_history(history,'light')
     dose=float(np.mean(printout_dose(history,response,3)))*response['bleached_printout_ratio']

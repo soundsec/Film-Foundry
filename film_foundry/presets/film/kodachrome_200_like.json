@@ -1,0 +1,44 @@
+{
+  "film": {
+    "name": "Kodachrome 200",
+    "recommended_ei": 200,
+    "medium_process": "slide",
+    "image_polarity": "positive",
+    "color_process": "color",
+    "base_density_role": "support_only",
+    "clear_support_density_rgb": [0.04, 0.04, 0.04],
+    "film_base_density_rgb": [0.04, 0.04, 0.04],
+    "auxiliary_layer_amount": 0,
+    "density_min": [0, 0, 0],
+    "density_max": [1, 1, 1],
+    "hd_gamma": [0.4808967, 0.4808967, 0.4808967],
+    "log_exposure_toe": [-2.0397243, -2.0397243, -2.0397243],
+    "log_exposure_shoulder": [0.0397243, 0.0397243, 0.0397243],
+    "hd_toe_width": 0.12,
+    "hd_shoulder_width": 0.16,
+    "halation_exponential_radius": 0.01,
+    "granularity_sigma": [0.012, 0.0114, 0.0132],
+    "reaction_profile": {
+      "model": "film_bath_response_v2",
+      "composition": {
+        "sensitive_phase": "silver_halide",
+        "incorporated_couplers": "absent",
+        "basis": "design",
+        "source": "FF family design. E-55 relative characteristic-curve width and grain."
+      },
+      "reagents": {}
+    },
+    "coating_stack": {
+      "model": "ordered_coatings_v1",
+      "exposure_basis": "physical",
+      "layers": [
+        {"id": "B", "kind": "emulsion", "record": "B", "sensitivity_rgb": [0, 0, 1], "speed_ev": 1.6438562},
+        {"id": "yellow-filter", "kind": "filter", "density_rgb": [0, 0, 3]},
+        {"id": "G", "kind": "emulsion", "record": "G", "sensitivity_rgb": [0, 1, 0.5], "speed_ev": 1.6438562},
+        {"id": "R", "kind": "emulsion", "record": "R", "sensitivity_rgb": [1, 0, 0.5], "speed_ev": 1.6438562},
+        {"id": "support", "kind": "support"}
+      ]
+    },
+    "recommended_develop_preset": "k14_like_color_reversal"
+  }
+}

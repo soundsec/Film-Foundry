@@ -180,7 +180,7 @@ PARAMETER_COST_CASES: tuple[ParameterCostCase, ...] = (
         "Uneven development under low agitation and exhausted developer",
         _set_chem(uneven_development=0.70, agitation=0.25, developer_exhaustion=0.70),
     ),
-    ParameterCostCase("silver_plating", "spatial_accident", "Surface metallic-silver deposition", _set_chem(silver_plating=0.65)),
+    ParameterCostCase("silver_plating", "spatial_accident", "Surface metallic-silver deposition", _set_chem(silver_plating=0.65, plating_silver_mg_l=100.)),
     ParameterCostCase("reticulation", "spatial_accident", "Explicit gelatin/emulsion reticulation", _set_chem(reticulation_strength=0.70)),
     ParameterCostCase(
         "dye_damage",
@@ -193,7 +193,7 @@ PARAMETER_COST_CASES: tuple[ParameterCostCase, ...] = (
         "spatial_accident_interaction",
         "Surface plating in an exhausted monobath context",
         _set_chem(
-            silver_plating=0.45,
+            silver_plating=0.45, plating_silver_mg_l=100.,
             developer_type="monobath",
             fixer_type="monobath",
             process_mode="monobath",
@@ -238,7 +238,7 @@ PARAMETER_COST_CASES: tuple[ParameterCostCase, ...] = (
             light_leak_strength=0.65,
             uneven_development=0.65,
             chemical_stain=0.55,
-            silver_plating=0.40,
+            silver_plating=0.40, plating_silver_mg_l=100.,
             silver_retention=0.30,
             developer_exhaustion=0.28,
             fixer_exhaustion=0.25,
@@ -360,6 +360,7 @@ def _active_branches(medium) -> dict[str, object]:
         "has_edge_imprint_map": bool(metadata.get("has_edge_imprint_map", False)),
         "imprint_style": metadata.get("imprint_style"),
         "accident_maps": list(metadata.get("accident_maps", ())),
+        "surface_silver_mg_m2": model.get("process_surface", {}).get("balance", {}).get("silver_deposited_mg_m2", 0.),
         "development_adjacency_applied": bool(
             adjacency.get("applied", False) if isinstance(adjacency, dict) else False
         ),

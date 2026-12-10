@@ -17,6 +17,8 @@
     "compensation": 0.15,
     "silver_retention": 0.68,
     "silver_plating": 0.48,
+    "plating_silver_mg_l": 100.0,
+    "plating_reducer_mmol_l": 1.0,
     "light_leak_strength": 0.38,
     "chemical_stain": 0.78,
     "uneven_development": 0.65,

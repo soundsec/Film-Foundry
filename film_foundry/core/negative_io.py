@@ -397,6 +397,11 @@ def load_developed_negative_npz(
         spectral_medium = load_spectral_medium(data, medium_payload, density_grain.shape)
         from film_foundry.core.process_operations import load_surface_fields
         process_surface=load_surface_fields(data,metadata)
+        from .film_process.dye_archive import read as read_dyes
+        bath_dyes = read_dyes(data, metadata, load=True)
+        from .film_process.masking import read as read_mask
+        colored_coupler_amounts = read_mask(data, metadata, load=True)
+        non_imaging_pools = _archived_non_imaging(data, metadata, load=True)
     metadata["stage_storage"] = {
         "profile": "portable_layers_without_history_v1",
         "history": "unavailable",
@@ -410,12 +415,34 @@ def load_developed_negative_npz(
         density_cmy=density_cmy,
         spectral_medium=spectral_medium,
         process_surface=process_surface,
+        non_imaging_pools=non_imaging_pools,
+        bath_dyes=bath_dyes,
+        colored_coupler_amounts=colored_coupler_amounts,
         density_grain=density_grain,
         optical_density_rgb=optical_density_rgb,
         clear_base_optical_density_rgb=clear_base_optical_density_rgb,
         **identity_kwargs,
         metadata=metadata,
     )
+
+
+def _archived_non_imaging(data, metadata, *, load):
+    specs = metadata.get("film_process_model", {}).get("non_imaging_layers")
+    present = "non_imaging_pools" in data.files
+    if bool(specs) != present:
+        raise ValueError("Non-imaging coating inventory and material declaration differ")
+    if present:
+        from film_foundry.contracts.coating_stack import validate_non_imaging
+        ids = set()
+        if not isinstance(specs, list):
+            raise ValueError("Expected an ordered list of non-imaging coating declarations")
+        for spec in specs:
+            key = spec.get("id") if isinstance(spec, dict) else None
+            if not isinstance(key, str) or not key.strip() or key in ids:
+                raise ValueError("Invalid or repeated non-imaging coating ID")
+            ids.add(key)
+            validate_non_imaging({name: value for name, value in spec.items() if name != "id"})
+    return data["non_imaging_pools"] if load and present else None
 
 
 def load_developed_medium_for_scan(
@@ -471,6 +498,11 @@ def load_developed_medium_for_scan(
                 spectral_medium = load_spectral_medium(data, _medium_payload, optical_density_rgb.shape)
                 from film_foundry.core.process_operations import surface_archive_header
                 surface_header=surface_archive_header(data,metadata)
+                from .film_process.dye_archive import read as read_dyes
+                read_dyes(data, metadata, load=False)
+                from .film_process.masking import read as read_mask
+                read_mask(data, metadata, load=False)
+                _archived_non_imaging(data, metadata, load=False)
                 if include_process_surface:
                     from film_foundry.core.process_operations import load_surface_fields
                     process_surface=load_surface_fields(data,metadata)

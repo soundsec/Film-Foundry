@@ -42,7 +42,8 @@ def describe_process_couplings(config):
     if config.film.storage_history:add('film_storage_time')
     if recipe.latent_wait:add('film_latent_time')
     if recipe.post_process_light:add('film_light_time')
-    if recipe.post_process_light and (config.film.time_response or {}).get('model')=='film_time_response_v2':add('surface_salt_light')
+    from film_foundry.contracts.film_time import surface_printout_enabled
+    if recipe.post_process_light and surface_printout_enabled(config.film.time_response):add('surface_salt_light')
     if config.film.reciprocity_response:
         add('film_reciprocity', duration_seconds=config.exposure.duration_seconds)
     if desired('uneven_development')>0 or kinds.intersection({'developer_inhibitor','bath_contact','rotary_contact'}):add('access_and_density')
@@ -51,7 +52,10 @@ def describe_process_couplings(config):
     if hardening or (thermal and response['initial_hardening']>0):add('hardening_wash_damage')
     if thermal:add('thermal_damage_threshold')
     if desired('chemical_stain')>0 or 'contaminate' in kinds:add('residue_density_and_colour')
-    if desired('silver_plating')>0 or 'silver_bath' in kinds:
+    plating_requested = desired('silver_plating') > 0
+    if ('silver_bath' in kinds or plating_requested and
+            ('silver_plating' in amounts or recipe.legacy_optical_artifacts or
+             recipe.plating_silver_mg_l > 0 and recipe.plating_reducer_mmol_l > 0)):
         add('surface_silver_reflection' if response['model']=='creative_process_response_v4' else 'surface_silver_density')
     if 'silver_bath' in kinds and (recipe.process_events or {}).get('model') in ('film_process_events_v7','film_process_events_v8','film_process_events_v9','film_process_events_v10','film_process_events_v11','film_process_events_v12','film_process_events_v13','film_process_events_v14','film_process_events_v15','film_process_events_v16'):add('surface_silver_clearing')
     if desired('dye_damage_strength')>0 or 'dye_bath' in kinds:add('dye_loss_remaining_image' if not mono and 'develop_color' in actions else 'no_dye_pool')
@@ -65,7 +69,9 @@ def describe_process_couplings(config):
     if mono and {'develop_color','bleach_silver','fix_halide'}<=actions:add('silver_only_colour_clearing')
     rates=('silver_development','dye_coupling','activation','silver_bleach','halide_fixing','silver_removal','dye_stability','auxiliary_removal')
     if any(getattr(profile,key)!=1. for key in rates) or profile.layer_balance is not None:add('material_process_mismatch',profile={key:getattr(profile,key) for key in rates})
-    legacy=[key for key in ('chemical_stain','uneven_development','silver_plating') if key not in amounts and desired(key)>0]
+    legacy=[key for key in ('chemical_stain','uneven_development') if key not in amounts and desired(key)>0]
+    if recipe.legacy_optical_artifacts and 'silver_plating' not in amounts and plating_requested:
+        legacy.append('silver_plating')
     if legacy:add('legacy_incident_multipliers',controls=legacy)
     if desired('process_variation')>0:add('condition_variation')
     return {'model':'process_couplings_v1','scope':'condition_links_not_probability_predictions','findings':findings}

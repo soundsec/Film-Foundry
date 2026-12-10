@@ -23,7 +23,8 @@ PROFILES = {'material_geometry': MaterialGeometry.from_dict,
     'spectral_exposure_profile': SpectralExposureProfile.from_value,
     'spectral_material_profile': SpectralMaterialProfile.from_value}
 ARRAY_FIELDS = {'halide', 'developability', 'metallic_silver', 'coupler', 'dye',
-    'bleached_halide', 'original_developability', 'emulsion_coverage'}
+    'bleached_halide', 'original_developability', 'emulsion_coverage', 'non_imaging_pools', 'conditioned_silver',
+    'pore_iodide', 'pore_dissolved_silver'}
 
 
 def pack_state(state, prefix, arrays):
@@ -31,16 +32,21 @@ def pack_state(state, prefix, arrays):
     record = {}
     for descriptor in fields(state):
         name = descriptor.name; value = getattr(state, name)
+        if name in ('bath_dyes', 'bath_dye_absorption', 'conditioned_silver', 'bath_dye_spectra',
+                    'pore_iodide', 'pore_dissolved_silver') and value is None:
+            continue
         if name in ARRAY_FIELDS and value is not None:
             key = prefix + name
             if value.dtype != np.float32:
                 raise ValueError('Reaction checkpoint pools must be float32')
             arrays[key] = value; record[name] = key
-        elif name == 'formation_history' and value is not None:
+        elif name in ('bath_dyes', 'formation_history') and value is not None:
             record[name] = {}
             for field, array in value.items():
                 key = prefix + name + '_' + field
                 arrays[key] = array; record[name][field] = key
+        elif name == 'bath_dye_spectra':
+            record[name] = {key: product.definition() for key, product in value.items()}
         elif name in PROFILES:
             record[name] = value.as_dict() if value is not None else None
         else:
@@ -50,6 +56,13 @@ def pack_state(state, prefix, arrays):
 
 def unpack_state(archive, record, prefix):
     record = dict(record)
+    record.setdefault('bath_dyes', None)
+    record.setdefault('conditioned_silver', None)
+    record.setdefault('pore_iodide', None)
+    record.setdefault('pore_dissolved_silver', None)
+    record.setdefault('bath_dye_absorption', None)
+    record.setdefault('bath_dye_spectra', None)
+    record.setdefault('non_imaging_pools', None)
     record.setdefault('incident_frame_seed', None)
     record.setdefault('film_border_snapshot', None)  # pre-rebate archives
     if set(record) != {f.name for f in fields(FilmProcessState)}:
@@ -62,6 +75,15 @@ def unpack_state(archive, record, prefix):
             values[name] = archive[value]
             if values[name].dtype != np.float32:
                 raise ValueError('Reaction checkpoint pools must be float32')
+        elif name == 'bath_dye_spectra' and value is not None:
+            from .substances import declared_product
+            if not isinstance(value, dict):
+                raise ValueError("Invalid checkpoint product spectra")
+            values[name] = {key: declared_product(key, spec) for key, spec in value.items()}
+        elif name == 'bath_dyes' and value is not None:
+            if not isinstance(value, dict) or any(ref != prefix + name + '_' + key for key, ref in value.items()):
+                raise ValueError('Invalid checkpoint dye product reference')
+            values[name] = {key: archive[ref] for key, ref in value.items()}
         elif name == 'formation_history' and value is not None:
             from film_foundry.core.film_process.formation_history import NAMES, POOLS
             allowed = {p + '_' + n for p in POOLS for n in NAMES}
@@ -150,7 +172,7 @@ def load_checkpoint(path):
         metadata = _header(archive)
         # Historical checkpoints formed their wet-contact history in FP64.
         metadata['config'].setdefault('processing',{}).setdefault('contact_precision','float64')
-        # An in-progress frame keeps the optical rules it started with.
+        # A partially developed frame must finish with its original optical rules.
         metadata['config'].setdefault('chemistry', {}).setdefault('legacy_optical_artifacts', True)
         latent = unpack_state(archive, metadata.pop('latent'), 'latent_')
         state = unpack_state(archive, metadata.pop('state'), 'current_')

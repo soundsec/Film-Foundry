@@ -79,7 +79,7 @@ def split_recipe(payload, name='Shared'):
             if look:values['look'] = deepcopy(look)
         if kind=='develop' and 'develop' in values and any(key in payload for key in ('mode','film')):
             recipe=DarkroomConfig.from_dict(payload)
-            if recipe.chemistry.program_key=='auto' and recipe.chemistry.process_steps is None:
+            if recipe.chemistry.uses_automatic_program:
                 from film_foundry.core.film_process.recipe import resolve_program_key
                 values['develop']['program_key']=resolve_program_key(recipe.chemistry,mode=recipe.mode,material_process=recipe.film.medium_process)
         if values:
@@ -97,7 +97,7 @@ def current_items(config):
     # because the recipient has a different material. Cross-processing remains
     # deliberate. This resolves a declaration, not a second numerical path.
     recipe = DarkroomConfig.from_dict(payload)
-    if recipe.chemistry.program_key == 'auto' and recipe.chemistry.process_steps is None:
+    if recipe.chemistry.uses_automatic_program:
         payload['develop']['program_key'] = resolve_program_key(
             recipe.chemistry, mode=recipe.mode, material_process=recipe.film.medium_process)
     payload['process_control_mode'] = config.process_control_mode
@@ -229,7 +229,7 @@ def _require_portable(payload):
 
 def _merge(target, source):
     for key, value in source.items():
-        if (key not in {'coating_stack', 'factory_composition'}
+        if (key not in {'coating_stack', 'factory_composition', 'coating_program'}
                 and isinstance(value, dict) and isinstance(target.get(key), dict)):
             _merge(target[key], value)
         else:target[key] = deepcopy(value)
@@ -244,6 +244,12 @@ def apply_items(config, items):
         if kind == 'solution':raise ValueError('Choose a bath in the process editor to apply a solution')
         if kind in kinds:raise ValueError('Only one preset per category can be applied at a time')
         kinds.add(kind)
+        if kind == 'develop':
+            chemistry = item['payload'].get('develop', {})
+            if chemistry.get('coating_program') is not None:
+                data['develop'].update(program_key='auto', process_steps=None)
+            elif 'program_key' in chemistry or chemistry.get('process_steps') is not None:
+                data['develop']['coating_program'] = None
         _merge(data, item['payload'])
     return DarkroomConfig.from_dict(data)
 
@@ -337,7 +343,7 @@ def read_preset(path, kind):
     if kind == 'develop':
         from film_foundry.core.film_process.recipe import resolve_program_key
         config = DarkroomConfig.from_dict(data)
-        if config.chemistry.program_key == 'auto' and config.chemistry.process_steps is None:
+        if config.chemistry.uses_automatic_program:
             entry['payload'].setdefault('develop', {})['program_key'] = resolve_program_key(
                 config.chemistry, mode=config.mode, material_process=config.film.medium_process)
     return entry

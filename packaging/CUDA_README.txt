@@ -1,10 +1,10 @@
-Film Foundry 0.5.1 · Windows x64 可选 CUDA 加速组件说明
+Film Foundry 0.5.2 · Windows x64 可选 CUDA 加速组件说明
 项目仓库：https://github.com/soundsec/Film-Foundry
 
-本组件为 Film Foundry 0.5.1 Windows x64 便携版提供可选的 NVIDIA GPU（CUDA）加速，桌面主程序（FilmFoundry.exe）与命令行（FilmFoundryCLI.exe）共用同一份组件。
+本组件为 Film Foundry 0.5.2 Windows x64 便携版提供可选的 NVIDIA GPU（CUDA）加速，桌面主程序（FilmFoundry.exe）与命令行（FilmFoundryCLI.exe）共用同一份组件。
 
 系统要求：
-- 已解压同版本的 Film Foundry 0.5.1 Windows x64 基础包
+- 已解压同版本的 Film Foundry 0.5.2 Windows x64 基础包
 - NVIDIA 显卡及支持 CUDA 12 的显卡驱动
 
 安装与启用步骤：
@@ -26,13 +26,13 @@ Film Foundry 0.5.1 · Windows x64 可选 CUDA 加速组件说明
 
 ----------------------------------------------------------------------------------------------------
 
-Film Foundry 0.5.1 · Optional CUDA Acceleration Add-on (Windows x64)
+Film Foundry 0.5.2 · Optional CUDA Acceleration Add-on (Windows x64)
 Repository: https://github.com/soundsec/Film-Foundry
 
-This optional add-on enables NVIDIA GPU (CUDA) acceleration for the Film Foundry 0.5.1 Windows x64 portable build, shared by both FilmFoundry.exe and FilmFoundryCLI.exe.
+This optional add-on enables NVIDIA GPU (CUDA) acceleration for the Film Foundry 0.5.2 Windows x64 portable build, shared by both FilmFoundry.exe and FilmFoundryCLI.exe.
 
 Requirements:
-- Extracted Film Foundry 0.5.1 Windows x64 base portable folder
+- Extracted Film Foundry 0.5.2 Windows x64 base portable folder
 - NVIDIA GPU with a CUDA 12 compatible driver
 
 Installation & Activation:

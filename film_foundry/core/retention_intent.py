@@ -37,7 +37,7 @@ def compile_retention(config, amount, program, rows, audit):
         # Existing solution composition (including same-bath fixer) is retained.
         # A legacy ideal bleach gets a declared, bounded rate, never a direct
         # requested metal multiplier. Its actual dose is then solved below.
-        solution=deepcopy(row.get('solution')) or validate_solution({'model':MODEL,'action':'bleach_silver','rate_per_minute':20.},'bleach_silver')
+        solution=validate_solution(row.get('solution') or {'model':MODEL,'action':'bleach_silver','rate_per_minute':20.},'bleach_silver')
         entry=deepcopy(overrides.get(index+1,{}))
         entry.update(bath=index+1,action='bleach_silver',solution=solution)
         templates[index+1]=entry

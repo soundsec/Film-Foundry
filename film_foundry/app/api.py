@@ -132,7 +132,8 @@ def prepare_frame_config(command, config, frame_identity):
         from film_foundry.app.frame_batch import numbered_border
         identity=normalize_frame_identity(frame_identity)
         if identity and 'frame_index' in identity:
-            config=replace(config, film_border=numbered_border(config.film_border,identity['frame_index'],actual_slot=True))
+            config=replace(config, film_border=numbered_border(config.film_border,identity['frame_index'],actual_slot=True,
+                                                      patterned=config.film.halide_pattern is not None))
     if command != 'scan' and frame_identity and frame_identity.get('roll_id'):
         config=prepare_incident_config(config,roll_id=frame_identity['roll_id'])
     return config

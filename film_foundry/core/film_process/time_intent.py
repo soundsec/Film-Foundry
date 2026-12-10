@@ -4,7 +4,7 @@ Only bounded layer vectors are evaluated. No scene, random stream, wall clock,
 or chemical inventory is sampled. The resulting segment runs normally.
 """
 import numpy as np
-from film_foundry.contracts.film_time import MODELS, number, validate_history, validate_response
+from film_foundry.contracts.film_time import MODELS, number, validate_history, validate_response,surface_printout_enabled
 from film_foundry.contracts.film_time_targets import target_contract
 from film_foundry.core.film_process.time_history import environment, vector, printout_dose
 
@@ -80,7 +80,7 @@ def resolve_time_segment(response, kind, target, *, conditions=None, layers=3):
     values = _layer_target(kind, rates, duration)
     linked = {}
     if kind == 'storage':
-        years = duration / 365. * environment(row, response)
+        years = duration / 365. * environment(row, response.get('storage_fog_environment',response))
         linked['storage_fog_fraction'] = (-np.expm1(-vector(response, 'storage_fog_rate_per_year', layers) * years)).tolist()
     elif kind == 'latent':
         fog = vector(response, 'latent_fog_rate_per_day', layers)
@@ -92,7 +92,7 @@ def resolve_time_segment(response, kind, target, *, conditions=None, layers=3):
         ratio = response['bleached_printout_ratio']
         linked['bleached_halide_conversion'] = (-np.expm1(-rates * duration * ratio)).tolist()
         # Surface salt uses the RGB mean dose even for a monochrome body.
-        if response['model'] == 'film_time_response_v2':
+        if surface_printout_enabled(response):
             linked['surface_halide_conversion'] = float(-np.expm1(-printout_dose({'segments': [segment]}, response, 3).mean() * ratio))
     return {'model': report['model'], 'segment': segment, 'capability': report,
             'target': target, 'achieved': float(values.mean()),

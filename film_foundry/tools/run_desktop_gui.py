@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 import sys
 import zipfile
@@ -46,8 +47,33 @@ class DesktopPanel(legacy.DarkroomPanel):
     def _show_stock_optics(self, film):
         for name in self._optical_stock_fields:
             getattr(self, name).set(getattr(film, name))
+        if hasattr(self, 'apply_ei_button'):
+            self._show_recommended_ei(film)
+
+    def _show_recommended_ei(self, film):
+        ev = film.recommended_capture_ev
+        button = self.apply_ei_button
+        # The numeric EV entry also supports values outside the slider's quick range.
+        limits = np.finfo(np.float32)
+        available = ev is not None and math.log2(limits.smallest_subnormal) <= ev <= math.log2(limits.max)
+        button.setEnabled(available)
+        button.setProperty('exposure_ev', ev if available else None)
+        if ev is None:
+            button.setText(text('材料未登记推荐 EI', 'No recommended EI for this stock'))
+        else:
+            button.setText(text('按推荐 EI {ei:g} 补正（{ev:+.2f} EV）',
+                                'Set exposure for EI {ei:g} ({ev:+.2f} EV)').format(ei=film.recommended_ei, ev=ev))
+        button.setToolTip(text('以 EI 64 为基准，替换当前曝光补偿。应用后可继续微调。',
+                               'Replace the exposure EV relative to EI 64. You can then fine-tune it.')
+                          if ev is None or available else text('曝光倍率超出数值范围。', 'Exposure factor outside the representable range.'))
+
+    def _apply_recommended_ei(self):
+        ev = self.apply_ei_button.property('exposure_ev')
+        if ev is not None:
+            self.exposure_ev.set(ev)
 
     def __init__(self):
+        self._storage_book = None
         stock = legacy.DarkroomConfig().film
         for name in self._optical_stock_fields:
             setattr(self, name, ui.FloatValue(value=getattr(stock, name)))
@@ -248,6 +274,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         config_menu.addSeparator()
         for bank,zh,en in (('film','胶片材料','Film materials'),('develop','药水与流程','Chemistry & process'),('scanner','扫描预设','Scan presets')):
             config_menu.addAction(text(zh,en),lambda b=bank:self.open_embedded_editor(b))
+        config_menu.addAction(text('材料与药液保存批次…','Material and solution lots…'),self._edit_storage_lots)
         config_menu.addSeparator()
         for key,callback in (('import_recipe',self._import_recipe),('export_recipe',self._export_recipe)):
             config_menu.addAction(tr('button.'+key),callback)
@@ -1022,6 +1049,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         window.dng_note.offer([path])
 
     def _replace_film_sources(self,paths,*,material_key=None,invert_photo=False):
+        self._storage_book = None
         self._film_workspace_files.unrecorded_presets.clear()
         self.preview_pages.setCurrentIndex(0)
         self._scan_version_path=None
@@ -1036,7 +1064,11 @@ class DesktopPanel(legacy.DarkroomPanel):
             self.material_color_filter='all';self.material_origin_filter='all'
             self.material_color_display.set(next(label for label,key in self._color_filter_labels.items() if key=='all'))
             self.material_origin_display.set(next(label for label,key in self._origin_filter_labels.items() if key=='all'))
-            self.film_preset.set(material_key)
+            self._applying_recommendations=True
+            try:
+                self.film_preset.set(material_key)
+            finally:
+                self._applying_recommendations=False
         self._apply_recommended_development();self._apply_matching_scanner()
         self._update_mode_visibility();self.navigation.setCurrentRow(self.page_index['film']);self.show_workbench()
         self.dng_note.offer(paths)
@@ -1276,13 +1308,16 @@ class DesktopPanel(legacy.DarkroomPanel):
         owner=self.workspace_host.currentWidget()
         if paths is None or isinstance(paths, bool):
             paths = self._workspace_photos(pair=True) or []
-        dialog=HalfFrameDialog(paths[:2],formed=formed,parent=owner)
+        config = self._config()
+        first_slot = (config.film_border.strip_frame_index or 1) if config.film.halide_pattern else None
+        dialog=HalfFrameDialog(paths[:2],formed=formed,first_stock_slot=first_slot,parent=owner)
         def accepted():
             mode=dialog.mode.currentData()
             inputs=tuple(dialog.paths)
             folder=QtWidgets.QFileDialog.getExistingDirectory(self.root.qt,text('保存半格冲扫结果','Save half-frame results'),self.output_path.get())
             if not folder:return
-            config=self._config()
+            if dialog.stock_slot is not None:
+                config.film_border.strip_frame_index = dialog.stock_slot.value()
             def register(record):
                 self.root.after(0, lambda: self._record_result(record))
             self._submit_workspace_job(lambda: half_frame_work(inputs, mode, config, folder,
@@ -1595,7 +1630,11 @@ class DesktopPanel(legacy.DarkroomPanel):
         mode = self.pipeline_mode.get()
         capture = mode in ('full', 'develop', 'expose')
         supported = bool(self._recipe_base and self._recipe_base.film.supports_ordered_coatings)
-        layered = supported and self._coating_choices["layered_response"] and capture
+        wet_light = bool(self._recipe_base and self._recipe_base.wet_light_requires_layers)
+        layered = supported and (self._coating_choices["layered_response"] or wet_light) and capture
+        if capture and "spectral_exposure_profile" in self._profile_labels:
+            self._profile_labels["spectral_exposure_profile"].set(
+                self._exposure_spectrum_text(self._profiles["spectral_exposure_profile"]))
         frozen_roll = False
         if mode == 'develop_latent':
             if self._active_roll is not None:
@@ -1616,6 +1655,8 @@ class DesktopPanel(legacy.DarkroomPanel):
             response_hint = text("曝光已完成，沿用来源的感光记录。", "Exposure is complete. The source owns its records.")
         elif not supported:
             response_hint = separation_hint()
+        elif wet_light:
+            response_hint = text("湿片再曝光需要逐层潜影。", "Wet re-exposure requires a latent image for each coating.")
         if hasattr(self, 'coating_editor_link'):
             self.coating_editor_link.qt.setEnabled(capture and supported)
             self.coating_editor_link.qt.setToolTip(text("编辑层序、响应与透射", "Edit coating order, response and transmission") if capture and supported else response_hint)
@@ -1635,7 +1676,7 @@ class DesktopPanel(legacy.DarkroomPanel):
             grain = layered and saved['enable_grain']
             independent = saved['processing'].get('independent_coating_grain', False)
         for key, enabled, checked, hint in (
-            ("layered_response", capture and supported, layered, response_hint),
+            ("layered_response", capture and supported and not wet_light, layered, response_hint),
             ("independent_coating_grain", grain and not frozen_roll, grain and independent, grain_hint),
         ):
             for widget in self._coating_widgets[key]:
@@ -1659,7 +1700,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.full_algorithm.setChecked(not config.fast_mode)
         self.reduced_algorithm.setChecked(config.fast_mode)
         if self.pipeline_mode.get() in ('expose','develop','full') and config.film.supports_ordered_coatings:
-            label=text('逐层响应','Layered response') if config.processing.layered_response else text('等效响应','Effective response')
+            label=text('逐层响应','Layered response') if config.processing.layered_response or config.wet_light_requires_layers else text('等效响应','Effective response')
             self.formation_badge.setText(self.formation_badge.text()+' · '+label)
         for key, action in zip(('draft','standard','high'),self.edit_tools.quality_actions):
             action.setCheckable(True);action.setChecked(key==config.processing.quality_mode)
@@ -2483,9 +2524,13 @@ class DesktopPanel(legacy.DarkroomPanel):
         self.film_border_group.set_tooltip(text('位于画面外的真实介质片边。边字通过材料与药浴形成，齿孔没有片基。画面内的文字在“画面打印”中设置。','Physical film rebates outside the image. Lettering forms through the stock and baths; perforations contain no film base. Use Picture imprint for text inside the photograph.'))
         self.capture_exposure_group=self.group(page,"单张／批次曝光","Single / batch exposure")
         self.sliders(self.capture_exposure_group,[("exposure_ev","exposure_ev",-5,5)])
+        self.apply_ei_button = QtWidgets.QPushButton()
+        self.apply_ei_button.clicked.connect(self._apply_recommended_ei)
+        self.capture_exposure_group._ensure_grid_layout().addWidget(self.apply_ei_button, 1, 0, 1, 5)
+        self._show_recommended_ei((self._recipe_base or legacy.DarkroomConfig()).film)
         from film_foundry.ui.film_exposure_editor import FILTER_LABELS
         quick=ui.Frame(self.capture_exposure_group)
-        quick.grid(row=1,column=0,columnspan=5,sticky="ew")
+        quick.grid(row=2,column=0,columnspan=5,sticky="ew")
         line=quick._ensure_pack_layout("left")
         self.quick_filter=QtWidgets.QComboBox()
         self.quick_filter.setAccessibleName(text("镜前滤镜","Lens filter"))
@@ -2850,7 +2895,7 @@ class DesktopPanel(legacy.DarkroomPanel):
         self._update_export_option_state()
 
     def _enter_share_code(self):
-        value,accepted=QtWidgets.QInputDialog.getMultiLineText(self.root.qt,text("输入分享码","Enter share code"),"FFC2 / FFS1")
+        value,accepted=QtWidgets.QInputDialog.getMultiLineText(self.root.qt,text("输入分享码","Enter share code"),"FFC2:")
         if not accepted or not value.strip():return
         try:
             from film_foundry.app.seasonal_collection import try_unlock
@@ -2925,12 +2970,23 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _session_payload(self):
         payload=super()._session_payload()
+        if getattr(self,'_storage_book',None):
+            payload['storage_book']=copy.deepcopy(self._storage_book)
         payload["frame_exposure_offsets"]=dict(self._frame_exposure_offsets)
         payload.setdefault('ui_options',{}).update(link_scanner=self.link_scanner.get(),auto_develop=self.auto_develop.get(),
             scan_version_path=self._scan_version_path if self.pipeline_mode.get()=='scan' else None)
         return payload
 
     def _apply_session_payload(self,payload):
+        from dataclasses import asdict
+        from film_foundry.app.storage_book import validate_book
+        from film_foundry.app.storage_targets import resolve_film
+        book = payload.get('storage_book')
+        if book is not None:
+            validate_book(book)
+            raw = resolve_film(legacy.DarkroomConfig.from_dict(payload['config']), book, baseline=True)
+            payload = {**payload, 'config': asdict(raw)}
+        self._storage_book = copy.deepcopy(book)
         from film_foundry.app.workspace_jobs import exposure_offsets
         offsets=exposure_offsets(payload.get('frame_exposure_offsets'))
         self._scan_version_path=payload.get('ui_options',{}).get('scan_version_path') if payload.get('pipeline_mode')=='scan' else None
@@ -3004,7 +3060,15 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _exposure_spectrum_text(self, profile):
         if profile is None:
-            return text("RGB 曝光。逐层波段与曲线保留，曝光使用 RGB 参数。","RGB exposure. Saved coating spectra are bypassed using RGB parameters.")
+            return text("RGB 曝光 · 使用 RGB 感度。","RGB exposure · using RGB sensitivities.")
+        base = getattr(self, "_recipe_base", None)
+        if (base and base.film.physical_coating_optics and
+                (base.wet_light_requires_layers or self._coating_choices["layered_response"])):
+            rows = [row for row in base.film.coating_stack["layers"] if row["kind"] == "emulsion"]
+            if rows and all("sensitivity_rgb" in row and not row.get("spectrum") and not row.get("band_nm")
+                            for row in rows):
+                return text(f"光谱已启用 · {len(rows)} 层乳剂均使用各自的 RGB 感度。",
+                            f"Spectrum on · all {len(rows)} emulsions use their own RGB sensitivities.")
         if profile.profile_id == "ff_stock_rgb_calibrated_v1":
             return text("七色升维 · 按材料 RGB 分色估计感光谱。","Seven-color lift · sensitivity estimated from the stock's RGB calibration.")
         if profile == self._stock_exposure_profile:
@@ -3019,22 +3083,29 @@ class DesktopPanel(legacy.DarkroomPanel):
 
     def _disable_spectral_exposure(self):
         active = self._profiles["spectral_exposure_profile"]
-        if active is not None:
-            self._paused_exposure_profile = active
+        if active is None:
+            return
+        self._paused_exposure_profile = active
         self._set_profile("spectral_exposure_profile", None)
 
     def _use_material_sensitivity(self):
         self._paused_exposure_profile = None
-        self._set_profile("spectral_exposure_profile", self._stock_exposure_profile)
+        if self._profiles["spectral_exposure_profile"] != self._stock_exposure_profile:
+            self._set_profile("spectral_exposure_profile", self._stock_exposure_profile)
         self.status.set(text("已回到材料自带感光。","Restored the material's own sensitivity."))
 
     def _enable_smits_exposure(self):
+        from film_foundry.core.spectral_exposure import SMITS_EXPOSURE_MODEL_ID
+        current = self._profiles["spectral_exposure_profile"]
+        if (current is not None and current.model == SMITS_EXPOSURE_MODEL_ID and self._recipe_base
+                and current.layer_count == self._recipe_base.film.effective_record_count):
+            return
         try:
             self._set_profile("spectral_exposure_profile", self._smits_profile())
         except ValueError as exc:
             self.status.set(str(exc))
             return
-        self.status.set(text("七色升维已开启，沿用当前材料的感色响应。","Seven-color lift is on with the current stock's sensitivity."))
+        self.status.set(self._profile_labels["spectral_exposure_profile"].get())
 
     def _film_origin(self, key):
         return "custom" if (legacy.USER_FILM_PRESET_DIR / f"{key}.json").exists() else "official"
@@ -3598,7 +3669,19 @@ class DesktopPanel(legacy.DarkroomPanel):
         from film_foundry.ui.inline_editor import present_inline_editor
         present_inline_editor(self.film_workspace,dialog)
 
-    def _config(self):
+    def _edit_storage_lots(self):
+        from dataclasses import asdict
+        from film_foundry.app.storage_targets import film_targets, resolve_film
+        from film_foundry.ui.storage_lots_dialog import edit_lots
+        config = self._config(apply_storage=False)
+        data = asdict(config)
+        book = edit_lots(self.root.qt, data, film_targets(data), getattr(self,'_storage_book',None),
+                         lambda book: resolve_film(config, book))
+        if book is not None:
+            self._storage_book = book
+            self._preview_edited()
+
+    def _config(self, *, apply_storage=True):
         config=super()._config()
         for name in self._optical_stock_fields:
             setattr(config.film, name, float(getattr(self, name).get()))
@@ -3624,6 +3707,9 @@ class DesktopPanel(legacy.DarkroomPanel):
                         setattr(config.chemistry,name,copy.deepcopy(getattr(capture,name)))
             from film_foundry.app.darkroom_process import condition_driven_config
             config=condition_driven_config(config)
+        if apply_storage and getattr(self, '_storage_book', None):
+            from film_foundry.app.storage_targets import resolve_film
+            return resolve_film(config, self._storage_book)
         return config
 
     def _open_medium_viewer(self):

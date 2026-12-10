@@ -506,7 +506,9 @@ def develop_image_file(
     path_seed_offset: int | None = None,
 ) -> tuple[DevelopedNegative, Path, dict[str, str]]:
     """Develop one input image and write the polarity-aware medium bundle."""
+    from .frame_batch import bind_stock_slot
     identity = normalize_frame_identity(frame_identity)
+    config = bind_stock_slot(config, identity)
     config=bind_incident_frame(config, identity=identity, path=input_path, source_offset=path_seed_offset)
     config=bind_imprint_source(config,input_path)
     runtime_config, execution_axes = prepare_develop_runtime_config(
@@ -560,7 +562,9 @@ def expose_photo_state(
     path_seed_offset: int | None = None,
 ):
     """Form one latent state and its archive identity from a photo source."""
+    from .frame_batch import bind_stock_slot
     identity_overlay = normalize_frame_identity(frame_identity)
+    config = bind_stock_slot(config, identity_overlay)
     config=bind_incident_frame(config, identity=identity_overlay, path=input_path, source_offset=path_seed_offset)
     config=bind_imprint_source(config,input_path)
     runtime_config, execution_axes = prepare_develop_runtime_config(
@@ -868,8 +872,8 @@ def recipe_share_payload(config: DarkroomConfig) -> dict[str, object]:
         config=condition_driven_config(config)
     data = asdict(config)
     data["process_control_mode"] = process_control_mode
-    if not config.chemistry.legacy_optical_artifacts:
-        data["chemistry"].pop("legacy_optical_artifacts")
+    if config.chemistry.coating_program is None:
+        data["chemistry"].pop("coating_program")
     if config.chemistry.exposure_occlusion_insect_size == 'normal':
         data['chemistry'].pop('exposure_occlusion_insect_size')
     if config.chemistry.exposure_occlusion_insect_shape is None:
@@ -920,6 +924,17 @@ def config_from_share_code(text: str) -> DarkroomConfig:
 def recommended_standard_develop_preset(config: DarkroomConfig) -> str:
     positive = material_polarity_category(config) == "positive"
     monochrome = material_color_category(config) == "monochrome"
+    stack = config.film.coating_stack or {}
+    composition = (config.film.reaction_profile or {}).get("composition", {})
+    if (positive and not monochrome and composition.get("incorporated_couplers") == "absent"
+            and stack.get("exposure_basis", "physical") == "physical"
+            and {row["record"] for row in stack.get("layers", ()) if row["kind"] == "emulsion"} == set("RGB")
+            and config.film.spectral_material_profile is None):
+        from film_foundry.app.preset_catalog import EXTERNAL_REVERSAL_PROCESSES
+        preferred = config.film.recommended_develop_preset
+        if isinstance(preferred, str) and preferred in EXTERNAL_REVERSAL_PROCESSES:
+            return preferred
+        return "k14_like_color_reversal"
     if positive:
         return "standard_bw_reversal" if monochrome else "standard_color_reversal"
     return "standard_bw_negative" if monochrome else "standard_color_negative"

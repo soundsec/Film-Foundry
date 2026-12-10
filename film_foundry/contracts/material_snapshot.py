@@ -51,6 +51,9 @@ class MaterialSnapshot:
         if self.film.get("coating_stack") is not None:
             from .coating_stack import validate_stack
             object.__setattr__(self, "film", {**self.film, "coating_stack": validate_stack(_thaw(self.film["coating_stack"]))})
+        if self.film.get("halide_pattern") is not None:
+            from .roll_coating import validate_halide_pattern
+            validate_halide_pattern(_thaw(self.film["halide_pattern"]))
         film = _freeze(self.film)
         if len(json.dumps(_thaw(film), ensure_ascii=False).encode("utf-8")) > 262144:
             raise ValueError("material snapshot is too large")

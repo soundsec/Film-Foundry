@@ -80,14 +80,24 @@ def received_light(light, film, row, count, record):
     return map_layer_exposure(light, film, layer=record)[..., 0]
 
 
-def optical_path(film, side):
+def optical_path(film, side, *, live_filters=False, coupler_pattern=None):
     """Mid-depth transmission to each receptor, full coating OD to the next."""
     gain = np.ones(3, np.float32)
     fallback = np.ones(3, np.float32)
     filters = ()
     layers = film.coating_stack["layers"]
     for row in (reversed(layers) if side == "base" else layers):
+        if live_filters and "non_imaging" in row:
+            # Its current inventories supply the entire wet filter density.
+            continue
         density = row["density_rgb"]
+        spec = row.get("masking_coupler")
+        if spec and not live_filters:
+            amount = row["amount"] * row["coupler_fraction"] * spec["fraction"]
+            if coupler_pattern is not None:
+                record = RECORDS.index(row["record"])
+                amount = amount * coupler_pattern[..., record, None]
+            density = density + amount * np.asarray(spec["density_rgb"], np.float32)
         if row["kind"] == "support":
             from .integration import _base_and_mask_density
             density, _ = _base_and_mask_density(film)
@@ -101,10 +111,11 @@ def optical_path(film, side):
             if filters and "sensitivity_rgb" in row and "spectrum" not in row:
                 local_gain *= fallback
             yield ({**row, "_filters": filters} if filters else row), local_gain
-        gain *= transmission
+        gain = gain * transmission
 
 
 def physical_material(material, rows):
+    from .masking import mixture
     indices = record_indices(rows, material.layer_count)
     def mapped(values):
         return None if values is None else tuple(values[i] for i in indices)
@@ -117,12 +128,15 @@ def physical_material(material, rows):
         vectors[key] = None if values is None else tuple(v*r["amount"] for v, r in zip(values, rows))
     if vectors["coupler_capacity"] is not None:
         vectors["coupler_capacity"] = tuple(v*r["coupler_fraction"] for v, r in zip(vectors["coupler_capacity"], rows))
+    fractions = tuple(row.get("iodide_mole_fraction") for row in rows)
+    vectors["iodide_mole_fraction"] = fractions if None not in fractions else None
     matrix = material.dye_absorption_matrix
-    return replace(material, layer_count=len(rows), coating_ids=tuple(row["id"] for row in rows), **vectors,
+    return replace(material, layer_count=len(rows), coating_ids=tuple(row["id"] for row in rows),
+                   masking_couplers=mixture(rows), **vectors,
                    dye_absorption_matrix=None if matrix is None else tuple(mapped(v) for v in matrix))
 
 
-def _physical_doses(image, film, material, side, addition, duration, rows, indices):
+def _physical_doses(image, film, material, side, addition, duration, rows, indices, coupler_pattern=None):
     from .integration import _material_degradation_state
     from .reciprocity import layer_efficiency
     from .time_history import storage_response
@@ -140,13 +154,14 @@ def _physical_doses(image, film, material, side, addition, duration, rows, indic
             extra = np.asarray(addition, np.float32)
         if extra.shape != (*image.shape[:2], material.layer_count) or not np.isfinite(extra).all() or np.min(extra) < 0:
             raise ValueError("Invalid stock-record exposure addition")
-    for row, gain in optical_path(film, side):
+    for row, gain in optical_path(film, side, coupler_pattern=coupler_pattern):
         checkpoint()
         i = pool_index[row["id"]]
         record = indices[i]
         for start in range(0, image.shape[0], 128):
             checkpoint()
-            exposure = received_light(image[start:start+128] * gain, film, row, material.layer_count, record)
+            local_gain = gain[start:start+128] if gain.ndim == 3 else gain
+            exposure = received_light(image[start:start+128] * local_gain, film, row, material.layer_count, record)
             if addition is not None:
                 exposure += extra[start:start+128, :, record]
             dose[start:start+128, :, i] = exposure * (2.**row["speed_ev"] * speed * balance[record])
@@ -179,12 +194,13 @@ def _stock_doses(image, film, material, side, addition, duration, rows, indices)
     return dose, None if fog is None else fog[indices]
 
 
-def coating_exposure(image, film, material, side, addition, duration):
+def coating_exposure(image, film, material, side, addition, duration, coupler_pattern=None):
     film.require_separated_coatings()
     rows = emulsions(film)
     indices = record_indices(rows, material.layer_count)
     mapper = _physical_doses if film.physical_coating_optics else _stock_doses
-    dose, fog = mapper(image, film, material, side, addition, duration, rows, indices)
+    options = {"coupler_pattern": coupler_pattern} if coupler_pattern is not None else {}
+    dose, fog = mapper(image, film, material, side, addition, duration, rows, indices, **options)
     return physical_material(material, rows), dose, fog
 
 
@@ -220,12 +236,22 @@ class CoatingRates:
 
 
 def bath_parameters(film, material, program, compatibility, rates):
-    from .operators import FilmProcessAction
+    from .program_model import FilmProcessAction
     rows = emulsions(film)
     indices = record_indices(rows, material.layer_count)
     def mapped(values):
         return None if values is None else tuple(values[i] for i in indices)
     def physical_step(step):
+        if step.silver_contact is not None:
+            if any(row["development_rate"] != 1. for row in rows):
+                raise ValueError("Explicit silver kinetics require unit coating development_rate")
+            return step
+        if step.printing_light is not None:
+            from .wet_exposure import bind_wet_light
+            dose, side = step.printing_light
+            path = bind_wet_light(film, dose, side, step.printing_wavelength_nm, step.printing_spectrum)
+            return replace(step, printing_light=None, wet_path=path,
+                           layer_selectivity=mapped(step.layer_selectivity))
         selectivity = mapped(step.layer_selectivity)
         if step.action in (FilmProcessAction.DEVELOP_SILVER, FilmProcessAction.DEVELOP_COLOR):
             source = selectivity or (1.,)*len(rows)
@@ -233,6 +259,14 @@ def bath_parameters(film, material, program, compatibility, rates):
         return replace(step, layer_selectivity=selectivity, dye_coupling_ratio=mapped(step.dye_coupling_ratio))
     steps = tuple(physical_step(step) for step in program.steps)
     physical = physical_material(material, rows)
+    from .non_imaging import layer_definitions
+    specs = layer_definitions(film.coating_stack)
+    if specs:
+        physical = replace(physical, non_imaging_layers=specs)
+    rules = (compatibility.reaction_profile or {}).get("reagents", {})
+    if any("dye_yield_by_record" in rule for rule in rules.values()):
+        names = tuple(row["record"] for row in rows) if material.layer_count != 1 else ("mono",) * len(rows)
+        compatibility = replace(compatibility, dye_records=names)
     if physical.time_response is not None:
         compatibility = replace(compatibility, time_response={**physical.time_response, "_coating_records": indices,
                                                                "_mono_record": material.layer_count == 1})
@@ -243,7 +277,7 @@ def bath_parameters(film, material, program, compatibility, rates):
 
 
 def develop(film, material, state, program, compatibility, **options):
-    from .operators import apply_process_program
+    from .execution import apply_process_program
     if not film.ordered_coatings:
         return apply_process_program(material, state, program, compatibility, **options)
     indices = record_indices(emulsions(film), material.layer_count)

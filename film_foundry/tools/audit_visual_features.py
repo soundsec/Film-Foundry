@@ -272,7 +272,7 @@ VISUAL_CASES: tuple[VisualCase, ...] = (
         "process_accident",
         "color_negative",
         "Surface silver plating",
-        _set_chem(silver_plating=0.70),
+        _set_chem(silver_plating=0.70, plating_silver_mg_l=100.),
     ),
     VisualCase(
         "reticulation",

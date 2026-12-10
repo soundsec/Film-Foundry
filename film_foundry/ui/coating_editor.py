@@ -167,6 +167,7 @@ class CoatingEditor(QtWidgets.QDialog):
         for zh, en, fn in (("拆分乳剂","Split emulsion",self.split_selected),
                            ("加乳剂","Add emulsion",lambda:self.append("emulsion")),
                            ("加夹层","Add filter",lambda:self.append("filter")),
+                           ("非成像层材料…","Non-imaging material…",self.edit_non_imaging),
                            ("编辑光谱…","Edit spectrum…",self.edit_curve),
                            ("定位片基","Place support",lambda:self.append("support")),
                            ("上移","Move up",lambda:self.move(-1)), ("下移","Move down",lambda:self.move(1)),
@@ -219,13 +220,18 @@ class CoatingEditor(QtWidgets.QDialog):
             can_split = False
         can_remove = selected and (not emulsion or sum(self.record_at(i) is not None for i in range(rows)) > 1)
         supports = [i for i in range(rows) if self.is_support(i)]
-        physical = bool(supports) or any(self.band_value(i) for i in range(rows))
+        physical = bool(supports) or any(self.band_value(i) or
+            (self.table.item(i,0) is not None and self.table.item(i,0).data(QtCore.Qt.ItemDataRole.UserRole+3) is not None) or
+            (self.table.item(i,1) is not None and self.table.item(i,1).checkState() == QtCore.Qt.CheckState.Checked)
+            for i in range(rows))
         if physical:
             self.stock_basis.setChecked(False)
         self.stock_basis.setEnabled(not physical)
-        self.stock_basis.setToolTip(text("定位片基、选择波段或自定义光谱时，须按实际层序计算光路。", "A positioned support, passband or custom spectrum requires physical optics.")
+        self.stock_basis.setToolTip(text("定位片基、片后返光、波段和自定义光谱均按实际层序计算。", "A positioned support, rear-return filter, passband or custom spectrum requires physical optics.")
                                    if physical else self.basis_hint)
         for key, enabled, reason in (
+            ("非成像层材料…", selected and not emulsion and not self.is_support(index),
+             text("请选择滤光夹层。","Select a filter layer.")),
             ("编辑光谱…", selected and not self.is_support(index), text("选择乳剂或滤光夹层。", "Select an emulsion or filter.")),
             ("定位片基", not supports, text("已有片基，选中后用上移或下移定位。", "Select the existing support and move it.")),
             ("上移", index > 0, text("已在乳剂面一端。", "Already at the emulsion surface.")),
@@ -264,6 +270,8 @@ class CoatingEditor(QtWidgets.QDialog):
             self.table.setItem(i,col,item)
         self.table.item(i,0).setData(QtCore.Qt.ItemDataRole.UserRole,
                                     {k:row.get(k, 1.) for k in ("development_rate","coupler_fraction")} if emulsion else None)
+        if "non_imaging" in row:
+            self.table.item(i,0).setData(QtCore.Qt.ItemDataRole.UserRole+3, row["non_imaging"])
         if not support:
             bands = QtWidgets.QComboBox()
             bands.addItem(text("材料 / RGB", "Stock / RGB") if emulsion else text("RGB 密度", "RGB density"), None)
@@ -304,6 +312,11 @@ class CoatingEditor(QtWidgets.QDialog):
             item.setFlags(item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
             item.setData(QtCore.Qt.ItemDataRole.UserRole, row.get("record"))
             item.setData(QtCore.Qt.ItemDataRole.UserRole+1, row["kind"])
+            if row["kind"] == "filter":
+                item.setText(text("吸收片后返光", "Absorb rear return"))
+                item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.CheckState.Checked if row.get("rear_return_absorber") else QtCore.Qt.CheckState.Unchecked)
+                item.setToolTip(text("用于全部乳剂后方的中性滤层。", "For a neutral filter behind all emulsions."))
             self.table.setItem(i, 1, item)
 
     def is_support(self, index):
@@ -313,6 +326,60 @@ class CoatingEditor(QtWidgets.QDialog):
     def band_value(self, index):
         combo = self.table.cellWidget(index,6)
         return combo.currentData() if combo else None
+
+    def edit_non_imaging(self):
+        index = self.table.currentRow()
+        item = self.table.item(index, 0)
+        role = QtCore.Qt.ItemDataRole.UserRole+3
+        spec = item.data(role) or {}
+        page = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(page)
+        enabled = QtWidgets.QCheckBox(text("保存本层物质库存", "Track material in this layer"))
+        enabled.setChecked(bool(spec))
+        form.addRow(item.text(), enabled)
+        inputs = {}
+        for key, label, initial in (
+            ("initial_silver", text("初始银量", "Initial silver"), [1.]),
+            ("silver_density_rgb", text("每单位银的 RGB 密度", "RGB density per unit silver"), [.4]*3),
+            ("salt_density_rgb", text("每单位漂后盐的 RGB 密度", "RGB density per unit bleached salt"), [.08]*3),
+            ("permanent_density_rgb", text("永久层 RGB 密度", "Permanent RGB density"), [0.]*3),
+        ):
+            line = QtWidgets.QHBoxLayout()
+            values = spec.get(key, initial)
+            fields = []
+            for n, value in enumerate(values if isinstance(values, (tuple,list)) else [values]):
+                field = QtWidgets.QDoubleSpinBox()
+                field.setRange(0., 32.)
+                field.setDecimals(6)
+                field.setSingleStep(.01)
+                if len(initial) == 3:
+                    field.setPrefix("RGB"[n]+" ")
+                field.setValue(value)
+                field.setEnabled(enabled.isChecked())
+                enabled.toggled.connect(field.setEnabled)
+                line.addWidget(field)
+                fields.append(field)
+            inputs[key] = fields
+            form.addRow(label, line)
+        form.addRow(QtWidgets.QLabel(text("曝光透射密度在层结构页设置。", "Set exposure density on the coatings page.")))
+        back = QtWidgets.QPushButton(text("应用并返回层结构", "Apply and return to coatings"))
+        form.addRow(back)
+        def save_values():
+            value = {key: [field.value() for field in group] for key,group in inputs.items()}
+            value["initial_silver"] = value["initial_silver"][0]
+            item.setData(role, value if enabled.isChecked() else None)
+        enabled.toggled.connect(save_values)
+        for group in inputs.values():
+            for field in group:
+                field.valueChanged.connect(save_values)
+        def finish():
+            self.pages.setCurrentIndex(0)
+            self.pages.removeWidget(page)
+            page.deleteLater()
+            self.update_actions()
+        back.clicked.connect(finish)
+        self.pages.addWidget(page)
+        self.pages.setCurrentWidget(page)
 
     def edit_curve(self):
         from film_foundry.ui.coating_curve import CoatingCurvePanel
@@ -448,6 +515,11 @@ class CoatingEditor(QtWidgets.QDialog):
         if self.is_support(index):
             return dict(id=cell(0), kind="support", density_rgb=[0.,0.,0.])
         row = dict(id=cell(0),kind="emulsion" if key else "filter",density_rgb=rgb(4))
+        inventory = self.table.item(index,0).data(QtCore.Qt.ItemDataRole.UserRole+3)
+        if inventory is not None:
+            row["non_imaging"] = inventory
+        if not key and self.table.item(index,1).checkState() == QtCore.Qt.CheckState.Checked:
+            row["rear_return_absorber"] = True
         mode = self.band_value(index)
         if mode == "curve":
             row["spectrum"] = self.table.item(index,0).data(QtCore.Qt.ItemDataRole.UserRole+2)

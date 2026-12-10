@@ -37,7 +37,7 @@ class MaterialLatentSource:
     POOLS = ("halide", "developability", "metallic_silver", "coupler", "dye", "bleached_halide")
 
     def __init__(self, film, *, image_linear=None, exposed_latent=None,
-                 latent_layer_exposure_addition=None, exposure_duration_seconds=None, film_side="emulsion"):
+                 latent_layer_exposure_addition=None, exposure_duration_seconds=None, film_side="emulsion", roll_window=None):
         if (image_linear is None) == (exposed_latent is None):
             raise ValueError("local development requires either image rows or frozen latent pools")
         if exposed_latent is not None:
@@ -62,6 +62,11 @@ class MaterialLatentSource:
         self.exposure_duration_seconds = exposure_duration_seconds
         self.pool_count = len(emulsions(film)) if film.ordered_coatings else self.material.layer_count
         self.film_side = film_side
+        if film.halide_pattern is not None and image_linear is not None and roll_window is None:
+            from .roll_coating import RollWindow
+            from film_foundry.model.config import FilmBorderConfig
+            roll_window = RollWindow.from_gate(FilmBorderConfig(), self.shape)
+        self.roll_window = roll_window
         self._grids = {}
 
     def _rows(self, start, stop):
@@ -77,7 +82,8 @@ class MaterialLatentSource:
                         else np.asarray(addition)[start:stop])
         return _material_latent_state(self.image[start:stop], self.film, self.material,
                                      latent_layer_exposure_addition=addition,
-                                     exposure_duration_seconds=self.exposure_duration_seconds, film_side=self.film_side)
+                                     exposure_duration_seconds=self.exposure_duration_seconds, film_side=self.film_side,
+                                     roll_window=self.roll_window, row_start=start)
 
     def prepare_working_states(self, work_long_edges, *, workers=1):
         """Share source exposure between two reduced grids, preserving each integral.

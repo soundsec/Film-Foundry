@@ -18,7 +18,7 @@ from film_foundry.core.development import (build_effective_development,
     REACTION_RATE_PER_MINUTE, REFERENCE_DEVELOPMENT_MINUTES)
 from film_foundry.core.material_geometry import FRAME_LONG_EDGES_MM
 from film_foundry.core.film_process.recipe import program_from_develop_recipe
-from film_foundry.contracts.process_events import CONTACT_KINDS
+from film_foundry.contracts.process_events import CONTACT_BATH_ACTIONS, CONTACT_KINDS
 from film_foundry.core.compute_precision import contact_precision
 
 def events_for(config):
@@ -104,8 +104,12 @@ def sample_control_rows(field,shape,start,stop):
     return cv2.remap(field,xx,yy,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
 
 def source_bath_rows(config,program):
+    from film_foundry.contracts.process_steps import canonical_reagent_rows
     recipe=config.chemistry
-    rows=recipe.process_steps
+    rows=canonical_reagent_rows(recipe.process_steps)
+    if recipe.coating_program is not None:
+        from .film_process.coating_program import recipe_program, stage_conditions
+        rows = [{"action": step.action.value, **stage_conditions(step)} for step in recipe_program(recipe).steps]
     if rows is None:
         if recipe.bath_overrides:
             from film_foundry.core.film_process.recipe import _base_program_from_develop_recipe
@@ -117,12 +121,21 @@ def source_bath_rows(config,program):
         return merge_bath_overrides(rows,recipe.bath_overrides)
     return rows
 
+def is_wet_source_bath(rows, index, coating_program=None):
+    if coating_program:
+        return 'bath' in coating_program['sequence'][index]
+    action = rows[index]['action']
+    if action == 'activate_remaining_halide':
+        return index + 1 < len(rows) and 'reversal_carry' in (rows[index + 1].get('solution') or {})
+    return action != 'destroy_dye'
+
+
 def operation_timeline(config,program,events,*,include_reactions=False):
     rows=source_bath_rows(config,program)
     timeline=[];first_wet=True
     for index,bath in enumerate(rows,1):
         timeline.extend(e for e in events if e.get('before_bath')==index)
-        if bath['action'] not in ('destroy_dye','activate_remaining_halide'):
+        if is_wet_source_bath(rows, index - 1, config.chemistry.coating_program):
             timeline.append({'kind':'bath_temperature','bath':index,'conditions':bath,'first_wet':first_wet})
             first_wet=False
             solution=bath.get('solution')
@@ -131,7 +144,7 @@ def operation_timeline(config,program,events,*,include_reactions=False):
                 solution=validate_solution(solution,bath['action'])
             if solution and solution['hardener_g_l']>0:
                 timeline.append({'kind':'solution_hardening','bath':index,
-                    'concentration_g_l':solution['hardener_g_l']*solution['activity_remaining']*bath.get('concentration',config.chemistry.concentration),
+                    'concentration_g_l':solution['hardener_g_l']*solution['hardener_activity_remaining']*bath.get('concentration',config.chemistry.concentration),
                     'duration_s':float(bath.get('time_min',config.chemistry.time_min))*60})
         if include_reactions and program:
             for position,step in enumerate(program.steps):
@@ -168,6 +181,33 @@ def compile_fixing_fields(config,shape):
         'material_rate_l_mmol_s':coefficient,'grid_shape':list(grid),'cached_fields':len(rates),
         'cached_bytes':sum(rate.nbytes for rate in rates.values()),'scanner_owned':False}
 
+def needs_printing_surface(config):
+    backing = config.film.carbon_backing
+    declaration = config.chemistry.coating_program
+    if backing is None or declaration is None:
+        return False
+    backing = validate_carbon_backing(backing)
+    return (backing["initial_mg_m2"] > 0 and backing["density_per_mg_m2"] > 0
+            and any("light" in row for row in declaration["sequence"]))
+
+
+def needs_pore_wash_surface(config):
+    program = config.chemistry.coating_program
+    events = (config.chemistry.process_events or {}).get("events", ())
+    if not program or not events:
+        return False
+    wet_baths = set()
+    wet = False
+    for index, row in enumerate(program["sequence"], 1):
+        if "light" not in row:
+            wet = bool(row.get("silver_contact", {}).get("retained_fraction"))
+        if wet:
+            wet_baths.add(index)
+    return any(event["kind"] == "wash" and
+               (event.get("after_bath") in wet_baths or event.get("before_bath", 0) - 1 in wet_baths)
+               for event in events)
+
+
 class BathContactRate:
     """Lazy global-coordinate contact duration, composed with existing rates."""
     def __init__(self,config,shape,base=None,*,start=0,stop=None,prepare_surface=True,incremental_surface=False,
@@ -185,6 +225,7 @@ class BathContactRate:
         self.validate_program(self.program)
         self.current_contact=None
         self.current_fog_contact=None
+        self.nucleator_wet_fraction = None
         self._wet_key=None;self._wet=None
         self._base_rate_cache=None
         self._bath_contexts={}
@@ -207,16 +248,21 @@ class BathContactRate:
         self.events=events_for(config)
         self.has_shear=any(e['kind']=='emulsion_shear' for e in self.events)
         self.coverage_transitions={};self.shear_transitions={};self.prepared_surface=None
+        self.pore_wash_fields = {s.process_event_index: None for s in self.program.steps
+                                 if s.action.value == "wash_pore_liquor"}
+        self.printing_fields = {} if needs_printing_surface(config) and not implementation_plan.basic_formation_only else None
         self.surface_session=None
         self._provisional_surface_plan=None
         self.coverage_output=np.ones(self.full_shape,np.float32) if self.has_shear and prepare_surface else None
         if incremental_surface:
             from film_foundry.core.film_process.surface import SurfaceProcessSession
             self.surface_session=SurfaceProcessSession(config,self.full_shape,program=self.program,
-                coverage_transitions=self.coverage_transitions,shear_transitions=self.shear_transitions,track_wet_history=track_wet_history)
-        elif self.ordered and prepare_surface:
+                coverage_transitions=self.coverage_transitions,shear_transitions=self.shear_transitions,
+                pore_wash_fields=self.pore_wash_fields,track_wet_history=track_wet_history)
+        elif prepare_surface and (self.ordered or self.printing_fields is not None or self.pore_wash_fields):
             self.prepared_surface=form_process_surface(config,self.full_shape,None,program=self.program,
-                coverage_transitions=self.coverage_transitions,shear_transitions=self.shear_transitions,generate_texture=False)
+                coverage_transitions=self.coverage_transitions,shear_transitions=self.shear_transitions,
+                printing_fields=self.printing_fields,pore_wash_fields=self.pore_wash_fields,generate_texture=False)
 
     def at_shape(self,shape):
         """Reuse the physical timeline for a private provisional working grid."""
@@ -231,12 +277,17 @@ class BathContactRate:
             # It owns a separate plan and must never advance the live inventory.
             if self._provisional_surface_plan is None:
                 coverage={};shear={}
+                printing = {} if self.printing_fields is not None else None
+                washes = dict.fromkeys(self.pore_wash_fields)
                 prepared=form_process_surface(self.config,self.full_shape,None,program=self.program,
-                    coverage_transitions=coverage,shear_transitions=shear,generate_texture=False)
-                self._provisional_surface_plan=(prepared,coverage,shear)
+                    coverage_transitions=coverage,shear_transitions=shear,printing_fields=printing,
+                    pore_wash_fields=washes,generate_texture=False)
+                self._provisional_surface_plan=(prepared,coverage,shear,printing,washes)
             field.surface_session=None
-            field.prepared_surface,field.coverage_transitions,field.shear_transitions=self._provisional_surface_plan
+            (field.prepared_surface,field.coverage_transitions,field.shear_transitions,
+             field.printing_fields,field.pore_wash_fields)=self._provisional_surface_plan
         field.coverage_output=None
+        field.nucleator_wet_fraction = None
         field.base=None;field.current_contact=None;field.current_fog_contact=None;field._wet_key=None;field._wet=None
         return field
 
@@ -250,6 +301,23 @@ class BathContactRate:
     def coverage_for_step(self,step):
         field=self.coverage_transitions[step.process_event_index]
         return sample_control_rows(field,self.full_shape,self.start,self.stop)
+
+    def printing_density_rows(self, bath_index, side):
+        if self.printing_fields is None:
+            return None
+        if self.surface_session is None:
+            field = self.printing_fields[bath_index, side]
+        else:
+            surface = self.surface_session
+            field = carbon_backing.incident_density(surface.fields, surface.backing, side)
+        low, high = field.min(), field.max()
+        if high == 0:
+            return None
+        if low == high:
+            return lambda start, stop: low
+        def rows(start, stop):
+            return sample_control_rows(field, self.full_shape, self.start + start, self.start + stop)
+        return rows
 
     def shear_for_step(self,step):
         profile=self.shear_transitions[step.process_event_index]
@@ -268,10 +336,9 @@ class BathContactRate:
         return None if field is None else sample_control_rows(field,self.full_shape,self.start,self.stop)
 
     def validate_program(self,program):
-        allowed={'develop_silver','develop_color','bleach_silver','fix_halide','remove_silver'}
         rows=source_bath_rows(self.config,program)
         for index in self.entries:
-            if index>=len(rows) or rows[index]['action'] not in allowed:
+            if index>=len(rows) or rows[index]['action'] not in CONTACT_BATH_ACTIONS:
                 raise ValueError('Contact operation must select a development, bleach, fixing or silver-removal bath')
             if self.entries[index]['kind']=='rotary_contact':
                 from film_foundry.core.rotary_contact import validate_duration
@@ -289,13 +356,20 @@ class BathContactRate:
         base=self.base
         if base is not None:base=base.slice_rows(start,stop) if callable(getattr(base,'slice_rows',None)) else base[start:stop]
         tile=copy(self);tile.base=base;tile.start=self.start+start;tile.stop=self.start+stop;tile.current_contact=None;tile.current_fog_contact=None;tile._wet_key=None;tile._wet=None
+        tile.nucleator_wet_fraction = None
         tile._bath_contexts=dict(self._bath_contexts);tile._base_rate_cache=None
         return tile
 
     def contact_for_step(self,index,step):
+        self.nucleator_wet_fraction = None
         self._base_rate_cache=None
         self.current_contact=None
         self.current_fog_contact=None
+        if step.action.value == "wash_pore_liquor":
+            if self.events[step.process_event_index] != step.pore_wash_event:
+                raise ValueError("Pore wash conditions differ from the frozen surface event")
+            field = self.pore_wash_fields[step.process_event_index]
+            return sample_control_rows(field, self.full_shape, self.start, self.stop) if np.ndim(field) else field
         if self.ordered and step.process_event_index is not None and step.action.value=='fix_halide':
             event=self.events[step.process_event_index]
             response=validate_process_response(self.config.film.process_response)
@@ -311,7 +385,7 @@ class BathContactRate:
                     event=source_event
             footprint=_footprint(control_grid(self.full_shape),frame_extent(self.config,self.full_shape),event)
             return sample_control_rows(footprint,self.full_shape,self.start,self.stop)
-        if step.action.value in ('destroy_dye','activate_remaining_halide','remove_emulsion','shear_emulsion','age_latent','light_residual_halide'):return None
+        if step.action.value in ('destroy_dye','activate_remaining_halide','absorb_reversal_agent','remove_emulsion','shear_emulsion','age_latent','light_residual_halide'):return None
         index=index if step.bath_index is None else step.bath_index
         event=self.entries.get(index);self.current_contact=None
         inhibitor=(self.inhibitor_session.rate_for_bath(index) if self.inhibitor_session is not None else self.inhibitor_fields.get(index)) if step.action.value in ('develop_silver','develop_color') else None
@@ -323,7 +397,7 @@ class BathContactRate:
         context=self._bath_contexts.get(index)
         if context is None:
             recipe=self.config.chemistry;solution=None
-            if recipe.process_steps is not None or recipe.bath_overrides:
+            if recipe.process_steps is not None or recipe.bath_overrides or recipe.coating_program is not None:
                 from film_foundry.contracts.process_steps import CONDITION_RANGES,CHEMISTRY_FIELDS
                 row=source_bath_rows(self.config,self.program)[index]
                 recipe=replace(recipe,**{key:row[key] for key in (*CONDITION_RANGES,*CHEMISTRY_FIELDS) if key in row})
@@ -363,6 +437,8 @@ class BathContactRate:
             full=min(-math.expm1(-k*duration)/reference,1.)
             local=np.minimum(-np.expm1(-k*wet)/reference,1.)
         self.current_contact=np.asarray(local/max(full,1e-12),dtype=np.float32)
+        if step.nucleator_dose is not None or step.silver_contact is not None:
+            self.nucleator_wet_fraction = np.clip(wet / max(duration, 1e-12), 0., 1.)
         if step.formation_response is not None:
             self.current_fog_contact=np.asarray(wet/max(duration,1e-12),dtype=np.float32)
             if sampled_inhibitor is not None:self.current_fog_contact*=sampled_inhibitor
@@ -427,11 +503,21 @@ def _footprint(shape,extent,event):
         footprint*=target/max(float(np.mean(footprint,dtype=np.float64)),1e-12)
     return footprint
 
-def form_process_surface(config,shape,rng,*,program=None,coverage_transitions=None,shear_transitions=None,generate_texture=True):
+def form_process_surface(config,shape,rng,*,program=None,coverage_transitions=None,shear_transitions=None,printing_fields=None,pore_wash_fields=None,generate_texture=True):
     from film_foundry.core.film_process.surface import SurfaceProcessSession
-    return SurfaceProcessSession(config,shape,program=program,
-        coverage_transitions=coverage_transitions,shear_transitions=shear_transitions).finish(
-            rng,generate_texture=generate_texture)
+    surface = SurfaceProcessSession(config,shape,program=program,
+        coverage_transitions=coverage_transitions,shear_transitions=shear_transitions,pore_wash_fields=pore_wash_fields)
+    if printing_fields is not None:
+        # Tiled development shares these lamp-time grids. A resumed run
+        # instead reads its live surface immediately after before_step.
+        surface.bind(program)
+        for index, step in enumerate(program.steps):
+            if step.printing_light is not None:
+                surface.before_step(index)
+                side = step.printing_light[1]
+                printing_fields[step.bath_index, side] = carbon_backing.incident_density(
+                    surface.fields, surface.backing, side)
+    return surface.finish(rng,generate_texture=generate_texture)
 
 
 def finish_process_surface_texture(config,fields,rng):

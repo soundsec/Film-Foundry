@@ -177,8 +177,8 @@ class MaterialChooser(QtWidgets.QDialog):
         buttons.accepted.connect(self.confirm);buttons.rejected.connect(self.reject)
         self.families.currentRowChanged.connect(self.family_changed)
         self.choices.currentItemChanged.connect(self.describe);self.search.textChanged.connect(self.filter)
-        self.series.currentIndexChanged.connect(self.reload)
-        self.variants.toggled.connect(self.reload)
+        self.series.currentIndexChanged.connect(self.filter)
+        self.variants.toggled.connect(self.filter)
         self.families.setCurrentRow(next(i for i,f in enumerate(FAMILIES) if f[0]==family))
 
     def family_changed(self,*_):
@@ -203,9 +203,8 @@ class MaterialChooser(QtWidgets.QDialog):
     def reload(self,*_):
         blocker=QtCore.QSignalBlocker(self.choices);self.choices.clear()
         self.records = list(self.family_records)
-        if self._family == 'film' and not (self.variants.isChecked() or self.series.currentData()):
-            selected = self.remembered.get('film')
-            self.records = [r for r in self.records if r['key'] in self.daily_keys or r['key'] == selected]
+        self.extra_film_keys = ({r['key'] for r in self.records} - self.daily_keys
+                                if self._family == 'film' else set())
         self.records.extend(self.custom.get(self._family, ()))
         existing={r['key'] for r in self.records}
         self.records.extend(r for r in self.collection.store.material_files(self._family) if r['key'] not in existing)
@@ -225,15 +224,20 @@ class MaterialChooser(QtWidgets.QDialog):
 
     def filter(self,*_):
         words=self.search.text().casefold().split();visible=[]
+        show_variants = words or self.variants.isChecked() or self.series.currentData() or self.collection.scope.currentData()
         for i in range(self.choices.count()):
             item=self.choices.item(i);record=item.data(QtCore.Qt.ItemDataRole.UserRole)
             match=self.collection.matches(record) and all(w in (item.text()+' '+record['key']).casefold() for w in words)
+            if not show_variants and record['key'] in self.extra_film_keys:
+                match = match and record['key'] == self.remembered.get('film')
             if self.series.currentData():
                 match = match and self.series.currentData() == variant_tag(record)
             if self._family=='film':match=match and all(not c.currentData() or record.get(k)==c.currentData() for k,c in self.filters.items())
             item.setHidden(not match)
             if match:visible.append(item)
-        if self.choices.currentItem() not in visible:self.choices.setCurrentItem(visible[0] if visible else None)
+        if self.choices.currentItem() not in visible:
+            with QtCore.QSignalBlocker(self.choices):
+                self.choices.setCurrentItem(visible[0] if visible else None)
         self.preview.prepare_rows()
         self.choices.doItemsLayout()
         self.empty.setVisible(not visible);self.describe()

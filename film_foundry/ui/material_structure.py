@@ -2,7 +2,7 @@
 from html import escape
 
 from film_foundry.app import workflow
-from film_foundry.app.material_selection import recommended_film_process
+from film_foundry.app.material_selection import recommended_film_process, variant_tag
 from film_foundry.model.config import DarkroomConfig
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.i18n import tr
@@ -50,6 +50,8 @@ def _film_section(record):
             rows.append([(text('{} 记录', '{} record').format(channel), channel) for channel in 'RGB'])
     if not any(layer['kind'] == 'support' for layer in layers):
         rows.append([(text('片基', 'Film support'), 'base')])
+    if film.halide_pattern:
+        title += text(' · 银盐图案', ' · patterned silver halide')
     return process, title, rows
 
 
@@ -92,6 +94,10 @@ def structure_html(record):
         cells = ''.join(f'<td colspan="{3 // len(row)}" align="center" bgcolor="{COLORS[color]}">'
                         f'<font color="#24282a">{escape(label)}</font></td>' for label, color in row)
         bands.append(f'<tr>{cells}</tr>')
+    note = ''
+    if record['family'] == 'film' and variant_tag(record) == 'Kodachrome-like':
+        note = '<p>' + text('标定状态：尚未完成实物胶片的色彩与影调标定。',
+                             'Calibration: colour and tone have yet to be calibrated against physical film.') + '</p>'
     return (f'<b>{text("推荐工艺", "Recommended process")}</b>　{escape(process)}'
             f'<p style="margin-top:8px;margin-bottom:3px"><b>{escape(title)}</b></p>'
-            '<table width="100%" cellspacing="1" cellpadding="2">' + ''.join(bands) + '</table>')
+            '<table width="100%" cellspacing="1" cellpadding="2">' + ''.join(bands) + '</table>' + note)

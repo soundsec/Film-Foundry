@@ -32,6 +32,7 @@ EDGE_WETTING_FIELDS={'meniscus_width_mm':(.7,.01,20.),'meniscus_roughness_mm':(.
 MENISCUS_FIELDS={'liquid_level_gradient':(0.,-1.,1.),'meniscus_retention_s':(0.,0.,60.)}
 BOUNDARY_FIELDS={'edge_width_mm':(0.,0.,100.),'boundary_variation':(0.,0.,1.)}
 CONTACT_KINDS=('bath_contact','rotary_contact')
+CONTACT_BATH_ACTIONS=frozenset(('develop_silver','develop_color','bleach_silver','fix_halide','remove_silver'))
 ROTARY_INSTABILITY_FIELDS={'rotation_instability':(0.,0.,1.),'rotation_seed':(0,0,2147483647)}
 RESPONSE_MODEL='creative_process_response_v1'
 RESPONSE_MODEL_V2='creative_process_response_v2'
@@ -73,7 +74,8 @@ EVENT_FIELDS={
     'emulsion_wear':{'pressure':(.4,0.,1.),'duration_s':(10.,0.,7200.),'temperature_c':(20.,0.,60.),'transfer_s':(10.,0.,3600.),**PLACEMENT},
     'backing_condition':{'alkalinity_g_l':(1.,0.,100.),'duration_s':(30.,0.,7200.),'temperature_c':(20.,0.,60.),'transfer_s':(10.,0.,3600.),**PLACEMENT},
     'backing_wash':{'duration_s':(90.,0.,7200.),'temperature_c':(20.,0.,60.),'transfer_s':(10.,0.,3600.),
-        'water_changes':(5.,0.,100.),'agitation':(.5,0.,1.),'back_rubbing':(.5,0.,1.),'front_rubbing':(0.,0.,1.),'emulsion_contact':(.05,0.,1.),**PLACEMENT},
+        'water_changes':(5.,0.,100.),'agitation':(.5,0.,1.),'back_rubbing':(.5,0.,1.),'brush_collection_fraction':(0.,0.,1.),
+        'front_rubbing':(0.,0.,1.),'emulsion_contact':(.05,0.,1.),**PLACEMENT},
     'dye_bath':{'concentration_mmol_l':(1.,0.,1000.),'duration_s':(120.,0.,7200.),'temperature_c':(20.,0.,60.),'transfer_s':(10.,0.,3600.),**PLACEMENT},
     'fixer_contact':{'before_bath':(1,1,32),'concentration_mmol_l':(10.,0.,10000.),'duration_s':(30.,0.,7200.),**PLACEMENT},
     'developer_inhibitor':{'before_bath':(1,1,32),'concentration_mmol_l':(10.,0.,10000.),'retained_ml_m2':(20.,0.,1000.),**PLACEMENT},
@@ -156,8 +158,9 @@ def validate_process_events(raw):
             if raw['model']==EVENT_MODEL_V9 and ('before_bath' in row or row.get('after_bath',0)!=0):raise ValueError('Emulsion wear is only supported after all chemical baths')
         backing=kind in ('backing_condition','backing_wash')
         if backing and version < 8:raise ValueError('Carbon backing operations require process events v8')
-        if (backing or kind in ('emulsion_wear','emulsion_shear')) and 'before_bath' in row and 'after_bath' in row:raise ValueError('Choose before_bath or after_bath, not both')
-        before=(backing and 'after_bath' not in row) or (kind in ('emulsion_wear','emulsion_shear') and 'before_bath' in row)
+        can_precede = backing or kind in ('emulsion_wear', 'emulsion_shear') or (version >= 16 and kind in ('harden', 'wash'))
+        if can_precede and 'before_bath' in row and 'after_bath' in row:raise ValueError('Choose before_bath or after_bath, not both')
+        before = (backing and 'after_bath' not in row) or (can_precede and 'before_bath' in row)
         scheduled=raw['model']!=EVENT_MODEL and kind not in (*CONTACT_KINDS,'developer_inhibitor','fixer_contact') and (kind!='dye_bath' or version >= 7)
         if set(row)-{'kind',*fields,*choices}-({'before_bath'} if before else {'after_bath'} if scheduled else set()):raise ValueError('Unknown process operation parameters')
         clean={'kind':kind}
@@ -174,6 +177,8 @@ def validate_process_events(raw):
             if after!=int(after):raise ValueError('after_bath must be an integer; 0 means after the whole program')
             clean['after_bath']=int(after)
         for key,(default,low,high) in fields.items():clean[key]=_number(row.get(key,default),low,high,key)
+        if kind == 'backing_wash' and clean['brush_collection_fraction'] == 0.:
+            del clean['brush_collection_fraction']  # Preserve legacy recipes and checkpoint identities.
         if 'distribution_seed' in clean:
             if clean['distribution_seed']!=int(clean['distribution_seed']):raise ValueError('Distribution seed must be an integer')
             clean['distribution_seed']=int(clean['distribution_seed'])

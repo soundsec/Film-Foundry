@@ -112,6 +112,10 @@ def _validate_developed_medium_arrays(medium: DevelopedNegative) -> None:
 
 def _validate_numeric_config_group(group: str, values: dict[str, object]) -> None:
     for key, value in values.items():
+        if group == "film" and key == "optical_evidence" and value is not None:
+            from film_foundry.contracts.optical_evidence import validate_evidence
+            validate_evidence(value)
+            continue
         if group == 'develop' and key == 'formation_history_model':
             from film_foundry.contracts.formation_history import validate_model
             validate_model(value); continue
@@ -127,6 +131,10 @@ def _validate_numeric_config_group(group: str, values: dict[str, object]) -> Non
         if group=='develop' and key=='bath_overrides':
             from film_foundry.contracts.bath_overrides import validate_bath_overrides
             validate_bath_overrides(value);continue
+        if group == 'film' and key == 'halide_pattern':
+            from film_foundry.contracts.roll_coating import validate_halide_pattern
+            validate_halide_pattern(value)
+            continue
         if group=='film' and key=='emulsion_integrity':
             from film_foundry.contracts.emulsion_integrity import validate_emulsion_integrity
             validate_emulsion_integrity(value);continue
@@ -162,6 +170,9 @@ def _validate_develop_runtime(
     allow_discarded_history: bool = False,
 ) -> None:
     """Reject malformed material/process settings before forming latent state."""
+    if config.film.base_density_role is not None:
+        from .base_optics import base_and_mask_density
+        base_and_mask_density(config.film)
     validate_monochrome_exposure_model(config.film.monochrome_exposure_model)
     from film_foundry.contracts.film_time import validate_config as validate_time_config
     validate_time_config(config)

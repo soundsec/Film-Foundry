@@ -53,7 +53,7 @@ class WorkspaceSessions:
     def material_snapshot(self,page):
         from film_foundry.ui.material_workspace_state import capture
         session=page.session
-        return (id(session.state),id(session.group),id(session.image),session.source_path,
+        return (id(session.state),id(session.group),id(session.image),session.source_path,deepcopy(session.storage_book),
                 getattr(session.state,'process_json',None),getattr(session.group,'provenance_json',None),capture(page))
 
     def mark_saved(self,kind):

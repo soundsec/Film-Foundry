@@ -11,12 +11,15 @@ def dye_attack_fraction(response,concentration,duration,temperature):
     return -math.expm1(-response*concentration*duration*2**((temperature-20.)/20.))
 
 def solution_rate_per_second(solution,recipe):
-    solution=validate_solution(solution,solution['action'])
+    solution=validate_solution(solution)
     duration=float(recipe.time_min)*60
     agitated=duration if recipe.agitation_time_s is None else min(duration,max(0.,float(recipe.agitation_time_s)))
     duty=agitated/duration if duration else 0.
     transfer=.2+.8*min(max(float(recipe.agitation),0.),1.5)*duty
-    return (solution['rate_per_minute']/60*solution['activity_remaining']*float(recipe.concentration)
+    concentration = float(recipe.concentration)
+    if 'concentration_order' in solution:
+        concentration = concentration ** solution['concentration_order']
+    return (solution['rate_per_minute']/60*solution['activity_remaining']*concentration
         *solution['q10']**((float(recipe.temperature_c)-solution['reference_temperature_c'])/10)*transfer)
 
 def solution_completion(solution,recipe):
@@ -34,6 +37,8 @@ def coupled_reaction_plan(solution,recipe,*,intervals=COUPLED_INTERVALS):
     if isinstance(intervals,bool) or not isinstance(intervals,int) or not 1<=intervals<=COUPLED_INTERVALS:
         raise ValueError('Coupled reaction intervals must be an integer from 1 to 8')
     from film_foundry.contracts.bath_solution import reaction_capability
+    if "action" not in solution or "action" not in solution.get("secondary", {}):
+        solution = validate_solution(solution)
     actions=(solution['action'],solution['secondary']['action'])
     rates={action:solution_rate_per_second(reaction_capability(solution,action),recipe) for action in actions}
     live=[action for action in actions if rates[action]>0]

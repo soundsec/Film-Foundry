@@ -99,6 +99,13 @@ def required_fields(key, names, complete):
             required.discard('light_leak_mask_path')
         else:
             required.discard('legacy_optical_artifacts')
+    # Complete 0.5.1 files predate these optional material and bath fields.
+    if key == 'film':
+        required -= {'base_density_role', 'halide_pattern', 'optical_evidence',
+                     'reaction_profile', 'recommended_develop_preset', 'recommended_ei',
+                     'stored_speed_remaining'}
+    elif key == 'chemistry':
+        required -= {'plating_silver_mg_l', 'plating_reducer_mmol_l', 'coating_program'}
     return required
 
 

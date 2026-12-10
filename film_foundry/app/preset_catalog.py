@@ -5,7 +5,20 @@ remain separate recipes: loading an old key must retain its original values.
 """
 from pathlib import Path
 
-CORE_FILM_PRESETS = frozenset({
+EXTERNAL_REVERSAL_PROCESSES = frozenset({
+    "k14_like_color_reversal", "k14m_like_color_reversal",
+    "k12_like_color_reversal", "selective_1938_like_color_reversal", "k14_ferricyanide_like",
+    "controlled_bleach_1935_like", "k11_like_color_reversal",
+})
+
+KODACHROME_LIKE_STOCKS = frozenset({
+    "kodachrome_1935_like", "kodachrome_1938_like", "kodachrome_type_f_like",
+    "kodachrome_professional_type_a_like", "kodachrome_ii_like", "kodachrome_x_like",
+    "kodachrome_25_like", "kodachrome_40_type_a_like", "kodachrome_64_like",
+    "kodachrome_64_remjet_like", "kodachrome_200_like",
+})
+
+CORE_FILM_PRESETS = (KODACHROME_LIKE_STOCKS - {"kodachrome_64_remjet_like"}) | frozenset({
     "clear_modern_negative",
     "warm_consumer_negative",
     "portrait_color_negative",
@@ -26,7 +39,7 @@ CORE_FILM_PRESETS = frozenset({
 })
 
 # Catalog placement only. The stock keeps its native color process for development.
-SPECIAL_FILM_PRESETS = frozenset({
+SPECIAL_FILM_PRESETS = KODACHROME_LIKE_STOCKS | frozenset({
     "cyan_shadow_warm_highlight_negative", "blue_highlight_negative", "red_rich_negative",
     "color_reversal_amber", "color_reversal_cobalt",
     "monochrome_ortho_negative", "monochrome_blue_sensitive_negative",
@@ -59,6 +72,7 @@ ARCHIVED_SCANNER_PRESETS = frozenset({
 # Four standard programs and one explicitly nonstandard negative-to-positive
 # process. Other useful baths are opt-in variants, not deleted recipes.
 CORE_DEVELOP_PRESETS = frozenset({
+    *EXTERNAL_REVERSAL_PROCESSES,
     "standard_color_negative", "standard_bw_negative",
     "standard_color_reversal", "standard_bw_reversal",
     "experimental_color_negative_clear_reversal",

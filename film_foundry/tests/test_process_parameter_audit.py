@@ -62,7 +62,7 @@ def test_parameter_cost_audit_reports_actual_branch_activation_and_baseline():
     assert report["parameters"]["baseline"]["active_branches"]["accident_maps"] == []
     assert report["parameters"]["light_leak"]["active_branches"]["has_light_leak_map"] is True
     assert "uneven_development" in report["parameters"]["uneven_development"]["active_branches"]["accident_maps"]
-    assert "silver_plating" in report["parameters"]["silver_plating"]["active_branches"]["accident_maps"]
+    assert report["parameters"]["silver_plating"]["active_branches"]["surface_silver_mg_m2"] > 0
     for result in report["parameters"].values():
         assert result["elapsed_seconds"]["median"] >= 0.0
         assert result["python_numpy_traced_peak_mib"]["median"] >= 0.0

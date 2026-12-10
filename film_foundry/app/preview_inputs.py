@@ -30,6 +30,9 @@ def preview_latent(latent, long_edge):
 
 def preview_medium(medium, long_edge):
     values = {}
+    if medium.bath_dyes and long_edge and 0 < long_edge < max(medium.frame_shape[:2]):
+        # Observation uses the resized optical master. Inventories stay on the original sampling grid.
+        values["bath_dyes"] = None
     for field in fields(medium):
         value = getattr(medium, field.name)
         if isinstance(value, np.ndarray) and value.size:

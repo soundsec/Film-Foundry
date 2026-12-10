@@ -41,7 +41,7 @@ def test_main_probe_and_matrix(desktop,tmp_path):
     height,width=data.density.shape[:2]
     np.testing.assert_array_equal(data.density_at(1,2,width,height),data.density[2,1])
     np.testing.assert_array_equal(data.exposure_at(1,2,width,height),data.log_exposure[2,1])
-    patch=data.density[0:5,0:5].mean(axis=(0,1))
+    patch=-np.log10(np.mean(10. ** -data.density[0:5,0:5].astype(np.float64), axis=(0,1)))
     np.testing.assert_allclose(data.density_at(2,2,width,height,5),patch)
     owner.film_probe.pins=[(.5,.5)]
     owner.film_probe.aperture.setCurrentIndex(1)

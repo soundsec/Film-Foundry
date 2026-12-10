@@ -823,6 +823,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         self.recipe_button=QtWidgets.QToolButton();self.recipe_button.setText(text('材料与配方','Material & recipe'))
         self.recipe_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         menu=QtWidgets.QMenu(self.recipe_button)
+        self.storage_action=menu.addAction(text('材料与药包保存批次…','Material and pod lots…'), self._edit_storage)
         self.save_recipe_action=menu.addAction(text('保存操作配方…','Save operation recipe…'),self.save_recipe_dialog)
         self.apply_recipe_action=menu.addAction(text('应用操作配方…','Apply operation recipe…'),self.apply_recipe_dialog)
         self.add_delivery_actions(menu)
@@ -830,7 +831,29 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         self.recipe_button.setMenu(menu);layout.addWidget(self.recipe_button)
         self.recipe_button.setToolTip(text('保存材料、身份及完整处理顺序；应用时从当前曝光来源重新形成。','Save material, random identity and ordered steps; apply to form a new material from the current exposure source.'))
 
+    def _edit_storage(self):
+        from dataclasses import asdict
+        from copy import deepcopy
+        from film_foundry.app.storage_targets import sheet_targets, sheet_bath_fields, resolve_targets
+        from film_foundry.ui.storage_lots_dialog import edit_lots
+        data = asdict(self.session.material_type(**self.material_values(baseline=True)))
+        stock_targets = sheet_targets(self.kind, data)
+        targets = dict(stock_targets)
+        editor_data = {**data, "baths": {}}
+        for op in self.session.module.OPERATION_FUNCTIONS:
+            fields = sheet_bath_fields(self.session.module, op, ("baths", op))
+            if fields:
+                controls = self.operation_controls.get(op, {})
+                editor_data["baths"][op] = {k: controls[k].value() for k in fields if k in controls}
+                targets[f"{self.kind} / {op} bath"] = fields
+        def validate(book):
+            self.session.material_type(**resolve_targets(deepcopy(data), stock_targets, book))
+        book = edit_lots(self, editor_data, targets, self.session.storage_book, validate)
+        if book is not None:
+            self.session.storage_book = book
+
     def _sync_recipe_actions(self):
+        self.storage_action.setEnabled(not self.busy)
         try:self.session.recipe();available=True
         except ValueError:available=False
         self.save_recipe_action.setEnabled(not self.busy and available)
@@ -977,6 +1000,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
     def restart(self,_approved=False):
         if not _approved:return self.replace_work(lambda:self.restart(True))
         previous=self.session;self.session=MaterialLabSession(self.kind)
+        self.session.storage_book=previous.storage_book
         if previous.image is not None:
             self.session.image=previous.image
             self.session.source_name=previous.source_name;self.session.source_path=previous.source_path

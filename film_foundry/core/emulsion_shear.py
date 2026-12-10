@@ -92,6 +92,8 @@ def transport_state(state,shift_pixels):
         original=shift(state.original_developability*before[...,None])
         state.original_developability=np.divide(original,coverage[...,None],out=np.zeros_like(original),where=coverage[...,None]>0)
     ledger=dict(state.emulsion_outside or {});silver=0.
+    if state.conditioned_silver is not None:
+        state.conditioned_silver = shift(state.conditioned_silver)
     for name in POOLS:
         pool=getattr(state,name)
         if pool is None:continue
@@ -100,6 +102,12 @@ def transport_state(state,shift_pixels):
         ledger[name]=ledger.get(name,0.)+outside
         if name in ('halide','metallic_silver','bleached_halide'):silver+=outside
         setattr(state,name,moved)
+    for key, pool in (state.bath_dyes or {}).items():
+        moved = shift(pool)
+        name = 'bath_dye_' + key
+        outside = max(0., float(pool.sum(dtype=np.float64) - moved.sum(dtype=np.float64)))
+        ledger[name] = ledger.get(name, 0.) + outside
+        state.bath_dyes[key] = moved
     state.developability=np.divide(latent,state.halide,out=np.zeros_like(latent),where=state.halide>0)
     np.clip(state.developability,0.,1.,out=state.developability)
     state.emulsion_coverage=coverage;state.emulsion_outside=ledger

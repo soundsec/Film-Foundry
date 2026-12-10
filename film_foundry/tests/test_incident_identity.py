@@ -97,6 +97,7 @@ def test_shared_bath_variation_and_density_defects_leave_frame_random_stream_ind
     b=_apply_process_variation(second,np.random.default_rng(99))
     assert a==b and asdict(first)==asdict(second)
     assert frame.random()==reference.random()
+    cfg.chemistry.legacy_optical_artifacts = True
     recipe=cfg.chemistry;recipe.chemical_stain=.7;recipe.silver_plating=.7;recipe.reticulation_strength=.7
     density=np.ones((60,90,3),np.float32)
     first=apply_density_accident_components(density,recipe,np.random.default_rng(2))

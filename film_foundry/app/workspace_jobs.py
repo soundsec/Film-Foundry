@@ -76,13 +76,13 @@ def apply_frame_settings(config, index, exposure_offset, actual_index=None):
     """Set exposure and frame numbering on a recipe owned by the current job."""
     from film_foundry.app.frame_batch import numbered_border
     config.film_border = numbered_border(config.film_border, index if actual_index is None else actual_index,
-                                         actual_slot=actual_index is not None)
+                                         actual_slot=actual_index is not None, patterned=config.film.halide_pattern is not None)
     config.exposure_ev += exposure_offset
 
 
 def numbered_photo_config(config,index,exposure_offset=0.):
     from film_foundry.app.frame_batch import needs_strip_index
-    if config.film_border.frame_number is None and not needs_strip_index(config.film_border) and not exposure_offset:
+    if config.film.halide_pattern is None and config.film_border.frame_number is None and not needs_strip_index(config.film_border) and not exposure_offset:
         return config
     result = deepcopy(config)
     apply_frame_settings(result,index,exposure_offset)

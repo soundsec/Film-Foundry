@@ -4,10 +4,36 @@ No scene pixels, result blending or secondary image-processing pipeline.
 Amounts are linear in material quantities; display RGB is not linear density.
 """
 from copy import deepcopy
+from dataclasses import replace
 import math
 import numpy as np
 from film_foundry.contracts.effect_intent import validate_effect_intent,EFFECTS
 from film_foundry.contracts.process_events import EVENT_MODEL_V5,EVENT_MODEL_V6,EVENT_MODEL_V7,EVENT_MODEL_V8,EVENT_MODEL_V9,EVENT_MODEL_V10,EVENT_MODEL_V11,EVENT_MODEL_V12,EVENT_MODEL_V13,EVENT_MODEL_V14,EVENT_MODEL_V15,EVENT_MODEL_V16,validate_process_events,validate_process_response
+
+
+def with_plating_bath(config):
+    """Bind the accident's applied liquid volume to its declared source solution."""
+    recipe = config.chemistry
+    if recipe.legacy_optical_artifacts or recipe.silver_plating <= 0 or recipe.plating_silver_mg_l == 0:
+        return config
+    prior = validate_process_events(recipe.process_events)
+    events = prior["events"] if prior else []
+    if any(event["kind"] == "silver_bath" for event in events):
+        return config
+    if recipe.program_key == "legacy_density":
+        raise ValueError("A finite silver bath requires a material-pool processing program")
+    event = {"kind": "silver_bath", "silver_mg_l": recipe.plating_silver_mg_l,
+             "solution_ml_m2": 100. * min(recipe.silver_plating, 1.),
+             "reducer_mmol_l": recipe.plating_reducer_mmol_l, "duration_s": 120.,
+             "temperature_c": recipe.temperature_c, "radius_mm": 0.}
+    model = prior["model"] if prior else EVENT_MODEL_V5
+    if not prior or "distribution_seed" in validate_process_events({"model": model, "events": [event]})["events"][0]:
+        from .incident_identity import local_incident_seed
+        roll_seed = recipe.incident_identity_seed if recipe.incident_identity_seed is not None else config.random_seed
+        seed = local_incident_seed(recipe, int(roll_seed or 0) % 2147483647)
+        event.update(distribution_seed=(seed + 37) % 2147483647, distribution_variation=1., distribution_scale_mm=2.)
+    operations = validate_process_events({"model": model, "events": [*events, event]})
+    return replace(config, chemistry=replace(recipe, process_events=operations))
 
 
 def compile_effect_intent(config,shape=(512,512)):
@@ -18,7 +44,7 @@ def compile_effect_intent(config,shape=(512,512)):
     audit={'intent':intent,'targets':{},'generated_events':[],'scope':'material_quantities_not_display_rgb'}
     if not intent['enabled'] or not any(intent['amounts'].values()):return result,audit
     if recipe.program_key=='legacy_density':raise ValueError('Process effect intent requires material-pool processing')
-    from film_foundry.core.process_operations import form_process_surface,control_grid,frame_extent,_footprint,source_bath_rows
+    from film_foundry.core.process_operations import form_process_surface,control_grid,frame_extent,_footprint,source_bath_rows,is_wet_source_bath
     from film_foundry.core.film_process.recipe import program_from_develop_recipe
     from film_foundry.core.media import is_monochrome_material
     program=program_from_develop_recipe(recipe,mode='bw_negative' if is_monochrome_material(result) else result.mode,material_process=result.film.medium_process)
@@ -63,7 +89,7 @@ def compile_effect_intent(config,shape=(512,512)):
     # Sample only the bounded pre-existing surface history, never a scene image.
     needs_history=amounts['silver_plating'] or amounts['reticulation_strength'] or amounts.get('dye_damage_strength',0.)
     _,history=form_process_surface(result,(32,32),np.random.default_rng(seed),program=program) if needs_history else (None,None)
-    wet_rows=[row for row in rows if row['action'] not in ('destroy_dye','activate_remaining_halide')]
+    wet_rows=[row for index,row in enumerate(rows) if is_wet_source_bath(rows,index,recipe.coating_program)]
     temperature=float(wet_rows[-1].get('temperature_c',recipe.temperature_c)) if wet_rows else float(recipe.temperature_c)
     wet=sum(float(row.get('time_min',recipe.time_min))*60 for row in wet_rows) or recipe.time_min*60
     wet+=sum(e['duration_s']+e['transfer_s'] for e in events if e['kind']=='dye_bath')

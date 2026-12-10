@@ -43,8 +43,22 @@ class DevelopedNegative:
     metadata: dict[str, Any] = field(default_factory=dict)
     spectral_medium: SpectralMedium | None = None
     process_surface: dict[str,np.ndarray] | None = None
+    non_imaging_pools: np.ndarray | None = None
+    bath_dyes: dict[str, np.ndarray] | None = None
+    colored_coupler_amounts: np.ndarray | None = None
 
     def __post_init__(self) -> None:
+        if self.colored_coupler_amounts is not None:
+            from .film_process.masking import declared_layers, validate_amounts
+            validate_amounts(self.colored_coupler_amounts, self.frame_shape[:2], declared_layers(self.metadata))
+        if self.bath_dyes is not None:
+            from .film_process.dye_archive import declaration, validate_pools
+            validate_pools(declaration(self), self.bath_dyes, self.frame_shape[:2])
+        if self.non_imaging_pools is not None:
+            from .film_process.non_imaging import validate_pools
+            specs = self.metadata.get("film_process_model", {}).get("non_imaging_layers", ())
+            validate_pools(self.non_imaging_pools, self.frame_shape[:2], specs)
+            self.non_imaging_pools.setflags(write=False)
         if self.process_surface is not None:
             from film_foundry.core.process_operations import validate_surface_fields
             self.process_surface=validate_surface_fields(self.process_surface)
@@ -203,6 +217,23 @@ def developed_medium_metadata(medium: DevelopedMedium) -> dict[str, Any]:
     if clear_base is not None:
         payload["clear_base_optical_density_rgb"] = [float(value) for value in clear_base]
     metadata = getattr(medium, "metadata", {})
+    inventory = metadata.get("film_process_model", {}).get("bath_dye_inventory")
+    if inventory:
+        for product in inventory["products"]:
+            payload["array_semantics"]["bath_dye_pool_" + product] = {
+                "axes": ["y", "x", "layer"], "layer_ids": inventory["layer_ids"],
+                "role": "remaining_bath_supplied_dye", "product": product, "read_only": True}
+    colored_layers = metadata.get("film_process_model", {}).get("colored_coupler_layers")
+    if colored_layers:
+        payload["array_semantics"]["colored_coupler_amounts"] = {
+            "axes": ["y", "x", "emulsion"], "layer_ids": [row["id"] for row in colored_layers],
+            "role": "remaining_incorporated_colored_coupler", "unit": "normalized_pool_unit", "read_only": True}
+    if metadata.get("film_process_model", {}).get("non_imaging_layers"):
+        payload["array_semantics"]["non_imaging_pools"] = {
+            "axes": ["y", "x", "non_imaging_layer", "component"],
+            "components": ["metallic_silver", "bleached_halide", "support_coverage"],
+            "silver_unit": "normalized_pool_unit", "uniform_grid": [1, 1],
+        }
     if isinstance(metadata, dict):
         from film_foundry.contracts.data_kernel import FORMED_FILM_REBATE_KEY
         rebate = metadata.get(FORMED_FILM_REBATE_KEY, metadata.get('developed_medium', {}).get(FORMED_FILM_REBATE_KEY))

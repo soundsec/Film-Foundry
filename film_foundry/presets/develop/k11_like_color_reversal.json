@@ -1,0 +1,47 @@
+{
+  "develop": {
+    "developer_name": "K-11-like selective reversal (white-light branch)",
+    "medium_process": "reversal",
+    "process_mode": "reversal",
+    "coating_program": {
+      "output_polarity": "positive",
+      "objects": {
+        "products": {
+          "cyan": [2.03903, 0.080983, 0.125341],
+          "magenta": [0.292892, 2.016781, 0.503543],
+          "yellow": [0.004448, 0.092408, 1.481759]
+        },
+        "working_baths": {
+          "first": {"action": "develop_silver"},
+          "cyan_developer": {"action": "develop_color", "product": "cyan", "equivalents_per_pixel": 3},
+          "yellow_developer": {"action": "develop_color", "product": "yellow", "equivalents_per_pixel": 3},
+          "magenta_developer": {"action": "develop_color", "product": "magenta", "equivalents_per_pixel": 3},
+          "bleach": {"action": "bleach_silver"},
+          "fix": {"action": "fix_halide"}
+        },
+        "lights": {"red": [76.8, 0.0, 0.0], "blue": [0.0, 0.0, 76.8], "white": [76.8, 76.8, 76.8]}
+      },
+      "sequence": [
+        {"bath": "first"},
+        {"light": "red", "side": "base"},
+        {"bath": "cyan_developer"},
+        {"light": "blue", "side": "emulsion"},
+        {"bath": "yellow_developer"},
+        {"light": "white", "side": "emulsion"},
+        {"bath": "magenta_developer"},
+        {"bath": "bleach"},
+        {"bath": "fix"}
+      ]
+    },
+    "process_events": {
+      "model": "film_process_events_v11",
+      "events": [
+        {"kind": "wash", "after_bath": 1, "duration_s": 30, "temperature_c": 20, "water_changes": 2},
+        {"kind": "wash", "after_bath": 3, "duration_s": 30, "temperature_c": 20, "water_changes": 2},
+        {"kind": "wash", "after_bath": 5, "duration_s": 30, "temperature_c": 20, "water_changes": 2},
+        {"kind": "wash", "after_bath": 7, "duration_s": 30, "temperature_c": 20, "water_changes": 2},
+        {"kind": "wash", "after_bath": 9, "duration_s": 30, "temperature_c": 20, "water_changes": 2}
+      ]
+    }
+  }
+}

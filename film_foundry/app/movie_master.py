@@ -171,6 +171,12 @@ def _save_optical(path,medium,config):
     payload = {key:np.asarray(getattr(medium,key),dtype=np.float32) for key in
         ('density_cmy','density_grain','optical_density_rgb')}
     metadata = developed_medium_metadata(medium)
+    from film_foundry.core.film_process.non_imaging import archive_fields
+    payload.update(archive_fields(medium))
+    from film_foundry.core.film_process.dye_archive import archive_fields as dye_archive_fields
+    payload.update(dye_archive_fields(medium))
+    from film_foundry.core.film_process.masking import archive_fields as mask_archive_fields
+    payload.update(mask_archive_fields(medium))
     if 'capture' in medium.metadata:
         metadata['capture'] = copy.deepcopy(medium.metadata['capture'])
     payload['developed_medium_metadata'] = np.asarray(json.dumps(metadata,ensure_ascii=False,allow_nan=False))

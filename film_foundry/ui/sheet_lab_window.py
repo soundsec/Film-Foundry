@@ -605,8 +605,9 @@ class SheetBatchWindow(SheetLabWindow):
             dialog=OutputDestinationDialog(text(f'已选 {len(self.paths)} 张',f'{len(self.paths)} images selected'),self.centralWidget(),details=batch_processing_details(self))
             present_inline_editor(self.centralWidget(),dialog,lambda:self.start_batch(dialog.directory))
             return
-        material=self._values(self.material_controls);definition=self.session.material_type(**material)
+        material=self.material_values();definition=self.session.material_type(**material)
         steps=[(op,{**params,**self._values(self.operation_controls.get(op,{}))}) for op,params in self.session.module.default_operations(definition)]
+        steps=[(op,self.session.bath_for_lot(op,params)) for op,params in steps]
         size=self.work_size.value();seed=int(self.seed.value());view=self.conditions()
         from film_foundry.app.workspace_jobs import process_material_photos
         from film_foundry.app.control import CancelFlag,WorkflowControl

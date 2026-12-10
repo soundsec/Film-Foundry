@@ -7,32 +7,38 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 from film_foundry.app.paths import preset_root
-from film_foundry.contracts.coating_stack import validate_stack
+from film_foundry.contracts.coating_stack import example_stack, validate_stack
 from film_foundry.model.config import FilmStockConfig
+from film_foundry.core.base_optics import base_and_mask_density, spectral_mask_present
 from film_foundry.contracts.spectral_exposure import make_historical_exposure_profile
 from film_foundry.contracts.process_events import validate_process_response
+from film_foundry.contracts.photochemistry import EVIDENCE_MODEL, validate_reaction_profile
+from film_foundry.contracts.carbon_backing import DEFAULTS_V2 as CARBON_BACKING_V2
 
 DESIGNS = {
-    'panchromatic': ('全色银像负片', 'Panchromatic silver negative'),
-    'orthochromatic': ('正色银像负片', 'Orthochromatic silver negative'),
-    'blue_sensitive': ('蓝敏银像负片', 'Blue-sensitive silver negative'),
+    'panchromatic': ('全色银盐黑白负片', 'Panchromatic silver B&W negative'),
+    'orthochromatic': ('正色银盐黑白负片', 'Orthochromatic silver B&W negative'),
+    'blue_sensitive': ('蓝敏银盐黑白负片', 'Blue-sensitive silver B&W negative'),
     'red_weighted_visible': ('红敏倾向黑白（可见光）', 'Red-weighted B&W (visible light)'),
     'document': ('高反差文献片', 'High-contrast document film'),
     'silver_reversal': ('银像黑白反转片', 'Silver B&W reversal'),
-    'chromogenic_mono': ('染料型黑白负片', 'Chromogenic monochrome negative'),
+    'chromogenic_mono': ('成色黑白负片', 'Chromogenic B&W negative'),
     'color_negative': ('彩色负片', 'Colour negative'),
-    'color_reversal': ('彩色反转片', 'Colour reversal'),
+    'color_reversal': ('彩色反转片', 'Colour reversal film'),
 }
 TRAITS = {
     'emulsion': {'standard':('标准乳剂','Standard emulsion'), 'soft':('易膨胀乳剂','Soft emulsion'), 'hardened':('较强硬化乳剂','Hardened emulsion')},
     'grain': {'standard':('标准颗粒','Standard grain'), 'fine':('细颗粒','Fine grain'), 'coarse':('粗颗粒','Coarse grain')},
-    'support': {'native':('原生片基','Native support'), 'clear':('中性透明片基','Neutral clear support'), 'blue':('蓝调透明片基','Blue-tinted support')},
-    'backing': {'standard':('标准防光晕','Standard antihalation'), 'strong':('强防光晕附加层','Strong antihalation layer'), 'absent':('无防光晕附加层','No antihalation layer')},
+    'support': {'native':('原生片基','Native support'), 'clear':('中性透明片基','Neutral clear support'), 'blue':('蓝调透明片基','Blue-tinted support'),
+                'custom':('自定义透射颜色','Custom transmission colour')},
+    'backing': {'standard':('标准防光晕','Standard antihalation'), 'strong':('强防光晕附加层','Strong antihalation layer'),
+                'remjet':('可去除碳背层（Remjet）','Removable carbon backing (remjet)'), 'absent':('无防光晕附加层','No antihalation layer')},
     'age': {'fresh':('新鲜材料','Fresh material'), 'aged':('老化材料','Aged material')},
 }
 
 def compose_material(config, design, *, emulsion='standard', grain='standard',
-                     support='native', backing='standard', age='fresh'):
+                     support='native', backing='standard', age='fresh', support_density_rgb=None,
+                     custom_coatings=False):
     """Replace material only, preserving selected chemistry/observer/resources.
 
     A monochrome chromogenic material uses three identical sensitivity/dye
@@ -43,12 +49,27 @@ def compose_material(config, design, *, emulsion='standard', grain='standard',
     selections=dict(emulsion=emulsion,grain=grain,support=support,backing=backing,age=age)
     for axis,value in selections.items():
         if value not in TRAITS[axis]:raise ValueError(f'Unknown {axis} trait')
+    if support == 'custom':
+        if (not isinstance(support_density_rgb, (list, tuple)) or len(support_density_rgb) != 3 or
+                any(type(v) not in (int, float) or not 0 <= v <= 32 for v in support_density_rgb)):
+            raise ValueError('Custom support requires three RGB optical densities between 0 and 32')
+    elif support_density_rgb is not None:
+        raise ValueError('Select custom support to supply RGB optical densities')
     result=deepcopy(config);film=FilmStockConfig(name=DESIGNS[design][1])
     mono=design not in ('color_negative','color_reversal','chromogenic_mono')
     monochrome_image=mono or design=='chromogenic_mono'
     reversal=design in ('silver_reversal','color_reversal')
     film.color_process='monochrome' if mono else 'color'
     if design=='chromogenic_mono':film.color_process='chromogenic_monochrome'
+    film.reaction_profile = validate_reaction_profile({
+        "model": EVIDENCE_MODEL,
+        "composition": {
+            "sensitive_phase": "silver_halide",
+            "incorporated_couplers": "absent" if mono else "present",
+            "basis": "design",
+            "source": f"Film Foundry material design: {design} ({film.color_process})",
+        },
+    })
     film.medium_process='reversal' if mono and reversal else 'slide' if reversal else 'negative'
     film.image_polarity='positive' if reversal else 'negative'
     if monochrome_image:
@@ -82,12 +103,18 @@ def compose_material(config, design, *, emulsion='standard', grain='standard',
         film.grain_density_correlation_radius*=radius
     if support!='native':
         base=(.035,)*3 if support=='clear' else (.09,.055,.025)
+        if support == 'custom':
+            base = tuple(float(v) for v in support_density_rgb)
         # Keep a chromogenic colour mask separate from the support change.
-        mask=tuple(max(0.,v-floor) for v,floor in zip(film.film_base_density_rgb,film.clear_support_density_rgb))
+        _, mask = base_and_mask_density(film)
+        film.base_density_role = "support_and_mask" if any(mask) or spectral_mask_present(film.spectral_material_profile) else "support_only"
         film.clear_support_density_rgb=base
         film.film_base_density_rgb=tuple(a+b for a,b in zip(base,mask))
     if backing=='strong':
         film.halation_strength=.025;film.auxiliary_layer_amount=1.;film.auxiliary_layer_density_rgb=(.35,)*3
+    elif backing=='remjet':
+        film.carbon_backing = dict(CARBON_BACKING_V2)
+        film.auxiliary_layer_amount = 0.
     elif backing=='absent':
         film.halation_strength=.32;film.auxiliary_layer_amount=0.;film.auxiliary_layer_density_rgb=(0.,)*3
     if age=='aged':film.material_degradation=.55
@@ -95,7 +122,9 @@ def compose_material(config, design, *, emulsion='standard', grain='standard',
     # bundled stock. Other designs specify only a whole-film response.
     structures = {'color_negative': 'clear_modern_negative', 'color_reversal': 'color_reversal_transparency',
                   'panchromatic': 'monochrome_fine_negative', 'silver_reversal': 'monochrome_reversal_transparency'}
-    if design in structures:
+    if custom_coatings:
+        film.coating_stack = example_stack(monochrome=mono)
+    elif design in structures:
         source = preset_root() / 'film' / (structures[design] + '.json')
         film.coating_stack = validate_stack(json.loads(source.read_bytes())['film']['coating_stack'])
     result.film=film;result.mode='bw_negative' if mono else 'color_negative'

@@ -1,5 +1,11 @@
 # Changelog
 
+### Windows 0.5.2 (candidate)
+
+- Choose from 11 stocks in the Kodachrome-like family. Expose at the recommended EI and compare seven process recipes, including K-11, K-12, K-14 and K-14M.
+- Record storage intervals and conditions for film and solutions, then track each split bottle separately. Saved work restores its lot history. Hardener and developing-agent activity are tracked separately.
+- Silver-deposition recipes now specify silver concentration and reducing equivalents. Older files retain their deposition setting. Zero silver concentration or zero reducing equivalents yields no new surface silver.
+
 <a id="patch051021"></a>
 
 ### Windows 0.5.1

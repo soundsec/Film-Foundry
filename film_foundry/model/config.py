@@ -46,6 +46,18 @@ def _unversioned_monochrome_exposure(film):
 
 def portable_film_parameters(parameters):
     """Omit the version when older readers already imply the same behaviour."""
+    if parameters.get("recommended_ei") is None and "recommended_ei" in parameters:
+        parameters = {k: v for k, v in parameters.items() if k != "recommended_ei"}
+    if parameters.get("recommended_develop_preset") is None and "recommended_develop_preset" in parameters:
+        parameters = {k: v for k, v in parameters.items() if k != "recommended_develop_preset"}
+    if parameters.get("base_density_role") is None and "base_density_role" in parameters:
+        parameters = {k: v for k, v in parameters.items() if k != "base_density_role"}
+    if "optical_evidence" in parameters and parameters["optical_evidence"] is None:
+        parameters = {k: v for k, v in parameters.items() if k != "optical_evidence"}
+    if "reaction_profile" in parameters and parameters["reaction_profile"] is None:
+        parameters = {k: v for k, v in parameters.items() if k != "reaction_profile"}
+    if parameters.get("halide_pattern") is None and "halide_pattern" in parameters:
+        parameters = {k: v for k, v in parameters.items() if k != "halide_pattern"}
     if parameters.get("coating_stack") is None:
         parameters = {k: v for k, v in parameters.items() if k != "coating_stack"}
     elif "independent_grain" in parameters["coating_stack"]:
@@ -140,13 +152,19 @@ class FilmStockConfig:
     """胶片本体属性。"""
 
     name: str = "Generic Color Negative"
+    recommended_develop_preset: str | None = field(default=None, kw_only=True)
+    recommended_ei: float | None = field(default=None, kw_only=True)
     process_response: dict[str, object] | None = None
+    reaction_profile: dict[str, object] | None = field(default=None, kw_only=True)
+    optical_evidence: list[dict] | None = field(default=None, kw_only=True)
     carbon_backing: dict[str, object] | None = field(default=None, kw_only=True)
     coating_stack: dict | None = field(default=None, kw_only=True)
+    halide_pattern: dict | None = field(default=None, kw_only=True)
     emulsion_integrity: dict[str, object] | None = field(default=None, kw_only=True)
     chemical_fog_susceptibility: float = field(default=1.0, kw_only=True)
     time_response: dict[str, object] | None = field(default=None, kw_only=True)
     storage_history: dict[str, object] | None = field(default=None, kw_only=True)
+    stored_speed_remaining: float = field(default=1., kw_only=True)
     reciprocity_response: dict[str, object] | None = field(default=None, kw_only=True)
     medium_family: str = "film"
     medium_process: str = "negative"
@@ -162,6 +180,13 @@ class FilmStockConfig:
     # Optional exposure-only spectra. Dye optics and scan remain independent.
     spectral_exposure_profile: SpectralExposureProfile | None = None
     spectral_material_profile: SpectralMaterialProfile | None = None
+
+    @property
+    def recommended_capture_ev(self):
+        """Camera EV for a registered stock in FF's EI 64 reference exposure system."""
+        if self.recommended_ei is None:
+            return None
+        return math.log2(64.) - math.log2(self.recommended_ei)
 
     @property
     def ordered_coatings(self):
@@ -194,9 +219,19 @@ class FilmStockConfig:
         return validate_stack(self.coating_stack)
 
     def __post_init__(self) -> None:
+        if type(self.stored_speed_remaining) not in (int, float) or not 0 <= self.stored_speed_remaining <= 1:
+            raise ValueError("Stored sensitivity must be in [0, 1]")
+        if self.recommended_ei is not None and (type(self.recommended_ei) not in (int, float)
+                or not math.isfinite(self.recommended_ei) or self.recommended_ei <= 0):
+            raise ValueError("recommended_ei must be a finite positive exposure index")
         validate_monochrome_exposure_model(self.monochrome_exposure_model)
         from film_foundry.contracts.coating_stack import validate_stack
         self.coating_stack = validate_stack(self.coating_stack)
+        if self.optical_evidence is not None:
+            from film_foundry.contracts.optical_evidence import validate_evidence
+            self.optical_evidence = validate_evidence(self.optical_evidence)
+        from film_foundry.contracts.roll_coating import validate_halide_pattern
+        self.halide_pattern = validate_halide_pattern(self.halide_pattern)
         if self.spectral_material_profile is not None:
             self.spectral_material_profile = SpectralMaterialProfile.from_value(self.spectral_material_profile)
         if self.spectral_exposure_profile is not None:
@@ -322,6 +357,7 @@ class FilmStockConfig:
     # base density is still authoritative.
     film_base_density_rgb: Vector3 = (0.18, 0.55, 0.85)
     clear_support_density_rgb: Vector3 = (0.03, 0.03, 0.035)
+    base_density_role: str | None = None  # support_only or support_and_mask; absent uses the legacy stock convention.
     experimental_mask_bleach_susceptibility: float = 1.0
     experimental_mask_bleach_dye_damage: float = 0.16
     # Reduced RGB optical-density tendency of silver halide left by incomplete
@@ -418,6 +454,8 @@ class DevelopRecipeConfig:
     process_mode: str = "normal_negative"
     program_key: str = "auto"
     process_steps: tuple[dict[str, object], ...] | None = None
+    coating_program: dict | None = field(default=None, kw_only=True)
+
     bath_overrides: tuple[dict[str, object], ...] | None = None
     process_events: dict[str, object] | None = None
     effect_intent: dict[str, object] | None = None
@@ -441,6 +479,8 @@ class DevelopRecipeConfig:
     # processing or monobath chemistry. This is distinct from bleach bypass:
     # it adds a deposit instead of retaining the developed image silver pool.
     silver_plating: float = 0.0
+    plating_silver_mg_l: float = field(default=0.0, kw_only=True)
+    plating_reducer_mmol_l: float = field(default=1.0, kw_only=True)
     legacy_optical_artifacts: bool = field(default=False, kw_only=True)
     # ``auto`` preserves the historical local-edge sampler. Explicit built-in
     # templates still create additional exposure before latent formation; they
@@ -519,6 +559,10 @@ class DevelopRecipeConfig:
     process_layer_balance: Vector3 = (1.0, 1.0, 1.0)
     exposure_occlusion_insect_shape: dict | None = None
     exposure_occlusion_insect_size: str = 'normal'
+
+    @property
+    def uses_automatic_program(self):
+        return self.program_key == "auto" and self.process_steps is None and self.coating_program is None
 
 
 # Legacy alias for older presets/tests. New code should use DevelopRecipeConfig;
@@ -901,6 +945,11 @@ class DarkroomConfig:
     def develop(self, value: DevelopRecipeConfig) -> None:
         self.chemistry = value
 
+    @property
+    def wet_light_requires_layers(self):
+        program = self.chemistry.coating_program
+        return bool(program and any("light" in step for step in program["sequence"]))
+
     def formation_film(self, *, frozen_mode=None):
         """Bind task choices to a private film for the existing numerical operators."""
         from film_foundry.contracts.coating_stack import validate_stack
@@ -908,10 +957,19 @@ class DarkroomConfig:
         if type(settings.layered_response) is not bool or type(settings.independent_coating_grain) is not bool:
             raise ValueError("Coating response and grain switches must be boolean")
         stack = validate_stack(self.film.coating_stack)
+        wet_light = self.wet_light_requires_layers
+        if wet_light and (not stack or stack.get("exposure_basis", "physical") != "physical" or frozen_mode == "reduced"):
+            raise ValueError("Wet re-exposure requires a physical coating stack and a latent exposed by coating")
         if stack is None:
             return self.film
         ordered = (settings.layered_response and self.film.supports_ordered_coatings
                    if frozen_mode is None else frozen_mode == "ordered")
+        from film_foundry.contracts.coating_stack import has_masking_couplers
+        if has_masking_couplers(stack):
+            if frozen_mode == "reduced":
+                raise ValueError("A layer-colored coupler requires a physical coating inventory")
+            ordered = True
+        ordered = ordered or wet_light
         stack["mode"] = "ordered" if ordered else "reduced"
         stack.pop("independent_grain", None)
         if ordered and settings.independent_coating_grain:
@@ -936,9 +994,14 @@ class DarkroomConfig:
         # A fresh stock can use its RGB sensitivity matrix without a spectrum.
         film_data.setdefault("monochrome_exposure_model", _unversioned_monochrome_exposure(film_data))
         chemistry_data = section("chemistry")
+        chemistry_data.update(section("develop"))
+        for key, upper in (("plating_silver_mg_l", 10000), ("plating_reducer_mmol_l", 100)):
+            if key in chemistry_data:
+                value = chemistry_data[key]
+                if type(value) not in (int, float) or not 0 <= value <= upper:
+                    raise ValueError(f"{key} must be between 0 and {upper}")
         if type(chemistry_data.get("legacy_optical_artifacts", False)) is not bool:
             raise ValueError("legacy_optical_artifacts must be a boolean")
-        chemistry_data.update(section("develop"))
         from film_foundry.contracts.insect_silhouette import insect_scale
         insect_scale(chemistry_data.get('exposure_occlusion_insect_size', 'normal'))
         if chemistry_data.get('exposure_occlusion_insect_shape') is not None:
@@ -957,6 +1020,9 @@ class DarkroomConfig:
             from film_foundry.contracts.effect_intent import validate_effect_intent
             chemistry_data['effect_intent']=validate_effect_intent(chemistry_data['effect_intent'])
         if film_data.get('process_response') is not None:film_data['process_response']=validate_process_response(film_data['process_response'])
+        if film_data.get('reaction_profile') is not None:
+            from film_foundry.contracts.photochemistry import validate_reaction_profile
+            film_data['reaction_profile'] = validate_reaction_profile(film_data['reaction_profile'])
         from film_foundry.contracts.carbon_backing import validate_carbon_backing
         if film_data.get('carbon_backing') is not None:film_data['carbon_backing']=validate_carbon_backing(film_data['carbon_backing'])
         from film_foundry.contracts.emulsion_integrity import validate_emulsion_integrity
@@ -1301,10 +1367,14 @@ class DarkroomConfig:
         control_mode=str(data.get('process_control_mode','normal'))
         if control_mode not in ('normal','expected','principle'):
             raise ValueError('Unknown process_control_mode')
+        chemistry = ChemistryConfig(**chemistry_data)
+        if chemistry.coating_program is not None:
+            from film_foundry.core.film_process.coating_program import recipe_program
+            recipe_program(chemistry)
         return cls(
             film=FilmStockConfig(**film_data),
             exposure=ExposureConfig(**exposure_data),
-            chemistry=ChemistryConfig(**chemistry_data),
+            chemistry=chemistry,
             scanner=ScannerConfig(**scanner_data),
             look=LookAdjustConfig(**look_data),
             output=OutputConfig(**output_data),

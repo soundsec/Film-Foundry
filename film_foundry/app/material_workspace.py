@@ -45,6 +45,7 @@ def _json_copy(value):
 def snapshot_document(session,draft,*,title='',batch_paths=None):
     """Capture stable references while its frontend has no operation running."""
     current=copy(session)
+    current.storage_book=deepcopy(session.storage_book)
     current.source_info=deepcopy(session.source_info)
     current.scan_adjustments=deepcopy(session.scan_adjustments)
     current.optical_reference=session.optical_source_reference()
@@ -117,6 +118,9 @@ def save_material_workspace(path,documents,*,active=0,formation_precision=None):
     with atomic_output_directory(target) as staging:
         for index,document in enumerate(documents):
             session=document.session
+            if session.storage_book is not None:
+                from .storage_book import validate_book
+                validate_book(session.storage_book)
             if session.kind not in FAMILIES:raise ValueError('Unknown material family')
             directory=staging/f'doc_{index:03}';directory.mkdir()
             draft=deepcopy(document.draft);sources=[];batch_paths=None
@@ -144,6 +148,7 @@ def save_material_workspace(path,documents,*,active=0,formation_precision=None):
                 atomic_savez(directory/'exposure.npz',compression_level=1,parallel_compression=thread_count()>1,durable=True,image=session.image)
             reference=session.optical_source_reference()
             manifest['documents'].append({'family':session.kind,'title':document.title,'draft':draft,
+                **({'storage_book': session.storage_book} if session.storage_book else {}),
                 'batch_paths':batch_paths,'sources':sources,
                 'formation':formation is not None,'exposure':session.image is not None,
                 'source_name':session.source_name,'source_path':session.source_path,'source_info':session.source_info,'scan_adjustments':session.scan_adjustments,'storage_precision':session.storage_precision,
@@ -161,6 +166,9 @@ def load_material_workspace(path):
     documents=[]
     for index,entry in enumerate(manifest['documents']):
         directory=root/f'doc_{index:03}';session=MaterialLabSession(entry['family'])
+        if 'storage_book' in entry:
+            from .storage_book import validate_book
+            session.storage_book=validate_book(entry['storage_book'])
         if entry['formation']:session.load(directory/'formation.npz')
         if entry['exposure']:
             with np.load(directory/'exposure.npz',allow_pickle=False) as archive:image=archive['image']

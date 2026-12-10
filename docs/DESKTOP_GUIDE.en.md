@@ -122,7 +122,9 @@ python -m film_foundry.app.cli separations scene.jpg --seed 19 --output Tricolou
 python -m film_foundry.app.cli separations red.darkroom_negative.npz green.darkroom_negative.npz blue.darkroom_negative.npz --red-offset 2 0 --output Registered
 ```
 
-> **Model scope**: The matched RED 125 recipe fits neutral RGB density to the published 135 C41 wedge ([manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf), 18% gray at ~0.50 D net red density, holding the final reading above $\log_{10} H \approx 3.86$), with estimated blue cross-sensitivity and grain. Lens filters use visible-light linear RGB transmittances and do not model vendor filter spectra, UV, or IR.
+> To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
+
+**Model scope**: The matched RED 125 recipe fits neutral RGB density to the published 135 C41 wedge ([manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf), 18% gray at ~0.50 D net red density, holding the final reading above $\log_{10} H \approx 3.86$), with estimated blue cross-sensitivity and grain. Lens filters use visible-light linear RGB transmittances and do not model vendor filter spectra, UV, or IR.
 
 <a id="coatings"></a>
 
@@ -137,6 +139,8 @@ New film workspaces start with the stock’s effective response. For stocks with
 3. Enable grain during development, then compare **Independent grain per coating** off and on. By default, color film combines a shared texture with fluctuations per color record. Independent grain forms a texture from each emulsion’s retained dye or silver and costs more as layer count increases. A saved layered latent can be developed again with either grain setting. Its exposure records stay fixed.
 
 The work recipe stores the two processing choices. The material stores the layer order and properties and can be edited while using effective records. [See the spectral and grain comparisons](SHOWCASE.en.md#coatings).
+
+To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
 
 **Model scope**
 
@@ -254,6 +258,16 @@ Under **Materials & presets → Preset library**, you can search and filter mate
 <a id="presets"></a>
 
 ## Material, Development, and Scanner Catalog
+
+### Trying the Kodachrome-like stocks and tracking lots
+
+Select a Kodachrome-like stock to see its recommended EI and process. To compare 25, 64 and 200, use the same photo, expose at each stock’s recommended EI, develop with its recommended process and use the same neutral scan for all three. To compare baths, expose once and develop the saved latent image with each recipe.
+
+In the storage lots dialog, record the starting date, storage conditions and interval for the material or solution. When splitting a bottle, create a child lot and record each bottle’s subsequent history separately. Reopen the saved work to continue from the last recorded interval.
+
+To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
+
+**Model scope**　The family models mechanisms described for the historical stocks and processes. Product-specific color and density responses await independent calibration.
 
 Desktop and mobile share **17 everyday film stocks**. The desktop workbench also offers **5 daily development programs**, **5 daily scanner presets**, and **32 presets** across seven non-film material families. Enable **Show more film variants / style variants / bath recipes** for all 22 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
 

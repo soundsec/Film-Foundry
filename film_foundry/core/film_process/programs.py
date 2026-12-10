@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from film_foundry.core.film_process.operators import (
+from film_foundry.core.film_process.program_model import (
     FilmProcessAction,
     FilmProcessProgram,
     FilmProcessStep,

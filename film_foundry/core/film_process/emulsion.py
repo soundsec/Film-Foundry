@@ -16,6 +16,8 @@ def remove_emulsion(state,target):
     ratio=np.divide(target,before,out=np.ones_like(target),where=before>0)
     np.clip(ratio,0.,1.,out=ratio)
     retained_fraction=ratio[...,None]
+    if state.conditioned_silver is not None:
+        state.conditioned_silver *= retained_fraction
     if state.formation_history is not None:
         for value in state.formation_history.values(): value *= retained_fraction
     ledger=dict(state.emulsion_removed or {});silver=0.
@@ -28,6 +30,11 @@ def remove_emulsion(state,target):
         removed=pool-remaining;pool[:]=remaining
         amount=float(np.sum(removed,dtype=np.float64));ledger[name]=ledger.get(name,0.)+amount
         if name in ('halide','metallic_silver','bleached_halide'):silver+=amount
+    for key, pool in (state.bath_dyes or {}).items():
+        retained = pool * retained_fraction
+        name = 'bath_dye_' + key
+        ledger[name] = ledger.get(name, 0.) + float(np.sum(pool - retained, dtype=np.float64))
+        pool[:] = retained
     state.emulsion_coverage=target.copy();state.emulsion_removed=ledger
     # Activation is a fraction of the remaining halide, not another mass pool.
     state.developability[state.halide<=0]=0.
@@ -44,4 +51,7 @@ Zero-coverage pixels have no recoverable image source.
     for name in POOLS:
         pool=getattr(state,name)
         if pool is not None:setattr(source,name,np.divide(pool,coverage,out=np.zeros_like(pool),where=coverage>0))
+    if state.bath_dyes:
+        source.bath_dyes = {key: np.divide(pool, coverage, out=np.zeros_like(pool), where=coverage>0)
+                            for key, pool in state.bath_dyes.items()}
     return source

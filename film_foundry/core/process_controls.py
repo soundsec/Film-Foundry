@@ -5,7 +5,7 @@ from film_foundry.contracts.process_steps import validate_process_steps,validate
 
 RAW_CONDITIONS=('time_min','temperature_c','concentration','agitation','agitation_time_s','developer_exhaustion','fixer_exhaustion','bath_transfer_s')
 RAW_CHEMISTRY=('developer_type','fixer_type')
-BATH_ACTIONS=('develop_silver','develop_color','activate_remaining_halide','bleach_silver','fix_halide','remove_silver','remove_auxiliary','bleach_mask_dye')
+BATH_ACTIONS=('develop_silver','develop_color','activate_remaining_halide','bleach_silver','fix_halide','remove_silver','remove_auxiliary','bleach_mask_dye','condition_silver','rehalogenate_and_bleach_dye')
 
 
 def condition_driven_config(config):
@@ -18,6 +18,11 @@ def condition_driven_config(config):
     if old.program_key=='legacy_density':raise ValueError('Roll darkroom requires a material process program')
     recipe=DevelopRecipeConfig()
     recipe.legacy_optical_artifacts = old.legacy_optical_artifacts
+    recipe.coating_program = deepcopy(old.coating_program)
+    if old.coating_program is not None:
+        recipe.developer_name = old.developer_name
+        recipe.fixer_name = old.fixer_name
+        recipe.medium_process = old.medium_process
     from film_foundry.contracts.process_events import validate_process_events
     recipe.process_events=validate_process_events(old.process_events)
     from film_foundry.contracts.effect_intent import validate_effect_intent
@@ -48,7 +53,7 @@ def condition_driven_config(config):
             if row['action'] not in BATH_ACTIONS:raise ValueError('Direct dye-damage commands are not bath conditions')
             check_chemistry(row)
             bath={name:deepcopy(getattr(recipe,name)) for name in (*RAW_CONDITIONS,*RAW_CHEMISTRY)}
-            bath.update({k:deepcopy(v) for k,v in row.items() if k in {'action','label','solution',*RAW_CONDITIONS,*RAW_CHEMISTRY}})
+            bath.update({k:deepcopy(v) for k,v in row.items() if k in {'action','label','solution','front_depth',*RAW_CONDITIONS,*RAW_CHEMISTRY}})
             rows.append(bath)
         recipe.process_steps=validate_process_steps(rows)
         # Retain the legacy aggregate and auxiliary environment. The current

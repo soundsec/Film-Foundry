@@ -65,14 +65,24 @@ def process(fields, material, event, contact, *, front_owned=None, coverage=None
     if event['kind'] == 'backing_condition':
         dose = material['softening_l_g_s']*event['alkalinity_g_l']*duration*thermal
         soft += (1-soft)*(-np.expm1(-dose*contact))
-        return
+        return {'binder_softened_fraction': float(np.mean(soft, dtype=np.float64))}
     bound, loose, front, removed = (fields[key] for key in FIELDS[:4])
     dose = duration*thermal
     movement = event['agitation']+event['back_rubbing']
     released = bound*(-np.expm1(-material['detachment_rate_s']*dose*movement*
                               (.02+.98*soft)*contact))
     bound -= released
-    loose += released
+    back_detached = float(np.mean(released, dtype=np.float64))
+    pickup_fraction = event.get('brush_collection_fraction', 0.)
+    brush_collected = 0.
+    if pickup_fraction and event['back_rubbing']:
+        # Detachment hazards add. Only the share detached by rubbing encounters the brush.
+        collected = released * (pickup_fraction * event['back_rubbing'] / movement)
+        brush_collected = float(np.mean(collected, dtype=np.float64))
+        removed += collected
+        loose += released - collected
+    else:
+        loose += released
     released = front*(-np.expm1(-material['front_removal_rate_s']*dose*
                                 event['front_rubbing']*contact))
     if front_owned is not None:
@@ -85,20 +95,32 @@ def process(fields, material, event, contact, *, front_owned=None, coverage=None
     discharged = loose*exchange
     loose -= discharged
     removed += discharged
+    transfer = {
+        'back_detached': back_detached,
+        'front_lifted': float(np.mean(released, dtype=np.float64)),
+        'water_discharged': float(np.mean(discharged, dtype=np.float64)),
+        'front_redeposited': 0.,
+    }
+    report = {'carbon_transfer_mg_m2': transfer}
+    if pickup_fraction:
+        transfer['brush_collected'] = brush_collected
     # Only mobile particles in the contacted area can travel to the front.
     # Normalize by contacted area: spreading cannot create or lose carbon.
     if duration == 0 or event['agitation'] == 0 or not np.any(contact):
-        return
+        return report
     accessible = loose*contact*(-math.expm1(-duration*event['agitation']/10.))
     amount = float(np.mean(accessible, dtype=np.float64))
     if amount <= 0:
-        return
+        return report
     loose -= accessible
     suspension = contact*(amount/float(np.mean(contact, dtype=np.float64)))
     attach = -math.expm1(-material['redeposition_rate_s']*dose*event['emulsion_contact'])
-    front += suspension*attach
-    if front_owned is not None:front_owned+=suspension*attach*coverage
+    deposit = suspension*attach
+    front += deposit
+    if front_owned is not None:front_owned+=deposit*coverage
     loose += suspension*(1-attach)
+    transfer['front_redeposited'] = float(np.mean(deposit, dtype=np.float64))
+    return report
 
 
 def ordinary_wash(fields, fraction):
@@ -107,6 +129,7 @@ def ordinary_wash(fields, fraction):
     removed = loose*fraction
     loose -= removed
     fields['backing_removed_mg_m2'] += removed
+    return float(np.mean(removed, dtype=np.float64))
 
 
 def balance(fields, material):
@@ -117,3 +140,14 @@ def balance(fields, material):
 
 def optical_mass(fields):
     return fields['backing_bound_mg_m2']+fields['backing_loose_mg_m2']+fields['backing_front_mg_m2']
+
+
+def incident_density(fields, material, side):
+    """Single wet pass. Mobile carbon stays with the back until it redeposits or drains."""
+    if side == "base":
+        mass = fields["backing_bound_mg_m2"] + fields["backing_loose_mg_m2"]
+    elif side == "emulsion":
+        mass = fields["backing_front_mg_m2"]
+    else:
+        raise ValueError("Unknown incident side")
+    return mass * material["density_per_mg_m2"]

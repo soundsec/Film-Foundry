@@ -57,6 +57,8 @@ DEVELOP_RECIPE_SCALAR_FIELDS = (
     "compensation",
     "silver_retention",
     "silver_plating",
+    "plating_silver_mg_l",
+    "plating_reducer_mmol_l",
     "light_leak_strength",
     "light_leak_center_x",
     "light_leak_center_y",
@@ -416,6 +418,8 @@ class DevelopProcessEditor:
             "compensation": ui.FloatValue(value=0.0),
             "silver_retention": ui.FloatValue(value=0.0),
             "silver_plating": ui.FloatValue(value=0.0),
+            "plating_silver_mg_l": ui.FloatValue(value=0.0),
+            "plating_reducer_mmol_l": ui.FloatValue(value=1.0),
             "light_leak_strength": ui.FloatValue(value=0.0),
             "light_leak_center_x": ui.FloatValue(value=0.5),
             "light_leak_center_y": ui.FloatValue(value=0.5),
@@ -533,6 +537,8 @@ class DevelopProcessEditor:
         row = self._slider(controls, "定影疲劳 / 清除失败", "fixer_exhaustion", 0.0, 1.0, row)
         row = self._slider(controls, "留银（降低漂白去银）", "silver_retention", 0.0, 1.0, row)
         row = self._slider(controls, "表面镀银 / 银沉积事故", "silver_plating", 0.0, 1.0, row)
+        row = self._slider(controls, local_text("沉积浴银浓度 (mg/L)", "Plating bath silver (mg/L)"), "plating_silver_mg_l", 0., 10000., row)
+        row = self._slider(controls, local_text("还原当量 (mmol/L)", "Reducing equivalents (mmol/L)"), "plating_reducer_mmol_l", 0., 100., row)
         row = self._section(controls,local_text('漏光与曝光遮挡','Light leaks and exposure obstruction'),row)
         row = self._combo(
             controls,
@@ -599,7 +605,7 @@ class DevelopProcessEditor:
         row = self._slider(controls, "反转激活完成度", "reversal_activation", 0.0, 1.0, row)
         row = self._slider(controls, "首次银像移除（黑白反转）", "first_silver_removal", 0.0, 1.0, row)
         row = self._slider(controls, "金属银漂白完成度", "silver_bleach_completion", 0.0, 1.0, row)
-        row = self._slider(controls, "实验性色罩 / 染料漂白", "mask_bleach_completion", 0.0, 1.0, row)
+        row = self._slider(controls, "有色成色剂漂白（实验）", "mask_bleach_completion", 0.0, 1.0, row)
         row = self._slider(controls, "卤化银定影完成度", "halide_fixing_completion", 0.0, 1.0, row)
         row = self._slider(controls, "染料偶合效率", "dye_coupling_efficiency", 0.0, 1.5, row)
         row = self._slider(controls, "附加层去除能力", "auxiliary_removal", 0.0, 1.0, row)

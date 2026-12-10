@@ -89,9 +89,10 @@ def final_pool_amounts(final, out=None):
     if final.bleached_halide is not None:
         result[..., 5] = np.mean(final.bleached_halide, axis=-1)
     result[..., 6] = 1
-    result[..., 7] = final.masking_coupler_remaining
+    uniform_mask = final.masking_coupler_remaining if final.colored_coupler_amounts is None else 0.
+    result[..., 7] = uniform_mask
     result[..., 8] = final.auxiliary_remaining
-    return (0., 0., 0., 0., 0., 0., 1., float(final.masking_coupler_remaining), float(final.auxiliary_remaining)), result
+    return (0., 0., 0., 0., 0., 0., 1., float(uniform_mask), float(final.auxiliary_remaining)), result
 
 
 @lru_cache(maxsize=32)

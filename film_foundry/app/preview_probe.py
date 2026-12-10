@@ -3,6 +3,8 @@ from threading import Lock
 
 import numpy as np
 
+from film_foundry.core.densitometry import aperture_density_from_density
+
 
 class PreviewProbe:
     edges = np.linspace(-6.,4.,101)
@@ -72,12 +74,13 @@ class PreviewProbe:
         dw,dh = width-w,height-h
         if dw != dh or dw < 0 or dw%2:return None
         x,y = x-dw//2,y-dh//2
-        return self.sample(self.density, x, y, aperture)
+        return self.sample(self.density, x, y, aperture, density=True)
 
     @staticmethod
-    def sample(image, x, y, aperture):
+    def sample(image, x, y, aperture, *, density=False):
         h,w=image.shape[:2]
         if not (0<=x<w and 0<=y<h):return None
         if aperture==1:return image[y,x]
         radius=aperture//2
-        return image[max(0,y-radius):y+radius+1,max(0,x-radius):x+radius+1].mean(axis=(0,1))
+        patch = image[max(0,y-radius):y+radius+1, max(0,x-radius):x+radius+1]
+        return aperture_density_from_density(patch) if density else patch.mean(axis=(0,1))
