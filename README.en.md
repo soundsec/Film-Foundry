@@ -6,16 +6,35 @@
 
 Film Foundry is an image-creation tool organized around **imaging materials and photographic processes**. Exposure creates a latent image, materials and baths form the developed medium, and read-only viewing and scanning bring it to screen. Use the same material to explore cross processing, silver retention, and processing accidents.
 
-**Current public downloads · Desktop 0.5.1 · Android 0.2.1** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#patch051021)
+**Current public downloads · Windows 0.5.2 · Android 0.2.1** · [中文](README.md) · [Command line & API](docs/DESKTOP_GUIDE.en.md#cli) · [Python scripts](docs/DESKTOP_GUIDE.en.md#scripts) · [Changelog](docs/CHANGELOG.en.md#windows-052)
 
-[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
+[Windows 0.5.2](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.2) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
 
 **Release history and mirrors** · [GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [Google Drive mirror](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link) · [Baidu Netdisk mirror](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh) (access code `u6fh`)
 
 - **Windows x64 portable (unsigned Alpha)**: Extract the complete base folder and open `FilmFoundry.exe` (runs on CPU by default). For NVIDIA GPU acceleration, place the optional `FilmFoundry-CUDA` folder beside the executable and select CUDA in Compute settings.
 - **Android mobile (0.2.1)**: Requires Android 8.0 or later. Install `arm64-v8a` on modern 64-bit ARM phones, or `universal` if unsure.
 
+This release also adds storage histories for film and solutions, portable backups of settings and presets, and silver plating governed by the silver supplied by the bath. [Windows 0.5.2 changelog](docs/CHANGELOG.en.md#windows-052)
+
+## Kodachrome-like reversal film
+
+Windows 0.5.2 includes 11 Kodachrome-like reversal stocks and seven process recipes. All three scans use our photograph of a gardener, exposed at each stock’s recommended EI and scanned with the neutral slide preset. Compare the highlights on the white shirt, the shadow under the hat and the green leaves.
+
+| Kodachrome 64 · EI 64 | Kodachrome Type F · EI 12 | Kodachrome 64 remjet variant · EI 64 |
+| --- | --- | --- |
+| ![Gardener scanned with Kodachrome 64](docs/images/desktop-0.5.2/64.jpg) | ![The same gardener scanned with Type F](docs/images/desktop-0.5.2/type_f.jpg) | ![The same gardener scanned with the 64 remjet variant](docs/images/desktop-0.5.2/64_remjet.jpg) |
+| K-14-like | K-11-like | K-14M-like |
+
+## Blue Phoenix · HARMAN Phoenix II D55
+
+In our photograph of a power pylon, the red lettering and yellow frame of a warning sign stand out against a gray-blue sky. This Windows 0.5.2 sample uses Blue Phoenix with standard color negative processing and the neutral negative scan. The stock is also available on Android.
+
+<img src="docs/images/desktop-0.5.2/blue-phoenix.jpg" alt="Blue Phoenix scan of a pylon and a yellow-framed warning sign with red lettering" width="380">
+
 ## Mobile
+
+Android follows its own release schedule. We first stabilize the material and process architecture on desktop, then design a reduced model for the phone’s compute and memory budget. Each feature also needs to work well while shooting a roll, previewing a frame and developing on-device. New desktop stocks and processes can therefore arrive on Android in a later release.
 
 [Illustrated mobile overview](docs/MOBILE_SHOWCASE.en.md) · [Mobile guide](docs/MOBILE_GUIDE.en.md) · [Android source and build instructions](android/README.md)
 
@@ -29,7 +48,7 @@ Shoot a roll with manual or automatic advance, multiple exposures, reverse loadi
 
 ## Desktop
 
-Open a photo from the gallery and compare stocks on a portrait, landscape, or building. The workbench includes 17 everyday film stocks and 32 single-sheet presets. Use test strips and density probes to choose an exposure, or open the coating editor to change how an emulsion responds.
+Open a photo from the gallery and compare stocks on a portrait, landscape, or building. Use test strips and density probes to choose an exposure, or open the coating editor to change how an emulsion responds.
 
 ![Desktop workbench](docs/images/desktop-0.5.1/workbench.en.png)
 

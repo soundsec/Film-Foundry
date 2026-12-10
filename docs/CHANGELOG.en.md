@@ -1,6 +1,8 @@
 # Changelog
 
-### Windows 0.5.2 (candidate)
+<a id="windows-052"></a>
+
+### Windows 0.5.2
 
 - Personal settings and presets persist across upgrades. Select their location and a separate thumbnail cache, back up or restore a profile, and manage remembered gallery paths.
 - Choose from 11 stocks in the Kodachrome-like family. Expose at the recommended EI and compare seven process recipes, including K-11, K-12, K-14 and K-14M.

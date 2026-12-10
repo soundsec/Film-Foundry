@@ -6,16 +6,35 @@
 
 Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作工具。曝光留下潜影，材料与药浴共同形成介质，灯台与扫描只读呈现最终成片。同一份材料可以尝试不同工艺，自由组合交叉冲洗、留银与冲洗事故。
 
-**当前公开下载 · 桌面 0.5.1 · Android 0.2.1** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#patch051021)
+**当前公开下载 · Windows 0.5.2 · Android 0.2.1** · [English](README.en.md) · [命令行与批处理](docs/DESKTOP_GUIDE.md#cli) · [参数脚本](docs/DESKTOP_GUIDE.md#scripts) · [更新记录](docs/CHANGELOG.md#windows-052)
 
-[Windows 0.5.1](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.1) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
+[Windows 0.5.2](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.2) · [Android 0.2.1](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1)
 
 **历史发行与镜像**　[GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [百度网盘镜像](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh)（提取码 `u6fh`） · [Google Drive 镜像](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link)
 
 - **Windows x64 便携版（Alpha，未签名）**：完整解压基础包后双击 `FilmFoundry.exe` 即可使用（默认 CPU）；如需 NVIDIA GPU 加速，将可选组件 `FilmFoundry-CUDA` 文件夹放到 EXE 同级目录并在计算设置中开启。
 - **Android 手机版（0.2.1）**：支持 Android 8.0 及以上系统，主流 64 位 ARM 手机安装 `arm64-v8a`，不确定架构时选 `universal`。
 
+本版还支持记录胶卷和药液的保存史、整包备份设置与预设，并按药浴实际供银量计算事故沉银。[Windows 0.5.2 更新记录](docs/CHANGELOG.md#windows-052)
+
+## 柯达克罗姆 · Kodachrome-like 反转片
+
+Windows 0.5.2 收录了 11 款 Kodachrome-like 反转片和七套冲洗工艺。三张样片取自同一张自摄田间照片，分别按推荐 EI 曝光并以中性正片扫描。可以对照白衬衫的亮部、草帽下的阴影和菜叶的绿色。
+
+| Kodachrome 64 · EI 64 | Kodachrome Type F · EI 12 | Kodachrome 64 碳背试片 · EI 64 |
+| --- | --- | --- |
+| ![Kodachrome 64 扫描的田间人像](docs/images/desktop-0.5.2/64.jpg) | ![Type F 扫描的同一场景](docs/images/desktop-0.5.2/type_f.jpg) | ![64 碳背试片扫描的同一场景](docs/images/desktop-0.5.2/64_remjet.jpg) |
+| K-14-like | K-11-like | K-14M-like |
+
+## 蓝凤凰 · HARMAN Phoenix II D55
+
+这张自摄照片里，警示牌的红字和黄框与远处的灰蓝天空形成对照。样片由 Windows 0.5.2 使用蓝凤凰、标准彩负冲洗和中性负片扫描生成。Android 版也可选用这款材料。
+
+<img src="docs/images/desktop-0.5.2/blue-phoenix.jpg" alt="蓝凤凰扫描的电塔与黄框红字警示牌" width="380">
+
 ## 手机版
+
+Android 有自己的发布节奏。我们先在桌面端把材料与工艺架构稳定下来，再按手机的算力和内存单独设计降阶模型，并在拍摄、预览和整卷冲洗中验证使用体验。因此，桌面新增的材料和工艺会分批适配到手机，两端的版本号各自推进。
 
 [手机图文介绍](docs/MOBILE_SHOWCASE.md) · [手机操作指南](docs/MOBILE_GUIDE.md) · [Android 源码与编译](android/README.md)
 
@@ -29,7 +48,7 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 
 ## 桌面版
 
-从图库选一张照片进入工作台，可以在人像、风光和建筑三种场景中比较材料。内置 17 款日常胶片和 32 款单张材料预设。用试条和密度探针确定曝光，或打开涂层编辑器调整乳剂感色。
+从图库选一张照片进入工作台，可以在人像、风光和建筑三种场景中比较材料。用试条和密度探针确定曝光，或打开涂层编辑器调整乳剂感色。
 
 ![桌面工作台](docs/images/desktop-0.5.1/workbench.zh.png)
 
