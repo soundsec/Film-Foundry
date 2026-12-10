@@ -21,16 +21,13 @@ This release also adds storage histories for film and solutions, portable backup
 
 Windows 0.5.2 includes 11 Kodachrome-like reversal stocks and seven process recipes. All three scans use our photograph of a gardener, exposed at each stock’s recommended EI and scanned with the neutral slide preset. Compare the highlights on the white shirt, the shadow under the hat and the green leaves.
 
-| Kodachrome 64 · EI 64 | Kodachrome Type F · EI 12 | Kodachrome 64 remjet variant · EI 64 |
-| --- | --- | --- |
-| ![Gardener scanned with Kodachrome 64](docs/images/desktop-0.5.2/64.jpg) | ![The same gardener scanned with Type F](docs/images/desktop-0.5.2/type_f.jpg) | ![The same gardener scanned with the 64 remjet variant](docs/images/desktop-0.5.2/64_remjet.jpg) |
-| K-14-like | K-11-like | K-14M-like |
+![Original, Kodachrome 64, Type F and 64 remjet in reading order](docs/images/desktop-0.5.2/kodachrome-comparison.jpg)
 
 ## Blue Phoenix · HARMAN Phoenix II D55
 
-In our photograph of a power pylon, the red lettering and yellow frame of a warning sign stand out against a gray-blue sky. This Windows 0.5.2 sample uses Blue Phoenix with standard color negative processing and the neutral negative scan. The stock is also available on Android.
+The left panel shows our original photograph. The next three panels show Blue Phoenix at −1, 0 and +1 EV with the same standard color negative process and neutral scan settings. Blue Phoenix is also available on Android.
 
-<img src="docs/images/desktop-0.5.2/blue-phoenix.jpg" alt="Blue Phoenix scan of a pylon and a yellow-framed warning sign with red lettering" width="380">
+![Power pylon and warning sign: original, Blue Phoenix at −1 EV, 0 EV and +1 EV](docs/images/desktop-0.5.2/blue-phoenix-bracket.jpg)
 
 ## Mobile
 

@@ -21,16 +21,13 @@ Film Foundry 是一款围绕**成像材料与工艺过程**组织的影像创作
 
 Windows 0.5.2 收录了 11 款 Kodachrome-like 反转片和七套冲洗工艺。三张样片取自同一张自摄田间照片，分别按推荐 EI 曝光并以中性正片扫描。可以对照白衬衫的亮部、草帽下的阴影和菜叶的绿色。
 
-| Kodachrome 64 · EI 64 | Kodachrome Type F · EI 12 | Kodachrome 64 碳背试片 · EI 64 |
-| --- | --- | --- |
-| ![Kodachrome 64 扫描的田间人像](docs/images/desktop-0.5.2/64.jpg) | ![Type F 扫描的同一场景](docs/images/desktop-0.5.2/type_f.jpg) | ![64 碳背试片扫描的同一场景](docs/images/desktop-0.5.2/64_remjet.jpg) |
-| K-14-like | K-11-like | K-14M-like |
+![田间原片、Kodachrome 64、Type F、64 碳背试片，从左到右、从上到下排列](docs/images/desktop-0.5.2/kodachrome-comparison.jpg)
 
 ## 蓝凤凰 · HARMAN Phoenix II D55
 
-这张自摄照片里，警示牌的红字和黄框与远处的灰蓝天空形成对照。样片由 Windows 0.5.2 使用蓝凤凰、标准彩负冲洗和中性负片扫描生成。Android 版也可选用这款材料。
+从左到右依次为自摄原片、−1 EV、0 EV 和 +1 EV。三张蓝凤凰样片使用同一套标准彩负冲洗和中性负片扫描设置。Android 版也可选用这款材料。
 
-<img src="docs/images/desktop-0.5.2/blue-phoenix.jpg" alt="蓝凤凰扫描的电塔与黄框红字警示牌" width="380">
+![电塔与警示牌，原片及蓝凤凰 −1 EV、0 EV、+1 EV 曝光对照](docs/images/desktop-0.5.2/blue-phoenix-bracket.jpg)
 
 ## 手机版
 
