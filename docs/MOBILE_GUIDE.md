@@ -8,7 +8,7 @@
 
 ## Android 安装
 
-**[Android 0.2.2](https://github.com/soundsec/Film-Foundry/releases)** 适用于 Android 8.0 及以上系统。64 位 ARM 设备安装 `arm64-v8a`，不确定架构时安装 `universal`；另提供 `armeabi-v7a`、`x86_64` 与 `x86`。每台设备安装单个 APK 即可。[源码与编译说明](../android/README.md)
+**[Android 0.2.2](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2)** 适用于 Android 8.0 及以上系统。64 位 ARM 设备安装 `arm64-v8a`，不确定架构时安装 `universal`；另提供 `armeabi-v7a`、`x86_64` 与 `x86`。每台设备安装单个 APK 即可。[源码与编译说明](../android/README.md)
 
 - **权限与数据备份**：相机权限用于拍摄和实景透射观片；后台冲洗与队列出片使用前台服务与通知；旧版 Android 导出至系统相册可能需要存储权限。应用内胶卷与底片不随系统自动备份，换机或卸载前需主动导出重要资源。
 - **采集格式支持**：

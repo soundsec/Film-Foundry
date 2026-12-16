@@ -25,8 +25,8 @@ The mount, perforations and numbers are part of the cover design.
 
 | Public release | First steps |
 | --- | --- |
-| [**Windows 0.5.2**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.2) | Portable x64, unsigned Alpha. Extract the base package and run `FilmFoundry.exe`. [Workbench guide](docs/DESKTOP_GUIDE.en.md#workbench) |
-| [**Android 0.2.1**](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1) | Android 8.0 or later. Select `arm64-v8a` for most devices or `universal` if unsure. [Roll workflow](docs/MOBILE_GUIDE.en.md#from-roll-to-photograph) |
+| [**Windows 0.5.3**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2) | Portable x64, unsigned Alpha. Extract the base package and run `FilmFoundry.exe`. [Workbench guide](docs/DESKTOP_GUIDE.en.md#workbench) |
+| [**Android 0.2.2**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2) | Android 8.0 or later. Select `arm64-v8a` for most devices or `universal` if unsure. [Roll workflow](docs/MOBILE_GUIDE.en.md#from-roll-to-photograph) |
 
 **Release history and mirrors** · [GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [Google Drive mirror](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link) · [Baidu Netdisk mirror](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh) (access code `u6fh`)
 

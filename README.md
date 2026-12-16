@@ -25,8 +25,8 @@
 
 | 公开发行版 | 第一次使用 |
 | --- | --- |
-| [**Windows 0.5.2**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.2) | x64 便携版，Alpha，未签名。完整解压基础包，运行 `FilmFoundry.exe`。[桌面工作台说明](docs/DESKTOP_GUIDE.md#workbench) |
-| [**Android 0.2.1**](https://github.com/soundsec/Film-Foundry/releases/tag/Android-V0.2.1) | Android 8.0 及以上。多数设备选择 `arm64-v8a`，不确定时选择 `universal`。[装卷与拍摄流程](docs/MOBILE_GUIDE.md#从装卷到成片) |
+| [**Windows 0.5.3**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2) | x64 便携版，Alpha，未签名。完整解压基础包，运行 `FilmFoundry.exe`。[桌面工作台说明](docs/DESKTOP_GUIDE.md#workbench) |
+| [**Android 0.2.2**](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2) | Android 8.0 及以上。多数设备选择 `arm64-v8a`，不确定时选择 `universal`。[装卷与拍摄流程](docs/MOBILE_GUIDE.md#从装卷到成片) |
 
 **历史发行与镜像**　[GitHub Releases](https://github.com/soundsec/Film-Foundry/releases) · [百度网盘镜像](https://pan.baidu.com/s/1twJiU7B5h_2-19-T_KrehA?pwd=u6fh)（提取码 `u6fh`） · [Google Drive 镜像](https://drive.google.com/drive/folders/1aMLlaL3N_q7zjFuBW73jR7osw5X__h5Y?usp=drive_link)
 

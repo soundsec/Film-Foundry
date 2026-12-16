@@ -2,7 +2,7 @@
 
 [中文使用指南](../docs/MOBILE_GUIDE.md) · [English guide](../docs/MOBILE_GUIDE.en.md) · [翻译与移植指南](TRANSLATING.md)
 
-Film Foundry Android **0.2.2** 适用于 **Android 8.0+**。手机通过独立的降阶内核处理影像，与桌面端共享潜影和光学介质 NPZ 格式，支持 `FFC2:` 完整配方码和 `FFS2:` 离线短码，可读取旧 `FFS1:`。应用分为拍摄、胶卷库、图库和设置四页。[Android 下载](https://github.com/soundsec/Film-Foundry/releases)
+Film Foundry Android **0.2.2** 适用于 **Android 8.0+**。手机通过独立的降阶内核处理影像，与桌面端共享潜影和光学介质 NPZ 格式，支持 `FFC2:` 完整配方码和 `FFS2:` 离线短码，可读取旧 `FFS1:`。应用分为拍摄、胶卷库、图库和设置四页。[下载 Android 0.2.2](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2)
 
 ---
 

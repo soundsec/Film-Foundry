@@ -8,7 +8,7 @@ This guide covers [Android 0.2.2](CHANGELOG.en.md#android-022), including Pro ca
 
 ## Android installation
 
-**[Android 0.2.2](https://github.com/soundsec/Film-Foundry/releases)** runs on Android 8.0 or later. Install `arm64-v8a` on a 64-bit ARM device or choose `universal` if unsure; packages for `armeabi-v7a`, `x86_64`, and `x86` are also provided. Each device requires one APK. [Source and build instructions](../android/README.md)
+**[Android 0.2.2](https://github.com/soundsec/Film-Foundry/releases/tag/PC-V0.5.3%26Android-V0.2.2)** runs on Android 8.0 or later. Install `arm64-v8a` on a 64-bit ARM device or choose `universal` if unsure; packages for `armeabi-v7a`, `x86_64`, and `x86` are also provided. Each device requires one APK. [Source and build instructions](../android/README.md)
 
 - **Permissions & backups**: Camera permission is used for capture and live transmission viewing. Background processing and print queues use a foreground service and notifications; older Android versions may request storage permission for system-gallery export. App-private rolls and film are excluded from Android auto-backup, so export important resources before uninstalling or switching devices.
 - **Supported capture formats**:
