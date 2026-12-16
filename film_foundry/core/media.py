@@ -20,6 +20,26 @@ REFLECTIVE_INTERPRETERS = ("reflective_scan",)
 PLATE_INTERPRETERS = ("plate_view",)
 
 
+def reflection_only(view_mode, base_type):
+    """Support and viewing contract determine the light path independently of polarity."""
+    return (view_mode in ("reflective", "angle_reflective")
+            or base_type in ("opaque_reflecting_support", "paper_base", "metal_plate"))
+
+
+def stock_reflection_only(film):
+    from film_foundry.contracts.coating_stack import support_reflectance
+    return (support_reflectance(film.coating_stack) is not None or
+            normalized_process(film.medium_process) in ("instant", "direct_positive", "daguerreotype"))
+
+
+def capture_geometry(requested, *, opaque):
+    if requested not in ("auto", "transmission", "reflection"):
+        raise ValueError("Unknown scan capture geometry")
+    if opaque and requested == "transmission":
+        raise ValueError("不透明介质需要反射扫描 / Opaque media require reflection scanning")
+    return "reflection" if opaque or requested == "reflection" else "transmission"
+
+
 def normalized_process(value: str | None) -> str:
     return str(value or "negative").strip().lower().replace("-", "_").replace(" ", "_")
 
@@ -96,14 +116,19 @@ def is_monochrome_material(config: DarkroomConfig) -> bool:
 
 
 def developed_medium_contract(config: DarkroomConfig, *, process_trace=()) -> dict[str, object]:
+    from film_foundry.contracts.coating_stack import support_reflectance
     contract = nominal_medium_contract(config)
+    if support_reflectance(config.film.coating_stack) is not None:
+        contract.update(view_mode="reflective", base_type="opaque_reflecting_support")
+        if contract["image_polarity"] == "positive":
+            contract["compatible_interpreters"] = REFLECTIVE_INTERPRETERS
     if config.chemistry.process_steps is None and config.chemistry.coating_program is None:
         return contract
     from .film_process.polarity import material_response_polarity
     assessment = material_response_polarity(config, process_trace)
     response = assessment["response"]
     polarity = response if response in ("positive", "negative") else "undetermined"
-    interpreters = {"positive": POSITIVE_TRANSPARENCY_INTERPRETERS,
+    interpreters = {"positive": REFLECTIVE_INTERPRETERS if contract["view_mode"] == "reflective" else POSITIVE_TRANSPARENCY_INTERPRETERS,
                     "negative": NEGATIVE_TRANSPARENCY_INTERPRETERS,
                     "undetermined": ("transmission_scan",)}
     return {**contract, "program_reference_polarity": contract["image_polarity"],

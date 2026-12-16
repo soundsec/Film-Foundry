@@ -130,7 +130,8 @@ internal class RowWorkflowExecutor(private val kernel: ReducedKernel) {
                       fun append(optical: OpticalMaster,count: Int) {
                           val stamped=stampDevelopment(copyCapture(optical,sourceMetadata),request.developmentRecord)
                           timed("archive_spool") { output.append(codec.opticalEntries(DevelopedOpticalArchive(stamped.opticalDensityRgb,stamped.metadata,
-                              stamped.clearBaseOpticalDensityRgb,stamped.spectralComponentAmounts,stamped.spectralPostProcessDensityRgb)),count) }
+                              stamped.clearBaseOpticalDensityRgb,stamped.spectralComponentAmounts,stamped.spectralPostProcessDensityRgb,
+                              stamped.emulsionGeometry,stamped.spectralArea)),count) }
                       }
                       timed("spatial_prepare") { prepared.bindSource(source) }.use { bound ->
                         val originalRows=step(input.width,input.height)

@@ -39,6 +39,9 @@ internal class ParameterRuler(
     private var ignore = false
     private var touchUpdate = false
     var resetValue: (() -> Unit)? = null
+    var bipolar=false
+    var cancelled=false
+        private set
 
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
@@ -96,7 +99,18 @@ internal class ParameterRuler(
         canvas.drawLine(left, middle, right, middle, pen)
         pen.color = pointerColor
         pen.alpha = if (isEnabled) 255 else 100
-        canvas.drawLine(if (rtl) right else left, middle, x, middle, pen)
+        val middleX=(right+left)*.5f
+        canvas.drawLine(if(bipolar) middleX else if (rtl) right else left, middle, x, middle, pen)
+        if(bipolar) {
+            pen.strokeWidth=1.5f*density
+            for(i in 0..8) {
+                val mark=left+(right-left)*i/8f
+                val h=when(i) { 4 -> 10;0,8 -> 6;else -> 4 }*density
+                pen.color=if(i==4) pointerColor else tickColor
+                canvas.drawLine(mark,middle-h,mark,middle+h,pen)
+            }
+            pen.color=pointerColor
+        }
         canvas.drawCircle(x, middle, (if (fineMode) 10 else 8) * density, pen)
         if (fineMode) {
             pen.textSize = 12 * density
@@ -125,16 +139,21 @@ internal class ParameterRuler(
         val position = if (fineMode) fineOrigin + (x - startX) * (if (rtl) -1 else 1) *
             minOf(rulerStepsPerTick(max,true) / (8 * density), max / span * .2f)
         else (if (rtl) 1f - fraction else fraction) * max
+        val next=if(bipolar && !fineMode && abs(position-max*.5f)<1.5f) max/2
+            else position.roundToInt().coerceIn(0,max)
+        if(bipolar && next==max/2 && progress!=next) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         touchUpdate = true
-        try { progress = position.roundToInt().coerceIn(0,max) } finally { touchUpdate = false }
+        try { progress = next } finally { touchUpdate = false }
     }
 
-    private fun finish() {
+    private fun finish(cancel: Boolean=false) {
+        cancelled=cancel
         fineMode = false
         if (tracking) {
             tracking = false
             listener?.onStopTrackingTouch(this)
         }
+        cancelled=false
         isPressed = false
         invalidate()
         parent?.requestDisallowInterceptTouchEvent(false)
@@ -165,14 +184,14 @@ internal class ParameterRuler(
                 }
                 moveThumb(event.x)
             }
-            MotionEvent.ACTION_POINTER_DOWN -> { ignore = true; finish() }
+            MotionEvent.ACTION_POINTER_DOWN -> { ignore = true; finish(cancel=true) }
             MotionEvent.ACTION_UP -> { if (!ignore && !tracking) {
                     beginTracking()
                     moveThumb(event.x)
                     performClick()
                 }
                 finish() }
-            MotionEvent.ACTION_CANCEL -> finish()
+            MotionEvent.ACTION_CANCEL -> finish(cancel=true)
         }
         return true
     }

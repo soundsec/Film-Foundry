@@ -133,13 +133,14 @@ def apply_process_program(
             response_record is not None or step.bath_coupler is not None or step.nucleator_dose is not None or step.front_depth is not None
             or step.silver_contact is not None or step.action == FilmProcessAction.WASH_PORE_LIQUOR
             or step.fix_targets is not None or step.unconditioned_bleach_fraction is not None
-            or step.action in (FilmProcessAction.CONDITION_SILVER, FilmProcessAction.BLEACH_MASK_DYE)
+            or step.action in (FilmProcessAction.CONDITION_SILVER, FilmProcessAction.BLEACH_MASK_DYE,
+                               FilmProcessAction.SILVER_DYE_BLEACH)
             or (state.non_imaging_pools is not None and step.action in
                 (FilmProcessAction.BLEACH_SILVER, FilmProcessAction.REMOVE_SILVER, FilmProcessAction.FIX_HALIDE))
         )
         changes = {} if track_pools else None
         trace_coupling = bool(material.masking_couplers and step.action == FilmProcessAction.DEVELOP_COLOR
-                              and step.bath_coupler is None)
+                              and (step.bath_coupler is None or step.bath_coupler.coupling_model == "shared_inventory_v1"))
         if trace_coupling:
             changes = {} if changes is None else changes
             before_coupling = state.coupler.sum(axis=(0, 1), dtype=np.float64)

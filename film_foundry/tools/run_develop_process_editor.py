@@ -367,7 +367,7 @@ class DevelopProcessEditor:
         self.root.geometry("1100x860")
         self.root.minsize(900, 620)
 
-        self.preset_name = ui.TextValue(value="standard_color_negative")
+        self.preset_name = ui.TextValue(value="standard_color_negative" if config is None else "")
         self.preset_display = ui.TextValue(value="")
         self.preset_display_to_key: dict[str, str] = {}
         self.developer_name = ui.TextValue(value="")
@@ -407,6 +407,7 @@ class DevelopProcessEditor:
         self.incident_identity_seed = ui.TextValue(value="")
         self.status = ui.TextValue(value="")
         self.preview_photo = None
+        self.bath_preview_context = None
 
         self.vars: dict[str, ui.FloatValue] = {
             "time_min": ui.FloatValue(value=8.0),
@@ -472,6 +473,7 @@ class DevelopProcessEditor:
         header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         ui.Label(header, text="基准流程").grid(row=0, column=0, sticky="w", pady=3)
         self.preset_combo = ui.Choice(header, textvariable=self.preset_display, state="readonly")
+        self.preset_combo.qt.setPlaceholderText(local_text("当前工作", "Current work"))
         self.preset_combo.grid(row=0, column=1, sticky="ew", padx=(8, 8), pady=3)
         self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
         ui.Button(header, text="加载", command=self._load_selected_preset).grid(row=0, column=2, padx=(0, 8))
@@ -481,13 +483,14 @@ class DevelopProcessEditor:
         ui.Label(header, text="定影/清除名称").grid(row=2, column=0, sticky="w", pady=3)
         ui.TextInput(header, textvariable=self.fixer_name).grid(row=2, column=1, sticky="ew", padx=(8, 8), pady=3)
         ui.Label(header, text="程序色彩模式（不改材料）").grid(row=1, column=2, sticky="w", padx=(8, 4), pady=3)
-        ui.Choice(
-            header,
-            textvariable=self.mode,
-            values=("color_negative", "bw_negative"),
-            state="readonly",
-            width=16,
-        ).grid(row=1, column=3, sticky="ew", pady=3)
+        # Legacy response keys describe the channel model, not the print polarity.
+        modes = ("color_negative", "bw_negative")
+        self.color_choice = ui.Choice(header, values=(local_text("彩色", "Color"), local_text("黑白", "Black & white")),
+                                      state="readonly", width=16)
+        self.color_choice.grid(row=1, column=3, sticky="ew", pady=3)
+        self.mode._bind_view(lambda value: self.color_choice.qt.setCurrentIndex(
+            modes.index(value) if value in modes else -1), self.color_choice)
+        self.color_choice.qt.activated.connect(lambda index: self.mode.set(modes[index]))
         ui.Label(header, text="工艺算子程序").grid(row=2, column=2, sticky="w", padx=(8, 4), pady=3)
         ui.Choice(
             header,
@@ -640,7 +643,7 @@ class DevelopProcessEditor:
         self.program_key.trace_add("write", self._sync_mode_to_program)
         self.controls_scroller.bind_mousewheel()
 
-        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), wraplength=940).pack(fill="x", side="bottom")
+        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), status_lines=2).pack(fill="x", side="bottom")
         localize_widget_tree(self.root, DEVELOP_EDITOR_EN)
         from film_foundry.ui.editor_navigator import install_editor_navigator, install_editor_splitter
         install_editor_navigator(self)
@@ -740,6 +743,9 @@ class DevelopProcessEditor:
             self.light_leak_mask_path.set(path)
 
     def _load_selected_preset(self) -> None:
+        if not self.preset_name.get():
+            self.status.set(local_text("请选择基准流程", "Choose a base process"))
+            return
         path = develop_preset_path(self.preset_name.get())
         if not path.exists():
             self.status.set(local_text(f"找不到冲洗流程预设：{path}", f"Process preset not found: {path}"))
@@ -761,6 +767,12 @@ class DevelopProcessEditor:
     @batch_parameter_update('_refresh_preview')
     def _set_controls_from_config(self, config: DarkroomConfig) -> None:
         self._base_config = copy.deepcopy(config)
+        # Older sessions may have a correct working recipe but a mislabelled editor draft.
+        saved = self._base_config.chemistry
+        if (saved.medium_process == "negative" and saved.process_mode == "reversal"
+                and (saved.coating_program is not None or saved.process_steps is not None)):
+            from film_foundry.core.media import config_development_process
+            saved.medium_process = config_development_process(self._base_config)
         self.set_execution_context(getattr(self, '_execution_config', config))
         self.frame_long_edge_field.load(config.chemistry.frame_long_edge_mm)
         self.dir_effectiveness_field.load(config.chemistry.dir_process_effectiveness)
@@ -847,9 +859,11 @@ class DevelopProcessEditor:
         recipe.program_key = str(self.program_key.get())
         config.mode = mode_for_program(recipe.program_key, self.mode.get())
         self.mode.set(config.mode)
-        reversal = recipe.program_key in {"bw_reversal", "color_reversal"}
-        recipe.medium_process = "reversal" if reversal else "negative"
-        config.medium = "film_reversal" if reversal else "film_negative"
+        # Auto and custom baths carry their own process and material identity.
+        if recipe.program_key != "auto" and recipe.coating_program is None and recipe.process_steps is None:
+            reversal = recipe.program_key in {"bw_reversal", "color_reversal"}
+            recipe.medium_process = "reversal" if reversal else "negative"
+            config.medium = "film_reversal" if reversal else "film_negative"
         recipe.developer_name = self.developer_name.get().strip() or str(self.developer_type.get()).replace("_", " ").title()
         recipe.fixer_name = self.fixer_name.get().strip() or str(self.fixer_type.get()).replace("_", " ").title()
         recipe.developer_type = str(self.developer_type.get())
@@ -932,7 +946,10 @@ class DevelopProcessEditor:
 
     def _edit_baths(self):
         from film_foundry.ui.roll_process_dialog import RollProcessDialog
-        config=self._config_from_controls();dialog=RollProcessDialog(config,self.root.qt,principle_only=False)
+        config = self._config_from_controls()
+        context, source, latent = (self.bath_preview_context(config) if self.bath_preview_context
+                                   else (config, self.preview_photo, False))
+        dialog = RollProcessDialog(context, self.root.qt, principle_only=False, node_source=source, node_latent=latent)
         def apply():
             config.chemistry=copy.deepcopy(dialog.config.chemistry)
             self._set_controls_from_config(config);self._refresh_preview()

@@ -23,21 +23,20 @@ object RecipeShareCodec {
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
         ).toSet()
 
-    fun encode(config: Map<String, Any?>): String = encodeRecipe(config, false)
+    const val SOCIAL_LIMIT = 400
 
-    fun encodeSocialRecipe(config: Map<String, Any?>): String = encodeRecipe(config, true)
-
-    private fun encodeRecipe(config: Map<String, Any?>, compactExponent: Boolean): String {
+    fun encode(config: Map<String, Any?>): String {
         val envelope = linkedMapOf(
             "config" to normalizePayload(config),
             "kind" to DataKernel.CONFIG_SHARE_KIND,
             "version" to DataKernel.CONFIG_SHARE_VERSION,
         )
-        return encodeDocument(envelope, compactExponent)
+        return encodeDocument(envelope)
     }
 
-    internal fun encodeDocument(envelope: Map<String, Any?>, compactExponent: Boolean = false): String {
-        val raw = canonicalJson(envelope, compactExponent).toByteArray(StandardCharsets.UTF_8)
+    internal fun encodeDocument(envelope: Map<String, Any?>): String {
+        // Keep the exponent spelling used by the desktop's offline spectral dictionaries.
+        val raw = canonicalJson(envelope, compactExponent = true).toByteArray(StandardCharsets.UTF_8)
         if(raw.size>MAX_DECODED_BYTES) throw ConfigShareException("config share payload is too large.")
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(zlibCompress(raw))
         return DataKernel.CONFIG_SHARE_PREFIX + token
@@ -57,7 +56,14 @@ object RecipeShareCodec {
         return jsonToValue(envelope) as Map<String, Any?>
     }
 
-    fun offlineCode(code: String): String = ShortShare.encode(documentBytes(code))
+    internal fun shareText(code: String): String? =
+        ShortShare.encode(documentBytes(code)).takeIf { it.length <= SOCIAL_LIMIT }
+
+    fun offlineCode(code: String): String = shareText(code)
+        ?: throw ConfigShareException("配方超过 400 字符，请分享 .ffc2 文件。 / Share this recipe as an .ffc2 file (over 400 characters).")
+
+    fun fullCode(code: String): String = DataKernel.CONFIG_SHARE_PREFIX +
+        Base64.getUrlEncoder().withoutPadding().encodeToString(zlibCompress(documentBytes(code)))
 
     private fun documentBytes(text: Any?): ByteArray {
         val input=text?.toString() ?: ""
@@ -72,7 +78,7 @@ object RecipeShareCodec {
                     "or encode the parameter values.",
             )
         }
-        if (raw.startsWith(ShortShare.PREFIX)) return ShortShare.decode(raw)
+        if (raw.startsWith(ShortShare.PREFIX) || raw.startsWith(ShortShare.ASCII_PREFIX)) return ShortShare.decode(raw)
         if (!raw.startsWith(DataKernel.CONFIG_SHARE_PREFIX)) {
             throw ConfigShareException(
                 "config share must start with '${DataKernel.CONFIG_SHARE_PREFIX}'.",
@@ -103,6 +109,9 @@ object RecipeShareCodec {
     internal fun configFromDocument(envelope: Map<String, Any?>): Map<String, Any?> {
         if (envelope["kind"] != DataKernel.CONFIG_SHARE_KIND) {
             throw ConfigShareException("config share kind is not film_foundry_config_share.")
+        }
+        if (envelope.keys != setOf("kind", "version", "config")) {
+            throw ConfigShareException("Invalid FFC2 recipe envelope fields")
         }
         val version = (envelope["version"] as? Number)?.toDouble()
         if (version != DataKernel.CONFIG_SHARE_VERSION.toDouble()) {
@@ -157,6 +166,7 @@ object RecipeShareCodec {
             if (key in objectFields && converted !is Map<*, *>) {
                 throw ConfigShareException("config share $key must be an object.")
             }
+            if (key == "film_border") EdgeComposition.parse((converted as Map<*, *>)["factory_composition"])
             payload[key] = converted
         }
         return payload

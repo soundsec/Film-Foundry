@@ -5,7 +5,6 @@ from contextlib import contextmanager
 import copy
 from dataclasses import asdict
 from fractions import Fraction
-import json
 import os
 from pathlib import Path
 import secrets
@@ -24,11 +23,10 @@ from film_foundry.core.engine import expose_image_to_latent, develop_negative_fr
 from film_foundry.core.execution import processing_long_edge
 from film_foundry.core.frame_identity import attach_frame_identity
 from film_foundry.core.latent_io import load_exposed_latent, save_exposed_latent, latent_identity_from_film
-from film_foundry.core.negative_io import load_developed_medium_for_scan
+from film_foundry.core.medium_export import developed_medium_archive_fields
 from film_foundry.core.preview import resize_to_long_edge
 from film_foundry.core.runtime_validate import _validate_output_runtime
 from film_foundry.core.scan_runtime import scan_medium_direct
-from film_foundry.core.states import developed_medium_metadata
 from film_foundry.model.config import DarkroomConfig
 
 
@@ -165,34 +163,8 @@ def import_video_master(source: Path, output: Path, config: DarkroomConfig, *, c
         frames.close()
 
 
-def _save_optical(path,medium,config):
-    # Existing NPZ fields and metadata. Keep CMY compatibility masters alongside
-    # authoritative optical density and optional final spectral components.
-    payload = {key:np.asarray(getattr(medium,key),dtype=np.float32) for key in
-        ('density_cmy','density_grain','optical_density_rgb')}
-    metadata = developed_medium_metadata(medium)
-    from film_foundry.core.film_process.non_imaging import archive_fields
-    payload.update(archive_fields(medium))
-    from film_foundry.core.film_process.dye_archive import archive_fields as dye_archive_fields
-    payload.update(dye_archive_fields(medium))
-    from film_foundry.core.film_process.masking import archive_fields as mask_archive_fields
-    payload.update(mask_archive_fields(medium))
-    if 'capture' in medium.metadata:
-        metadata['capture'] = copy.deepcopy(medium.metadata['capture'])
-    payload['developed_medium_metadata'] = np.asarray(json.dumps(metadata,ensure_ascii=False,allow_nan=False))
-    if medium.clear_base_optical_density_rgb is not None:
-        payload['clear_base_optical_density_rgb'] = np.asarray(medium.clear_base_optical_density_rgb,dtype=np.float32)
-    if medium.spectral_medium is not None:
-        payload['spectral_component_amounts'] = medium.spectral_medium.component_amounts
-        if medium.spectral_medium.emulsion_coverage is not None:payload['spectral_emulsion_coverage']=medium.spectral_medium.emulsion_coverage
-        if medium.spectral_medium.covered_density_rgb is not None:payload['spectral_covered_density_rgb']=medium.spectral_medium.covered_density_rgb
-        if medium.spectral_medium.post_process_density_rgb is not None:
-            payload['spectral_post_process_density_rgb'] = medium.spectral_medium.post_process_density_rgb
-    from film_foundry.core.storage_precision import pack_film_fields,film_precision_record
-    payload,stored_fields=pack_film_fields(payload,config.output.material_storage_precision,quality=config.processing.quality_mode)
-    metadata['storage_precision']=film_precision_record(stored_fields,config.processing.quality_mode,
-        config.output.material_storage_precision,metadata.get('storage_precision'))
-    payload['developed_medium_metadata']=np.asarray(json.dumps(metadata,ensure_ascii=False,allow_nan=False))
+def _save_optical(path, medium, config):
+    payload = developed_medium_archive_fields(medium, config, include_capture=True)
     atomic_savez(path,compressed=str(config.output.medium_npz_compression).strip().lower() == 'compressed',compression_level=1,**payload)
 
 
@@ -251,17 +223,18 @@ def develop_movie_master(source: Path, output: Path, config: DarkroomConfig | No
 
 def observe_master_frame(source: Path, index: int, config: DarkroomConfig | None=None):
     """Read one final frame. No directory/NPZ write, no per-frame auto levels."""
+    from film_foundry.app.workflow import load_developed_medium, scan_uses_relief
     root,document = _read_manifest(source)
     if document['stage'] != 'developed_medium':
         raise ValueError('Observation requires a developed optical master.')
     if isinstance(index,bool) or not isinstance(index,int) or not 1 <= index <= len(document['frames']):
         raise ValueError('Movie frame index is out of range.')
     item = document['frames'][index-1]
-    medium = load_developed_medium_for_scan(_frame_path(root,item))
+    runtime = copy.deepcopy(config) if config is not None else DarkroomConfig.from_dict(document['recipe'])
+    medium = load_developed_medium(_frame_path(root, item), include_relief=scan_uses_relief(runtime.scanner))
     expected = dict(roll_id=document['roll_id'],frame_index=index)
     identity = medium.metadata.get('frame_identity') or {}
     if any(identity.get(key) != value for key,value in expected.items()) or medium.optical_density_rgb.shape[:2] != (document['height'],document['width']):
         raise ValueError('Optical frame identity or dimensions disagree with the master.')
-    runtime = copy.deepcopy(config if config is not None else DarkroomConfig.from_dict(document['recipe']))
     runtime.scanner.scan_normalize = False
     return scan_medium_direct(medium, runtime, 'auto')

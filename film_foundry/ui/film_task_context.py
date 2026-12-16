@@ -11,13 +11,13 @@ def scan_version_hint(context):
         'missing_record': ('没有保存扫描参数记录；仍可将成片作为普通图像处理。', 'No scan recipe was saved; the image can still be processed as a new image.'),
         'unsupported_record': ('此文件没有胶片扫描记录。', 'This file has no film scan record.'),
         'missing_recipe': ('记录中缺少扫描参数，不能还原此版本。', 'The record has no scan recipe; this version cannot be restored.'),
-        'missing_medium': ('原底片已移动、未保存或未记录；不能从成片反推底片。', 'The source medium is missing or was not recorded; it cannot be reconstructed from the scan.'),
-        'ambiguous_medium': ('记录关联了多个底片，无法确定此版本的来源。', 'More than one source medium is recorded for this scan.'),
-        'unsupported_source': ('此入口仅恢复已保存胶片介质的扫描。', 'This action restores scans of saved film media only.'),
+        'missing_medium': ('找不到原介质，无法从成片恢复。', 'The source medium is missing and cannot be recovered from the scan.'),
+        'ambiguous_medium': ('记录关联了多个介质，无法确定此版本的来源。', 'More than one source medium is recorded for this scan.'),
+        'unsupported_source': ('找不到与扫描记录相符的介质或片体。', 'The source medium or body does not match the recorded scan.'),
         'invalid_record': ('扫描记录无法读取，当前工作保持不变。', 'The scan record cannot be read; current work is retained.'),
     }
     return text(*messages[context['problem']]) if context.get('problem') else text(
-        '回到原底片，载入此成片的扫描、曲线、色彩及输出设置；修改后另存新成片。',
+        '载入原介质和此版本的扫描、曲线、色彩及输出设置，修改后另存新成片。',
         'Open the source medium with this scan’s tone, color and output settings; save adjustments as a new scan.')
 
 
@@ -33,7 +33,7 @@ class ScanVersionButton(QtWidgets.QPushButton):
     def select_asset(self, asset, catalog):
         self.path = None
         candidate = bool(self.callback and asset and asset.get('kind') in ('source', 'scan')
-                         and asset.get('family', '') in ('', 'film'))
+                         and (asset.get('family', '') in ('', 'film') or asset.get('role', '').startswith('scan:')))
         context = None
         if candidate:
             from film_foundry.app.film_task import scan_version_context

@@ -7,6 +7,7 @@ from film_foundry.contracts.optical_cascade import PrintExposureRegion
 from film_foundry.core.color import linear_to_srgb
 from film_foundry.core.optical_relay import apply_local_exposures
 from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.region_canvas import RegionCanvas, RegionFields
 from film_foundry.ui.comparison_view import ComparisonView
@@ -54,7 +55,7 @@ class PrintExposures(QtWidgets.QDialog):
         for label,widget in [(text('遮挡 − / 加光 +','Dodge − / burn +'),self.ev),(text('羽化','Feather'),self.feather)]:
             row.addWidget(QtWidgets.QLabel(label));row.addWidget(widget)
         self.multiplier=QtWidgets.QLabel();row.addWidget(self.multiplier);row.addStretch()
-        self.status=QtWidgets.QLabel(text('正在读取接收面光照预览…','Loading receiver illumination…'));self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=StatusLabel(text('正在读取接收面光照预览…','Loading receiver illumination…'));layout.addWidget(self.status)
         self.buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         self.paper_parameters=parent.paper_parameters()
         self.paper_future=None

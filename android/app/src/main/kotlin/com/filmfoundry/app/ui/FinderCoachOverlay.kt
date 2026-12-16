@@ -60,7 +60,7 @@ class FinderCoachOverlay(private val shell: MobileShell) : FrameLayout(shell.roo
         add(finder.findViewWithTag("shutter"),"快门 · 点按拍摄当前画格。","Shutter · Tap to expose the current frame.")
         add(finder.findViewWithTag("capture_advance"),"过片 · 点按进入下一格。","Advance · Tap to move to the next frame.")
         add(finder.findViewById(R.id.finder_zoom),"倍率 · 按住左右滑动，双击回到 1×。","Zoom · Hold and slide horizontally. Double-tap for 1×.")
-        add(finder.findViewById(R.id.finder_format),"采集格式 · 点按选择下一次曝光使用的格式。","Format · Tap to choose the format for the next exposure.")
+        add(finder.findViewById(R.id.finder_format),"取景菜单 · 选择采集格式和取景框线。","Finder menu · Choose a capture format and framing guides.")
         if (candidates.isEmpty()) return false
         steps = candidates
         index = 0

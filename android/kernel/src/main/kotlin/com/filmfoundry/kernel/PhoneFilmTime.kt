@@ -9,6 +9,8 @@ import kotlin.math.*
 internal class PhoneFilmTime(film: Map<String,Any?>, exposure: Map<String,Any?>,
     develop: Map<String,Any?>, private val layers: Int) {
     val speed=FloatArray(layers) { 1f }
+    // Factory lamps see the stored stock, independently of the camera shutter.
+    val storageSpeed: FloatArray
     val storageFog=FloatArray(layers)
     private val retention=FloatArray(layers) { 1f }
     private val latentFog=FloatArray(layers)
@@ -28,16 +30,27 @@ internal class PhoneFilmTime(film: Map<String,Any?>, exposure: Map<String,Any?>,
         if(response!=null) {
             val vectors=setOf("storage_speed_loss_stops_per_year","storage_fog_rate_per_year","latent_fade_rate_per_day","latent_fog_rate_per_day","printout_rate_per_light_hour")
             val scalars=setOf("temperature_q10","humidity_sensitivity","bleached_printout_ratio","printout_grain_factor","printout_grain_radius_factor","printout_grain_clump_factor")
-            require(response["model"] in listOf("film_time_response_v1","film_time_response_v2") && response.keys.all { it=="model" || it in vectors || it in scalars }) { "Unsupported film time response" }
+            val separateFog = response["model"] == "film_time_response_v3"
+            val extra = if (separateFog) setOf("storage_fog_environment", "surface_salt_printout") else emptySet()
+            require((separateFog || response["model"] in listOf("film_time_response_v1","film_time_response_v2")) &&
+                response.keys.all { it=="model" || it in vectors || it in scalars || it in extra }) { "Unsupported film time response" }
             val q10=number(response["temperature_q10"] ?: 2.0,1.0,4.0)
             val humidity=number(response["humidity_sensitivity"] ?: 1.0,0.0,2.0)
             val bleachRatio=number(response["bleached_printout_ratio"] ?: .3,0.0,2.0)
             number(response["printout_grain_factor"] ?: .35,0.0,4.0)
             number(response["printout_grain_radius_factor"] ?: .7,.05,4.0)
             number(response["printout_grain_clump_factor"] ?: .5,.05,4.0)
-            fun environment(row: Map<String,Any?>)=q10.pow((number(row["temperature_c"],-40.0,60.0)-20)/10)*
-                max(.1,1+humidity*(number(row["relative_humidity"],0.0,1.0)-.5))
+            fun environment(row: Map<String,Any?>, thermal: Double=q10, moisture: Double=humidity)=
+                thermal.pow((number(row["temperature_c"],-40.0,60.0)-20)/10)*
+                max(.1,1+moisture*(number(row["relative_humidity"],0.0,1.0)-.5))
             val years=storage.orEmpty().sumOf { number(it["duration_days"],0.0,36500.0)/365*environment(it) }
+            val fogYears = if (separateFog) {
+                val fogEnvironment = requireNotNull(obj(response["storage_fog_environment"]))
+                require(fogEnvironment.keys == setOf("temperature_q10","humidity_sensitivity") && response["surface_salt_printout"] is Boolean)
+                val thermal = number(fogEnvironment["temperature_q10"],1.0,4.0)
+                val moisture = number(fogEnvironment["humidity_sensitivity"],0.0,2.0)
+                storage.orEmpty().sumOf { number(it["duration_days"],0.0,36500.0)/365*environment(it,thermal,moisture) }
+            } else years
             val speedLoss=vector(response["storage_speed_loss_stops_per_year"],listOf(.5,.35,.25))
             val fog=vector(response["storage_fog_rate_per_year"],listOf(.025,.020,.015))
             val fade=vector(response["latent_fade_rate_per_day"],listOf(.006,.004,.003))
@@ -45,7 +58,7 @@ internal class PhoneFilmTime(film: Map<String,Any?>, exposure: Map<String,Any?>,
             val lightRate=vector(response["printout_rate_per_light_hour"],listOf(.04,.035,.03))
             for(l in 0 until layers) {
                 speed[l]=2.0.pow(-min(100.0,speedLoss[l]*years)).toFloat()
-                storageFog[l]=(-expm1(-fog[l]*years)).toFloat()
+                storageFog[l]=(-expm1(-fog[l]*fogYears)).toFloat()
                 var a=1.0;var b=0.0
                 for(row in waiting.orEmpty()) {
                     val days=number(row["duration_hours"],0.0,876000.0)/24*environment(row)
@@ -60,6 +73,7 @@ internal class PhoneFilmTime(film: Map<String,Any?>, exposure: Map<String,Any?>,
                 printout[l]=(-expm1(-dose)).toFloat();bleachedPrintout[l]=(-expm1(-dose*bleachRatio)).toFloat()
             }
         }
+        storageSpeed=speed.copyOf()
         val duration=exposure["duration_seconds"]?.let { number(it,1e-9,86400.0) }
         val reciprocity=obj(film["reciprocity_response"])
         if(reciprocity!=null) {

@@ -17,7 +17,8 @@ class OpticalPreviewCache(private val maxPixelBytes: Long=16L*1024*1024) {
         // I/O must not hold the monitor: UI clear/trim and newer readers stay responsive.
         val value=load();val archive=value.archive
         val bytes=(archive.opticalDensityRgb.values.size.toLong()+(archive.spectralComponentAmounts?.values?.size ?: 0)+
-            (archive.spectralPostProcessDensityRgb?.values?.size ?: 0))*4
+            (archive.spectralPostProcessDensityRgb?.values?.size ?: 0)+(archive.emulsionGeometry?.values?.size ?: 0)+
+            (archive.spectralArea?.coverage?.values?.size ?: 0)+(archive.spectralArea?.coveredDensityRgb?.values?.size ?: 0))*4
         synchronized(this) { if(token==revision && bytes in 1..maxPixelBytes) retain(resultKey,value,bytes) }
         return value
     }

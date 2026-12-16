@@ -24,6 +24,9 @@ class ImageView(QtWidgets.QGraphicsView):
         self._image.setTransformationMode(QtCore.Qt.TransformationMode.SmoothTransformation)
         self._empty = scene.addText(text("选择来源，更新预览", "Choose a source and update preview"))
         self._empty.setDefaultTextColor(QtGui.QColor("#c4c4c4"))
+        option = self._empty.document().defaultTextOption()
+        option.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
+        self._empty.document().setDefaultTextOption(option)
         self.setBackgroundBrush(QtGui.QColor("#222222"))
         self.setStyleSheet("QGraphicsView {background:#222222; border:0;}")
         self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
@@ -90,6 +93,11 @@ class ImageView(QtWidgets.QGraphicsView):
         self._image.setPixmap(QtGui.QPixmap())
         self._empty.setPlainText(message)
         self._sync_source()
+        self._layout_message()
+
+    def _layout_message(self):
+        # The empty state must fit the viewport even between two side panels.
+        self._empty.setTextWidth(max(1, self.viewport().width() - 12))
         self.setSceneRect(self._empty.boundingRect())
 
     def show_image(self,image,*,preserve_view=False):
@@ -200,5 +208,7 @@ class ImageView(QtWidgets.QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._fit_mode:
+        if self.source is None:
+            self._layout_message()
+        elif self._fit_mode:
             self.fit()

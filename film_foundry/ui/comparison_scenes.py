@@ -7,9 +7,9 @@ from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
 
 ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 SCENES = (
-    ('人像', 'Portrait', 'astronaut.png'),
-    ('风光', 'Landscape', 'selection_valley.jpg'),
-    ('建筑', 'Architecture', 'selection_garden.jpg'),
+    ('红果绿叶', 'Red fruit and leaves', 'selection_fruit.jpg'),
+    ('檐铃', 'Eaves bell', 'selection_eaves.jpg'),
+    ('城市夜景', 'City at night', 'selection_night.jpg'),
 )
 
 
@@ -83,14 +83,6 @@ class ComparisonScenes(QtWidgets.QWidget):
     def credits(self):
         dialog = QtWidgets.QMessageBox(self)
         dialog.setWindowTitle(text('内置参考照片','Built-in reference photos'))
-        dialog.setTextFormat(QtCore.Qt.TextFormat.RichText)
-        dialog.setText(
-            '<b>Eileen Collins</b> · NASA · Public domain · '
-            '<a href="https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut">scikit-image</a><br>'
-            '<b>Winter Morning Sunrise Tunnel View Yosemite Valley</b> · Chase Lindberg · '
-            '<a href="https://commons.wikimedia.org/wiki/File:Winter_Morning_Sunrise_Tunnel_View_Yosemite_Valley_-_Yosemite_National_Park_(5763418254).jpg">Wikimedia Commons</a><br>'
-            '<b>IMG_2143 (china.jpg)</b> · Daniel Büchele (danielbuechele) · '
-            '<a href="https://www.flickr.com/photos/danielbuechele/6061409035/">Flickr</a><br>'
-            + text('风光、建筑均为缩小的参考照片，许可为','Landscape and architecture are resized reference photographs under')
-            + ' <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>.')
+        dialog.setText(text('三张参考照片均由 Film Foundry 项目组拍摄。',
+                            'All three reference photos were taken by the Film Foundry team.'))
         dialog.exec()

@@ -162,6 +162,7 @@ class PreviewRequest:
     cancel: CancelFlag | None = None
     probe: object = None
     alternate_edge: int | None = None
+    display_readings: dict | None = None
 
 
 def labeled_preview_tile(title: str, image: np.ndarray, tile_size: int) -> Image.Image:
@@ -773,7 +774,7 @@ class DarkroomPanel:
 
         status_bar = ui.Frame(self.root, padding=(12, 0, 12, 8))
         status_bar.pack(fill="x", side="bottom")
-        ui.Label(status_bar, textvariable=self.status, wraplength=860).pack(fill="x")
+        ui.Label(status_bar, textvariable=self.status, status_lines=2).pack(fill="x")
 
         for frame in (self.paths_frame, self.develop_frame, self.scan_frame):
             frame.columnconfigure(1, weight=1)
@@ -2025,7 +2026,8 @@ class DarkroomPanel:
         config = request.config
         if mode == "full":
             original, result, _hit = self._preview_session.render(request.source_path, config, long_edge=request.long_edge,
-                path_seed_offset=request.path_seed_offset,alternate_edge=request.alternate_edge)
+                path_seed_offset=request.path_seed_offset,alternate_edge=request.alternate_edge,
+                display_readings=request.display_readings)
             self._post_preview(request.token, lambda: self._show_preview(request.source_path.name, original, result, tr("preview.input_image"), tr("preview.final_positive")))
             return
         if mode == "develop_latent":
@@ -2088,7 +2090,9 @@ class DarkroomPanel:
                 preview_long_edge=request.long_edge, preview_session=self._preview_session,alternate_edge=request.alternate_edge)
         else:
             scanned, scan_source, preview = scan_from_file(negative_path, config, retain_stages=True)
-        positive_observation = str(scanned.input_polarity).strip().lower() == "positive"
+        if request.display_readings is not None:
+            request.display_readings["levels"] = scanned.metadata.get("display_levels")
+        positive_observation = str(scanned.input_polarity).strip().lower() in ("positive", "uninterpreted")
         if positive_observation:
             inspector_items = [
                 (tr("preview.stage.transmitted_medium"), preview),

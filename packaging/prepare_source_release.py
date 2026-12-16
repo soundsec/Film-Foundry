@@ -1,7 +1,7 @@
 """Prepare allowlisted desktop/optional Android sources or public documents.
 
-This never updates a Git checkout, stages files, deletes files or copies user
-images/settings. Review the prepared tree before merging it into a checkout.
+Full exports require a new directory. Documentation modes update an existing
+destination. No mode stages files, deletes files or copies user images/settings.
 """
 from __future__ import annotations
 
@@ -41,7 +41,15 @@ def copy_source_file(source: Path, target: Path) -> None:
         shutil.copy2(source,target)
     else:
         # Stable text diffs across Windows and Unix; no code reformatting.
-        target.write_text(source.read_text(encoding="utf-8-sig"),encoding="utf-8",newline="\n")
+        text = source.read_text(encoding="utf-8-sig")
+        if source.name == ".gitignore":
+            common, marker, local = text.partition("\n# BEGIN LOCAL ONLY\n")
+            if marker:
+                _, end, rest = local.partition("# END LOCAL ONLY\n")
+                if not end:
+                    raise ValueError("Unterminated local ignore block")
+                text = common + rest
+        target.write_text(text, encoding="utf-8", newline="\n")
 
 
 def public_links(content: str) -> str:
@@ -62,22 +70,42 @@ def public_links(content: str) -> str:
     return content
 
 
-def copy_public_docs(source: Path, target: Path) -> int:
-    destination=target/"docs";destination.mkdir(parents=True,exist_ok=True)
-    count=0
+def copy_document(source: Path, target: Path, *, nested: bool, in_docs: bool = False) -> int:
+    if not source.is_file():
+        return 0
+    text = public_links(source.read_text(encoding="utf-8-sig"))
+    if nested and in_docs:
+        # Only the public Markdown directory moves. The image directory stays put.
+        for prefix in ("android/", "film_foundry/", "packaging/", "third_party_licenses/",
+                       "THIRD_PARTY_NOTICES.md", "README.md", "README.en.md"):
+            text = text.replace(f"(../{prefix}", f"(../../{prefix}")
+        text = text.replace("(images/", "(../images/").replace('src="images/', 'src="../images/')
+    elif nested:
+        for name in PUBLIC_DOCS:
+            text = text.replace(f"(docs/{name}", f"(docs/public/{name}")
+            text = text.replace(f"(../docs/{name}", f"(../docs/public/{name}")
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return 1
+
+
+def copy_public_docs(source: Path, target: Path, *, nested: bool = False,
+                     include_notices: bool = True) -> int:
+    destination = target / "docs"
+    pages = destination / "public" if nested else destination
+    pages.mkdir(parents=True, exist_ok=True)
+    count = 0
     for name in PUBLIC_DOCS:
-        candidates=(source/"docs"/"public"/name,source/"docs"/name)
-        path=next((path for path in candidates if path.is_file()),None)
-        if path is not None:
-            content=public_links(path.read_text(encoding="utf-8-sig"))
-            (destination/name).write_text(content,encoding="utf-8",newline="\n")
-            count+=1
-    for name in ("README.md","README.en.md","THIRD_PARTY_NOTICES.md"):
-        path=source/name
-        if path.is_file():
-            (target/name).write_text(public_links(path.read_text(encoding="utf-8-sig")),encoding="utf-8",newline="\n")
+        path = source / "docs" / "public" / name
+        if not path.is_file():
+            path = source / "docs" / name
+        count += copy_document(path, pages / name, nested=nested, in_docs=True)
+    root_docs = ("README.md", "README.en.md")
+    if include_notices:
+        root_docs += ("THIRD_PARTY_NOTICES.md",)
+    for name in root_docs:
+        count += copy_document(source / name, target / name, nested=nested)
     for image_folder in ("desktop-0.4.0", "mobile-0.1.0", "desktop-dev-2026-11-10",
-                         "desktop-0.5.0", "desktop-0.5.1", "desktop-0.5.2", "mobile-0.2.0", "examples-en"):
+                         "desktop-0.5.0", "desktop-0.5.2", "desktop-0.5.3", "mobile-0.2.0", "examples-en"):
         image_source=source/"docs"/"images"/image_folder
         if not image_source.is_dir():
             continue
@@ -86,7 +114,7 @@ def copy_public_docs(source: Path, target: Path) -> int:
         for image in sorted(path for path in image_source.iterdir() if path.suffix.lower() in {".png", ".jpg", ".svg"} and path.is_file()):
             shutil.copy2(image,image_target/image.name);count+=1
     # Project overview pictures have stable names independent of a release.
-    for name in ("showcase.jpg", "shared-process.jpg", "material-details.jpg",
+    for name in ("darkroom-cover.jpg", "showcase.jpg", "shared-process.jpg", "material-details.jpg",
                  "fruit-and-leaves.jpg", "film-stocks.jpg", "seven-materials.jpg",
                  "color-film-filters.jpg", "reversal-filters.jpg", "silver-film-filters.jpg",
                  "coating-workspace.png", "coating-experiment.jpg", "coating-grain.png"):
@@ -94,6 +122,34 @@ def copy_public_docs(source: Path, target: Path) -> int:
         if image.is_file():
             (destination/"images").mkdir(parents=True,exist_ok=True)
             shutil.copy2(image,destination/"images"/name);count+=1
+    return count
+
+
+def sync_docs(source: Path, target: Path) -> int:
+    """Copy the public guides into the destination's existing layout."""
+    nested = (target / "docs" / "public").is_dir()
+
+    def photos(root: Path) -> set[str]:
+        return {p.name for p in (root / "film_foundry/assets").glob("*")
+                if p.suffix.lower() in {".jpg", ".png"}}
+
+    # The notices describe the bundled files, which a docs update cannot change.
+    keep_credits = ((target / "THIRD_PARTY_NOTICES.md").is_file()
+                    and (target / "film_foundry/assets").is_dir()
+                    and photos(source) != photos(target))
+    count = copy_public_docs(source, target, nested=nested, include_notices=not keep_credits)
+    if keep_credits:
+        print("Kept existing photo credits for the destination assets.")
+    for name in ("android/README.md", "android/TRANSLATING.md",
+                 "languages/README.md", "packaging/README.md"):
+        if (target / name).is_file():
+            count += copy_document(source / name, target / name, nested=nested)
+    if (target / "packaging").is_dir():
+        for name in PORTABLE_GUIDES:
+            src = source / "packaging" / name
+            if src.is_file():
+                shutil.copy2(src, target / "packaging" / name)
+                count += 1
     return count
 
 
@@ -105,9 +161,10 @@ def copy_languages(source: Path, target: Path, *, portable: bool = False) -> int
         for section in ("docs", "android"):
             guide = guide.replace(f"(../{section}/", f"(https://github.com/soundsec/Film-Foundry/blob/main/{section}/")
     (destination / "README.md").write_text(guide, encoding="utf-8", newline="\n")
-    for name in ("ja_JP.json", "fr_FR.json"):
+    names = ("ja_JP.json", "fr_FR.json", "de_DE.json")
+    for name in names:
         copy_source_file(source / "languages" / name, destination / name)
-    return 3
+    return 1 + len(names)
 
 
 def copy_portable_guides(source: Path, target: Path) -> int:
@@ -189,7 +246,7 @@ def prepare(source: Path, target: Path, *, include_packaging: bool = True,
     copied+=copy_public_docs(source,target)
     if include_android:
         copied += copy_android_sources(source, target)
-    for name in ("finder_resources.bin", "selection_examples.sqlite3", "selection_valley.jpg", "selection_garden.jpg"):
+    for name in ("finder_resources.bin", "selection_examples.sqlite3", "selection_fruit.jpg", "selection_eaves.jpg", "selection_night.jpg"):
         resource = Path("film_foundry/assets") / name
         copy_source_file(source / resource, target / resource)
         copied += 1
@@ -200,7 +257,8 @@ def main() -> None:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination",type=Path)
     docs_mode=parser.add_mutually_exclusive_group()
-    docs_mode.add_argument("--docs-only",action="store_true")
+    docs_mode.add_argument("--docs-only", action="store_true",
+                           help="Update public Markdown, screenshots and guides using the destination layout.")
     docs_mode.add_argument("--portable-docs",action="store_true",help="Copy the two offline PDF guides and portable language packs.")
     build_mode=parser.add_mutually_exclusive_group()
     build_mode.add_argument("--include-packaging",action="store_true",default=True,help="Include the small public build-file allowlist (default).")
@@ -214,7 +272,9 @@ def main() -> None:
             count = copy_portable_guides(source, target)
             count += copy_languages(source, target, portable=True)
         else:
-            count = copy_public_docs(source, target)
+            if source == target:
+                parser.error("Choose a separate destination for documentation")
+            count = sync_docs(source, target)
     else:
         count=prepare(source,target,include_packaging=args.include_packaging,
                       include_android=args.include_android)

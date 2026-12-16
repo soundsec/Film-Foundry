@@ -36,7 +36,8 @@ class ResetNumber(QtWidgets.QDoubleSpinBox):
         self.reset_button.clicked.connect(lambda:self.setValue(self._reset_value))
         self.valueChanged.connect(self._sync_reset)
         self.setMinimumWidth(115)
-        self.lineEdit().setTextMargins(0,0,24,0)
+        self.setProperty("hasReset", True)
+        self.setMinimumHeight(self.reset_button.height() + 2)
 
     def set_reset_value(self, value):
         self._reset_value=float(value);self._sync_reset()
@@ -49,7 +50,8 @@ class ResetNumber(QtWidgets.QDoubleSpinBox):
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        self.reset_button.move(max(0,self.width()-25),max(0,(self.height()-24)//2))
+        button = self.reset_button
+        button.move(max(0, self.width() - button.width() - 1), max(0, (self.height() - button.height()) // 2))
         self.reset_button.raise_()
 
 

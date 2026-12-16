@@ -1,8 +1,8 @@
 # Film Foundry language packs
 
-The Japanese and French trial packs each translate 170 entries. Missing entries use English.
+Desktop and Android include Chinese and English, plus Japanese, French and German marked as AI translations. The guides are available in Chinese and English. Untranslated labels fall back to English.
 
-日语和法语试译各含 170 条，未译内容显示英语。
+桌面和 Android 默认提供中文、英语、日语、法语和德语。日语、法语和德语标注为 AI 翻译，未翻译的界面文字回退到英语。使用文档保留中文和英文。
 
 Copy a UTF-8 dictionary here using its language code as the filename, for example `fr_CA.json`. Reopen desktop Settings and select its display name under Appearance & Layout.
 

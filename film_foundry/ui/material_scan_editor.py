@@ -1,6 +1,7 @@
 """Reduced scanner editor using the same curve and colour controls as film."""
 from copy import deepcopy
 from film_foundry.ui.qt import QtCore,QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text,CurveEditor
 from film_foundry.ui.color_mixer import ColorMixerEditor
 from film_foundry.app.material_scan import DEFAULTS,normalize_adjustments
@@ -12,7 +13,14 @@ class MaterialScanEditor(QtWidgets.QDialog):
         self.setWindowTitle(text('扫描与成片','Scan & output'));self.setMinimumSize(540,460)
         self.base=normalize_adjustments(settings);self.result_settings=deepcopy(self.base)
         layout=QtWidgets.QVBoxLayout(self);tabs=QtWidgets.QTabWidget()
-        split=QtWidgets.QSplitter();split.addWidget(tabs);layout.addWidget(split,1)
+        split=QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
+        sidebar=QtWidgets.QScrollArea()
+        sidebar.setWidgetResizable(True)
+        sidebar.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        sidebar.setWidget(tabs)
+        split.addWidget(sidebar)
+        layout.addWidget(split,1)
         basic=QtWidgets.QWidget();form=QtWidgets.QFormLayout(basic);tabs.addTab(basic,text('影调','Tone'))
         self.controls={};self.sliders={}
         for key,zh,en,lo,hi in [('print_gamma','反差','Contrast',.01,8),('scan_saturation','饱和度','Saturation',0,4),
@@ -27,7 +35,7 @@ class MaterialScanEditor(QtWidgets.QDialog):
                 slider.valueChanged.connect(lambda v,c=control:c.setValue(v/1000));control.valueChanged.connect(lambda v,s=slider:s.setValue(round(v*1000)))
                 row.addWidget(slider,1);row.addWidget(control);form.addRow(text(zh,en),row)
             else:form.addRow(text(zh,en),control)
-        self.normalize=QtWidgets.QCheckBox(text('自动黑白位','Auto black and white points'));form.addRow(self.normalize)
+        self.normalize=QtWidgets.QCheckBox(text('自动黑白位','Auto black and white points'));form.insertRow(2,self.normalize)
         self.normalize.setToolTip(text('只按亮度确定黑白位，白边不参与测量；保留材料色调和用户分色偏好。','Luminance endpoints measured without the border; preserves material tint and colour preferences.'))
         self.normalize.toggled.connect(self.sync)
         color=QtWidgets.QWidget();color_form=QtWidgets.QFormLayout(color);tabs.addTab(color,text('色彩','Colour'))
@@ -39,7 +47,7 @@ class MaterialScanEditor(QtWidgets.QDialog):
         self.curves={}
         for key,zh,en in [('tone_curve','影调曲线','Tone curve'),('color_curve_rgb','RGB 曲线','RGB curves')]:
             editor=CurveEditor(key);self.curves[key]=editor;tabs.addTab(editor,text(zh,en))
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=StatusLabel();layout.addWidget(self.status)
         reset=QtWidgets.QPushButton(text('恢复中性','Reset to neutral'));reset.clicked.connect(lambda:self.load({}));layout.addWidget(reset)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept);buttons.rejected.connect(self.reject);layout.addWidget(buttons)
@@ -52,7 +60,11 @@ class MaterialScanEditor(QtWidgets.QDialog):
             self.preview=MaterialPreview(lambda:{'material':parent.material_values(),'view':asdict(parent.conditions()),
                 'scan_adjustments':self.read_settings()},renderer=FamilyPreviewSession(parent.kind))
             self.preview.setToolTip(text('当前材料参考流程的标靶预览；扫描调整复用已形成标靶，不推进实际片体。','Target preview of the material reference process. Scan edits reuse its formation and never advance the actual body.'))
-            split.addWidget(self.preview);split.setSizes([460,520])
+            split.insertWidget(0,self.preview)
+            split.setStretchFactor(0,1)
+            split.setStretchFactor(1,0)
+            self.resize(1040,640)
+            split.setSizes([630,370])
             for control in (*self.controls.values(),*self.balance):control.valueChanged.connect(self.preview.invalidate)
             self.normalize.toggled.connect(self.preview.invalidate);self.mixer.changed.connect(self.preview.invalidate)
             for editor in self.curves.values():editor.changed.connect(self.preview.invalidate)

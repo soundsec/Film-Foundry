@@ -1,5 +1,7 @@
 package com.filmfoundry.workflow
 
+import com.filmfoundry.interchange.PhoneMaterialPhenomena
+
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
@@ -91,6 +93,17 @@ class PhoneMaterialDefaultsTest {
         assertEquals(fast,PhoneMaterialDefaults.exposureRecipe(emptyMap(),mapOf(setting to fast))[key])
         assertThrows(IllegalArgumentException::class.java) { PhoneMaterialDefaults.exposureRecipe(emptyMap(),mapOf(setting to "future")) }
     }
+    @Test fun newLoadsUseSampledOpticsAndOldRollsKeepTheirExposure() {
+        val stock = mapOf("emulsion_mtf_strength" to .22, "halation_strength" to 0.0)
+        val old = PhoneMaterialDefaults.exposureRecipe(stock, mapOf("spatial_effects_revision" to "phone_exposure_optics_v1"))
+        assertEquals(stock, old["film"])
+        assertFalse(old.containsKey(PhoneMaterialPhenomena.OPTICS_OPTION))
+        assertFalse(old.containsKey("enable_mtf"))
+        val current = PhoneMaterialDefaults.exposureRecipe(stock, PhoneMaterialDefaults.previewCaptureSettings())
+        assertEquals(PhoneMaterialPhenomena.SAMPLED_OPTICS, current[PhoneMaterialPhenomena.OPTICS_OPTION])
+        assertEquals(false, PhoneMaterialDefaults.exposureRecipe(stock, emptyMap())["enable_mtf"])
+    }
+
     @Test fun naturalKeepsStockStrengthsAndOtherLevelsAdjustThemWithoutChangingTheSource() {
         val stock=mapOf("grain_strength" to .045,"silver_grain_strength" to .06,"emulsion_mtf_strength" to .3,"halation_strength" to .2,
             "name" to "fixture","density_max" to listOf(2.0,1.9,2.1))
@@ -109,7 +122,7 @@ class PhoneMaterialDefaultsTest {
         val off=PhoneMaterialDefaults.withLevels(mapOf("grain_strength" to .045,"silver_grain_strength" to .06),0,0,0,1.0)
         for(key in listOf("grain_strength","silver_grain_strength","emulsion_mtf_strength","halation_strength")) assertEquals(0.0,off[key])
         val normal=PhoneMaterialDefaults.withLevels(emptyMap(),2,1,1,1.0)
-        assertEquals(.025,normal["grain_strength"]);assertEquals(.22,normal["emulsion_mtf_strength"]);assertEquals(.12,normal["halation_strength"])
+        assertEquals(.025,normal["grain_strength"]);assertEquals(.25,normal["emulsion_mtf_strength"]);assertEquals(.12,normal["halation_strength"])
         val limits=PhoneMaterialDefaults.withLevels(mapOf("grain_strength" to .2,"silver_grain_strength" to .4,"emulsion_mtf_strength" to .8,"halation_strength" to 1.8),3,2,2,1.0)
         assertEquals(.25,limits["grain_strength"]);assertEquals(.5,limits["silver_grain_strength"]);assertEquals(1.0,limits["emulsion_mtf_strength"]);assertEquals(2.0,limits["halation_strength"])
     }

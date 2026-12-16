@@ -53,8 +53,10 @@ def expose(image,material=PaperMaterial(),*,group_id,seed=0,schema_version=2):
     image=s.image_rgb(image);h,w=image.shape[:2]
     cover,paper=(scaled.paper_structure((h,w),seed,material) if schema_version>=2 and ms.enabled(material) else
                  s.coating((h,w),seed,material.coating_variation,material.edge_loss,material.texture))
+    cover = s.apply_reserve(material, cover)
     pools=np.repeat(cover[...,None],3,axis=2)
     dose = image + material.preflash_dose if material.preflash_dose else image.view()
+    dose = s.prepare_exposure(dose, material)
     return PaperState(group_id,seed,material,'exposed',0.,{'dose':dose,'halide':pools,
         'silver':uniform_field(pools.shape),'removed_silver':uniform_field(pools.shape),'dye':uniform_field(pools.shape),
         'coating':cover,'paper':paper*material.paper_reflectance,'residue':uniform_field(pools.shape),
@@ -152,6 +154,7 @@ def validate_body(body):
     return s.validate_body(body,FAMILY,'paper_print',f'paper_reflection_v{body.schema_version}',spec,PaperMaterial,version=body.schema_version)
 
 
+@s.through_print
 def observe(body,view=ViewingConditions()):
     m=validate_body(body);f=body.fields
     from .observation_compute import sheet

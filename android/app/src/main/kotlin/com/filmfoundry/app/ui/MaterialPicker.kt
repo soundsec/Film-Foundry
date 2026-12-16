@@ -49,7 +49,7 @@ class MaterialPicker(private val activity: ComponentActivity,private val shell: 
             setOnCheckedChangeListener { _,checked -> showVariants=checked; refresh(selectedId) }
         }
         addView(variants)
-        refresh(null)
+        refresh(if (com.filmfoundry.interchange.SpecialStockPairs.external(current)) "current" else null)
     }
     private fun c(zh: String,en: String)=shell.copy(zh,en)
     private fun label(item: Choice)=MaterialSelection.displayName(item.film,item.name,c("zh","en")=="en")

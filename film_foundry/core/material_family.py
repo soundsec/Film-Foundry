@@ -1,5 +1,5 @@
 """Experimental family-neutral envelopes. No film pools or optical-density assumptions."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from copy import copy
 from functools import wraps
 from types import MappingProxyType
@@ -55,11 +55,20 @@ class MediumBody:
     fields: Mapping[str, np.ndarray]
     usable_negative: bool = False
     presentation_json: str = "{}"
+    print_throughput_rgb: np.ndarray | None = None
 
     def __post_init__(self):
         if not self.group_id or not self.body_id or self.schema_version < 1:
             raise ValueError("Versioned medium identity required")
         object.__setattr__(self, "fields", frozen_fields(self.fields))
+        if self.print_throughput_rgb is not None:
+            layer = freeze_array(self.print_throughput_rgb)
+            if layer.shape != next(iter(self.fields.values())).shape[:2]+(3,):
+                raise ValueError("Invalid print layer dimensions")
+            low, high = array_bounds(layer)
+            if not 0. <= low <= high <= 1.:
+                raise ValueError("Invalid print transmission")
+            object.__setattr__(self, "print_throughput_rgb", layer)
         presentation=json.loads(self.presentation_json)
         if not isinstance(presentation,dict) or presentation.get("frame","none") not in ("none","equal","pod"):
             raise ValueError("Invalid material presentation")
@@ -75,6 +84,8 @@ class MediumBody:
         if not 0<=start<stop<=height:raise ValueError('Invalid observation rows')
         result=copy(self)
         object.__setattr__(result,'fields',MappingProxyType({key:value[start:stop] for key,value in self.fields.items()}))
+        if self.print_throughput_rgb is not None:
+            object.__setattr__(result, "print_throughput_rgb", self.print_throughput_rgb[start:stop])
         return result
 
 
@@ -103,6 +114,17 @@ class ViewingConditions:
     background_rgb: tuple[float, float, float] = (.02, .02, .02)
     include_border: bool = False
     border_style: str = "material"
+
+
+def through_print(observer):
+    """Every linear observer, optical relay and scanner sees the same frozen ink."""
+    @wraps(observer)
+    def read(body, view=ViewingConditions()):
+        if body.print_throughput_rgb is None:
+            return observer(body, view)
+        light = observer(body, replace(view, include_border=False)) * body.print_throughput_rgb
+        return light if body.role == "silver_plate" else frame_observation(body, light, view)
+    return read
 
 
 def observation_border(body,shape,view):

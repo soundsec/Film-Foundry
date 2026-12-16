@@ -456,7 +456,7 @@ def process_program_payload(program: FilmProcessProgram) -> dict[str, object]:
                    if step.bath_conditions is not None else {}),
                 **({"silver_contact": step.silver_contact.definition()} if step.silver_contact is not None else {}),
                 **({"pore_wash_event": dict(step.pore_wash_event)} if step.pore_wash_event is not None else {}),
-                **({"bath_coupler": asdict(step.bath_coupler)} if step.bath_coupler is not None else {}),
+                **({"bath_coupler": step.bath_coupler.definition()} if step.bath_coupler is not None else {}),
                 **({"nucleator_dose": step.nucleator_dose} if step.nucleator_dose is not None else {}),
                 **({"unconditioned_bleach_fraction": step.unconditioned_bleach_fraction}
                    if step.unconditioned_bleach_fraction is not None else {}),
@@ -521,6 +521,10 @@ def _custom_positive_reference(steps):
                 activation = ready / halide if halide else 0.
             elif action == "fix_halide": halide *= 1 - f; bleached *= 1 - f
             elif action == "remove_silver": silver *= 1 - f
+            elif action == "silver_dye_bleach":
+                extent = min(silver, dye) * f
+                silver -= extent
+                dye -= extent
             elif action == "destroy_dye": dye *= 1 - f
         return dye * color + silver * .85 + (halide + bleached) * .12
     return density(.01) > density(.99) + 1e-8

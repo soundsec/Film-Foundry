@@ -14,6 +14,7 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
     private val constants = linkedMapOf<String, NpyValue>()
     private var keys: Set<String>? = null
     private var rowsWritten = 0
+    private var dryLayerOmitted = false
     private val scratch = ByteBuffer.allocate(65536).order(ByteOrder.LITTLE_ENDIAN)
     private val scratchFloats=scratch.asFloatBuffer()
     var height: Int = height
@@ -27,13 +28,15 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
         directory=lease.directory
     }
 
-    private inner class Field(val shape: IntArray) {
+    private inner class Field(val shape: IntArray, private val inventory: Boolean = false) {
         val file = File(directory, "array_${fields.size}.f32")
         private var stream: OutputStream? = null
         private var reader: RandomAccessFile? = null
         private var sealed = false
         private var materialized = false
         private var constantBits = 0
+        // A uniform stock can have a different amount on each physical coating.
+        private var perLayer: IntArray? = null
         var count = 0L
 
         // Only the synchronous NpyCodec numeric sink may mark its values already finite.
@@ -43,13 +46,23 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
             while (offset < size) {
                 checkCancel()
                 val n = minOf(size - offset, scratch.capacity() / 4)
-                if (count == 0L) constantBits = values[offset].toRawBits()
+                if (count == 0L) {
+                    constantBits = values[offset].toRawBits()
+                    if (inventory && shape[2] == 3 && n >= 3) perLayer = IntArray(3) { values[it].toRawBits() }
+                }
                 if (!finiteValidated) for (i in offset until offset+n) {
                     val v=values[i]
                     if (!(v>=-Float.MAX_VALUE && v<=Float.MAX_VALUE)) throw NpyException("array cannot contain NaN or Infinity.")
                 }
                 var constant = stream == null
-                if (constant) for (i in offset until offset+n) {
+                val pattern = perLayer
+                if (constant && pattern != null) {
+                    var lane = (count % 3).toInt()
+                    for (i in offset until offset+n) {
+                        if (values[i].toRawBits() != pattern[lane]) { constant=false;break }
+                        if (++lane == 3) lane = 0
+                    }
+                } else if (constant) for (i in offset until offset+n) {
                     if (values[i].toRawBits() != constantBits) { constant=false;break }
                 }
                 if (stream == null && !constant) {
@@ -70,8 +83,11 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
 
         private fun writeConstant(output: OutputStream, size: Long) {
             scratch.clear()
-            val chunk = minOf(size, (scratch.capacity() / 4).toLong()).toInt()
-            repeat(chunk) { scratch.putInt(constantBits) }
+            val pattern = perLayer
+            val capacity = scratch.capacity() / 4
+            val block = if (pattern == null) capacity else capacity - capacity % 3
+            val chunk = minOf(size, block.toLong()).toInt()
+            repeat(chunk) { scratch.putInt(pattern?.get(it % 3) ?: constantBits) }
             var remaining = size
             while (remaining > 0) {
                 checkCancel()
@@ -100,15 +116,18 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
 
         fun rows(start: Int, countRows: Int): FloatNd {
             seal()
-            val countValues = Math.multiplyExact(Math.multiplyExact(countRows, width), shape[2])
+            val countValues = Math.multiplyExact(Math.multiplyExact(countRows, width), shape.getOrElse(2) { 1 })
             val values = FloatArray(countValues)
             checkCancel()
-            if (!materialized) values.fill(Float.fromBits(constantBits))
-            else {
+            if (!materialized) {
+                val pattern = perLayer
+                if (pattern == null) values.fill(Float.fromBits(constantBits))
+                else for (i in values.indices) values[i] = Float.fromBits(pattern[i % 3])
+            } else {
                 // This spool already has a single-reader contract (shared scratch buffer).
                 // Reuse its handle across row blocks; the owner closes it before deleting files.
                 val input=reader ?: RandomAccessFile(file,"r").also { reader=it }
-                input.seek(start.toLong() * width * shape[2] * 4)
+                input.seek(start.toLong() * width * shape.getOrElse(2) { 1 } * 4)
                 var offset = 0
                 while (offset < values.size) {
                     checkCancel()
@@ -119,7 +138,7 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
                     offset += n
                 }
             }
-            return FloatNd(intArrayOf(countRows, width, shape[2]), values)
+            return FloatNd(shape.copyOf().also { it[0] = countRows }, values)
         }
     }
 
@@ -129,12 +148,12 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
         require(rows > 0 && rowsWritten.toLong() + rows <= height) { "row output exceeds full frame" }
         if (keys == null) keys = entries.keys.toSet() else require(keys == entries.keys) { "row fields changed" }
         for ((key, value) in entries) {
-            if (value is NpyValue.Float32 && value.array.shape.size == 3) {
+            if (value is NpyValue.Float32 && (value.array.shape.size == 3 || key == SpectralOptics.COVERAGE_KEY)) {
                 val shape = value.array.shape
                 require(shape[0] == rows && shape[1] == width) { "row block dimensions mismatch" }
-                val global = intArrayOf(height, width, shape[2])
+                val global = shape.copyOf().also { it[0] = height }
                 require(global.fold(1L) { a, b -> Math.multiplyExact(a, b.toLong()) } * 4 + NpyCodec.floatHeader(global).size <= NpyCodec.MAX_BYTES) { "NPZ member exceeds size limit" }
-                val field = fields.getOrPut(key) { Field(global) }
+                val field = fields.getOrPut(key) { Field(global, key.startsWith(CoatingLatentWire.PREFIX)) }
                 require(field.shape.contentEquals(global)) { "row channel count changed" }
                 field.append(value.array.values, value.array.values.size)
             } else {
@@ -171,11 +190,21 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
         for ((key, field) in fields) entries[key] = NpyValue.Float32(field.rows(start, rows))
         return NpzMediumArchive().latentFromEntries(entries, allowConsumed)
     }
-    fun opticalRows(start: Int,rows: Int): DevelopedOpticalArchive {
-        require(start>=0 && rows>0 && start.toLong()+rows<=height)
-        val entries=constants.toMutableMap()
-        for((key,field) in fields) entries[key]=NpyValue.Float32(field.rows(start,rows))
-        return NpzMediumArchive().opticalFromEntries(entries)
+    /** Linear optical printing reads only this plane after the archive has been validated. */
+    fun densityRows(start: Int,count: Int): FloatArray {
+        require(start>=0 && count>0 && start<=height-count)
+        return fields.getValue(DataKernel.OPTICAL_DENSITY_KEY).rows(start,count).values
+    }
+
+    fun opticalRows(start: Int, rows: Int, includeGeometry: Boolean = true): DevelopedOpticalArchive {
+        require(start >= 0 && rows > 0 && start.toLong() + rows <= height)
+        val entries = constants.toMutableMap()
+        val omit = dryLayerOmitted || (!includeGeometry && DataKernel.EMULSION_GEOMETRY_KEY in fields)
+        for ((key, field) in fields) {
+            if (omit && key == DataKernel.EMULSION_GEOMETRY_KEY) continue
+            entries[key] = NpyValue.Float32(field.rows(start, rows))
+        }
+        return NpzMediumArchive().opticalFromEntries(entries, dryLayerOmitted = omit)
     }
 
     override fun close() {
@@ -189,25 +218,42 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
     }
 
     companion object {
-        fun readOptical(input: InputStream,root: File,checkCancel: ()->Unit={}): RowArchiveSpool {
+        fun readOptical(input: InputStream, root: File, checkCancel: () -> Unit = {}) =
+            readOptical(input, root, checkCancel, retainGeometry = true)
+
+        /** Static film scans never sample surface normals. Check the field without staging it on disk. */
+        fun readForStaticScan(input: InputStream, root: File, checkCancel: () -> Unit = {}) =
+            readOptical(input, root, checkCancel, retainGeometry = false)
+
+        private fun readOptical(input: InputStream, root: File, checkCancel: () -> Unit, retainGeometry: Boolean): RowArchiveSpool {
+            var omittedShape: IntArray? = null
             val spool=RowArchiveSpool(root,0,0,checkCancel)
             try {
-                val channels=mapOf(DataKernel.OPTICAL_DENSITY_KEY to 3,SpectralOptics.AMOUNTS_KEY to 9,SpectralOptics.POST_PROCESS_KEY to 3)
+                val channels = OpticalFields.channels
                 val scalars=NpzFile.readChunks(input,{ it==DataKernel.DEVELOPED_METADATA_KEY || it==DataKernel.CLEAR_BASE_KEY }) { key,shape,offset,values,n ->
                     checkCancel()
                     channels[key]?.let { c ->
-                        require(shape.size==3 && shape[2]==c && shape[0]>0 && shape[1]>0) { "Invalid optical row shape" }
+                        OpticalFields.checkShape(shape, c)
+                        if (key == DataKernel.EMULSION_GEOMETRY_KEY && !retainGeometry) {
+                            validateDrySamples(values, offset, n)
+                            if (offset == 0) omittedShape = shape.copyOf()
+                            return@readChunks
+                        }
                         val field=spool.fields.getOrPut(key) {
                             require(root.usableSpace>=shape[0].toLong()*shape[1]*c*4+16L*1024*1024) { "Insufficient optical scratch storage" }
                             spool.Field(shape.copyOf())
                         }
                         require(field.shape.contentEquals(shape) && field.count==offset.toLong())
-                        if(key!=SpectralOptics.POST_PROCESS_KEY) for(i in 0 until n) require(values[i]>=0f) { "Invalid optical sample" }
+                        OpticalFields.checkChunk(key, offset, values, n)
                         field.append(values,n,finiteValidated=true)
                     }
                 }
                 spool.constants.putAll(scalars)
                 val shape=spool.fields[DataKernel.OPTICAL_DENSITY_KEY]?.shape ?: error("Missing optical density")
+                omittedShape?.let {
+                    require(it[0] == shape[0] && it[1] == shape[1]) { "Emulsion geometry size mismatch" }
+                    spool.dryLayerOmitted = true
+                }
                 spool.height=shape[0];spool.width=shape[1]
                 for(field in spool.fields.values) {
                     require(field.shape[0]==spool.height && field.shape[1]==spool.width && field.count==field.shape.fold(1L){ a,b->a*b })
@@ -223,9 +269,13 @@ class RowArchiveSpool(root: File, height: Int, width: Int,
                 val pools = (DataKernel.LATENT_REQUIRED_ARRAYS + DataKernel.LATENT_OPTIONAL_ARRAYS).toSet()
                 val scalar = NpzFile.readChunks(input, { it == DataKernel.LATENT_METADATA_KEY }) { key, shape, offset, values, n ->
                     checkCancel()
-                    if (key in pools) {
+                    if (key in pools || key.startsWith(CoatingLatentWire.PREFIX)) {
                         require(shape.size == 3 && shape[2] in listOf(1, 3)) { "latent pool must be HxWx1 or HxWx3" }
-                        val field = spool.fields.getOrPut(key) { spool.Field(shape.copyOf()) }
+                        val field = spool.fields.getOrPut(key) {
+                            val inventory = key.startsWith(CoatingLatentWire.PREFIX)
+                            if (inventory) require(spool.fields.keys.count { it.startsWith(CoatingLatentWire.PREFIX) } < 3)
+                            spool.Field(shape.copyOf(), inventory)
+                        }
                         require(field.count == offset.toLong()) { "nonsequential numeric chunks" }
                         field.append(values, n, finiteValidated=true)
                     }

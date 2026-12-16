@@ -44,7 +44,8 @@ def validate(value):
             try:valid=fields(source)==fields(translation)
             except ValueError:valid=False
             if not valid:raise ValueError('Keep all format placeholders unchanged: '+key[:120])
-    return dict(format='film-foundry-language',version=1,code=code,name=name.strip(),fallback=fallback,translations=entries)
+    return dict(format='film-foundry-language',version=1,code=code,name=name.strip(),fallback=fallback,
+                translations=entries,ai_translated=value.get('ai_translated') is True)
 
 
 def read_pack(path):
@@ -95,6 +96,7 @@ def export_template(path, language=None):
         name=existing.get('name','My language'),fallback=existing.get('fallback','en_US'),
         translations={key:existing.get('translations',{}).get(key,'') for key in reference},reference=reference)
     # Keep newer / manually added entries when exporting an installed pack for revision.
+    if existing.get('ai_translated'):value['ai_translated']=True
     value['translations'].update(existing.get('translations',{}))
     with atomic_output_path(Path(path)) as temporary:
         temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')

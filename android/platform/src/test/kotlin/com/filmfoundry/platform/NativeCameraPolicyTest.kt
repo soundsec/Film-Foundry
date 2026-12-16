@@ -4,6 +4,34 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class NativeCameraPolicyTest {
+    @Test fun shutterPriorityTracksMeterAndClampsToLensWithoutMutatingSession() {
+        val plan=NativeCaptureSettings(whiteBalance=5,focusDiopters=3f).priority(8_000_000L)
+        val shot=plan.forMeteredShot(200,16_000_000L,50..800)
+        assertEquals(400,shot.iso)
+        assertEquals(8_000_000L,shot.exposureNs)
+        assertEquals(50,plan.forMeteredShot(50,1_000_000L,50..800).iso)
+        assertEquals(800,plan.forMeteredShot(800,16_000_000L,50..800).iso)
+        assertEquals(plan.automatic(),shot.automatic())
+        assertNull(plan.iso)
+        assertEquals("S",plan.metadata()["exposure_mode"])
+        assertNull(NativeControlLimits().forLens(plan).priorityNs)
+        assertThrows(IllegalArgumentException::class.java) { plan.copy(flash="auto") }
+        assertThrows(IllegalArgumentException::class.java) { plan.forMeteredShot(0,1L,50..800) }
+    }
+    @Test fun switchingLensesDropsOnlyUnavailableOverrides() {
+        val rear=NativeControlLimits(50..12800,1000L..1_000_000_000L,10f,listOf(1,5),lockAwb=true,flash=true)
+        val s=NativeCaptureSettings(iso=1600,exposureNs=8_000_000L,focusDiopters=3f,whiteBalance=5,format="raw")
+        assertEquals(s,rear.forLens(s))
+        val fixed=rear.copy(iso=50..800,focusMax=null)
+        assertEquals(NativeCaptureSettings(whiteBalance=5,format="raw"),fixed.forLens(s))
+        assertEquals(s.copy(focusDiopters=null,iso=400),fixed.forLens(s.copy(iso=400)))
+        assertEquals(NativeCaptureSettings(format="raw"),NativeControlLimits().forLens(s))
+        val temp=NativeCaptureSettings(colorTemperatureK=4500)
+        assertEquals(0,temp.metadata()["awb_mode"])
+        assertEquals(NativeCaptureSettings(),rear.forLens(temp))
+        assertEquals(temp,rear.copy(kelvin=3000..6500).forLens(temp))
+        assertFalse(rear.forLens(s.copy(lockAwb=true)).lockAwb)
+    }
     @Test fun finderFlashShortcutPreservesOtherControlsAndCannotBypassManualExposureRules() {
         val original=NativeCaptureSettings(lockAwb=true,whiteBalance=5,focusDiopters=2f,format="raw")
         val torch=original.withIllumination("torch")

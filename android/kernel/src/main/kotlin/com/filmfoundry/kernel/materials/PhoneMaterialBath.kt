@@ -37,15 +37,17 @@ internal object PhoneMaterialBath {
     /** Time-integrated local water access. Moisture moves toward saturation; dose is the
      * integral used by washing and clearing, including a dry contact of zero. */
     fun hydrate(moisture: FloatArray, width: Int, height: Int, seconds: Double, temperature: Double,
-        uptake: Double, rc: Boolean, bath: BathContact, check: () -> Unit = {}): FloatArray {
+        uptake: Double, rc: Boolean, bath: BathContact, check: () -> Unit = {}, firstRow: Int = 0): FloatArray {
         val heat = 2.0.pow((temperature - 20) / 10)
         val tau = uptake * (if (rc) .35 else 1.0) / heat
         val dose = FloatArray(moisture.size)
+        val uniform = bath.region == "all" || bath.coverage == 0.0
+        val uniformGain = if (uniform) -expm1(-seconds * bath.coverage / tau) else 0.0
         for (i in moisture.indices) {
             if (i and 4095 == 0) check()
             val wet = moisture[i].toDouble()
-            val access = accessAt(i, width, height, bath)
-            val gain = -expm1(-seconds * access / tau)
+            val access = accessAt(firstRow * width + i, width, height, bath)
+            val gain = if (uniform) uniformGain else -expm1(-seconds * access / tau)
             moisture[i] = (wet + (1 - wet) * gain).toFloat()
             dose[i] = max(0.0, heat * (access * seconds - .75 * (1 - wet) * tau * gain)).toFloat()
         }
@@ -169,16 +171,31 @@ internal object PhoneMaterialBath {
         return cosine.pow(8 + 120 * (1 - bounded)) * max(0.0, light[2]) * max(0.0, eye[2])
     }
 
-    fun dried(diffuse: Double, base: Double, wet: Double, surfaceGloss: Double, drydown: Double,
-        texture: Double, rc: Boolean, light: DoubleArray, eye: DoubleArray): Double {
-        val bulk = if (rc) .2 else 1.0
-        val exponent = 1 + drydown * bulk * (1 - wet)
-        val relative = if (base > 0) (diffuse / base).coerceIn(0.0, 1.0) else 0.0
-        val image = base * relative.pow(exponent)
-        val gloss = surfaceGloss + (1 - surfaceGloss) * .65 * wet
-        val weight = .035 * gloss
-        val rough = (.15 + .65 * (1 - gloss) + texture * .08).coerceIn(0.0, 1.0)
-        return image * (1 - weight) + weight * viewGloss(rough, light, eye)
+    /** These terms depend on moisture, material and geometry, never on dye or channel.
+     * Keep one exact result locally for a uniform bath or neighbouring equal samples. */
+    class PaperFinish(private val surfaceGloss: Double,private val drydown: Double,private val texture: Double,
+                      rc: Boolean,private val light: DoubleArray,private val eye: DoubleArray) {
+        private val bulk=if(rc) .2 else 1.0
+        private var lastMoisture=Double.NaN
+        private var exponent=1.0
+        private var diffuseWeight=1.0
+        private var highlight=0.0
+
+        fun prepare(wet: Double) {
+            if(wet==lastMoisture) return
+            lastMoisture=wet
+            exponent=1+drydown*bulk*(1-wet)
+            val gloss=surfaceGloss+(1-surfaceGloss)*.65*wet
+            val weight=.035*gloss
+            val rough=(.15+.65*(1-gloss)+texture*.08).coerceIn(0.0,1.0)
+            diffuseWeight=1-weight
+            highlight=weight*viewGloss(rough,light,eye)
+        }
+
+        fun dried(diffuse: Double,base: Double): Double {
+            val relative=if(base>0) (diffuse/base).coerceIn(0.0,1.0) else 0.0
+            return base*relative.pow(exponent)*diffuseWeight+highlight
+        }
     }
 
     fun remit(paper: Double, absorption: Double, scatter: Double): Double {

@@ -28,9 +28,14 @@ def _film_section(record):
             color = channel
         elif kind == 'filter':
             label, color = text('滤光层', 'Filter'), 'filter'
+        elif kind == 'support' and 'reflectance_rgb' in layer:
+            label, color = text('反射底基', 'Reflective support'), 'base'
         else:
             label, color = text('片基', 'Film support'), 'base'
         name = layer['id']
+        if kind == 'emulsion' and layer.get('preloaded_dyes'):
+            dyes = {'y': text('黄', 'yellow'), 'm': text('品红', 'magenta'), 'c': text('青', 'cyan')}
+            label += ' · ' + text('预染', 'preloaded ') + '/'.join(dyes.get(k, k) for k in layer['preloaded_dyes'])
         if kind == 'emulsion' and name == channel + '-fast':
             name = text('高速层', 'Fast layer')
         elif kind == 'emulsion' and name == channel + '-slow':
@@ -98,6 +103,8 @@ def structure_html(record):
     if record['family'] == 'film' and variant_tag(record) == 'Kodachrome-like':
         note = '<p>' + text('标定状态：尚未完成实物胶片的色彩与影调标定。',
                              'Calibration: colour and tone have yet to be calibrated against physical film.') + '</p>'
+    elif variant_tag(record) in ('Ilfochrome-like', 'TRI-X-like', 'FOMA Ortho-like'):
+        note = '<p>' + text('风味参考 · 尚未完成实物标定。', 'Style reference · physical calibration pending.') + '</p>'
     return (f'<b>{text("推荐工艺", "Recommended process")}</b>　{escape(process)}'
             f'<p style="margin-top:8px;margin-bottom:3px"><b>{escape(title)}</b></p>'
             '<table width="100%" cellspacing="1" cellpadding="2">' + ''.join(bands) + '</table>' + note)

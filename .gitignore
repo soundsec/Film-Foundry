@@ -11,6 +11,7 @@ __pycache__/
 .env.*
 !.env.example
 .agents/
+/AGENTS.md
 .codex/
 dist/
 build/
@@ -58,6 +59,8 @@ outputs/*
 *.ffworkspace/
 
 # Packaged release artifacts
+FilmFoundry.exe
+FilmFoundryCLI.exe
 *.zip
 *.7z
 *.rar
@@ -71,8 +74,3 @@ outputs/*
 *.temp
 *.bak
 *.orig
-
-# Local collected reference / handoff scratch files
-/AGENTS.md
-*_COLLECTED_REFERENCE.py
-ui设计_内部.txt

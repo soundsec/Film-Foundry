@@ -1,5 +1,5 @@
 """Definitions of dye products and coupler supplies, independent of processing order."""
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from math import isfinite
 import re
 
@@ -31,11 +31,20 @@ class DyeProduct:
 class BathCoupler:
     product: DyeProduct
     equivalents_per_pixel: float
+    coupling_model: str = "external_only"
 
     def __post_init__(self):
         amount = self.equivalents_per_pixel
+        if self.coupling_model not in ("external_only", "shared_inventory_v1"):
+            raise ValueError("Unknown working-bath coupling model")
         if not isinstance(self.product, DyeProduct) or type(amount) not in (float, int) or not isfinite(amount) or amount < 0:
             raise ValueError("Expected a dye product and finite nonnegative coupling capacity")
+
+    def definition(self):
+        result = asdict(self)
+        if self.coupling_model == "external_only":
+            result.pop("coupling_model")
+        return result
 
 
 @dataclass(frozen=True, slots=True)

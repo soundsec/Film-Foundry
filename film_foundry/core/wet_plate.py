@@ -100,6 +100,7 @@ def prepare(shape,material=WetPlateMaterial(),*,group_id,seed=0,schema_version=5
     if len(shape)!=2 or any(type(n) is not int or n<=0 for n in shape):raise ValueError('Invalid plate dimensions')
     geometry=structure.wet_structure(shape,seed,material) if schema_version>=2 else {}
     cover,surface=(geometry['coating'],geometry['surface']) if geometry else s.coating(shape,seed,material.coating_variation,material.edge_loss,material.texture)
+    cover = s.apply_reserve(material, cover)
     empty_fields = ['dose','latent','halide','silver','removed_silver','varnish']
     if schema_version >= 3:empty_fields.extend(EXTERNAL_FIELDS)
     if schema_version >= 4:empty_fields.extend(process.SILVER_FIELDS)
@@ -172,6 +173,7 @@ def _plate_dose(image, material):
 def expose_surface(state,*,image):
     s.require(state,'sensitized');image=s.image_rgb(image)
     if image.shape[:2]!=state.fields['coating'].shape:raise ValueError('Plate exposure geometry differs')
+    image = s.prepare_exposure(image, state.material)
     if state.material.exposure_delay_s:state=wait(state,seconds=state.material.exposure_delay_s)
     f=dict(state.fields)
     if state.schema_version>=2:image=image*10**(-f['residue'])
@@ -309,6 +311,7 @@ def validate_body(body):
     if negative!=(m.support=='glass_negative'):raise ValueError('Support and observation disagree')
     return m
 
+@s.through_print
 def observe(body,view=ViewingConditions()):
     m=validate_body(body);f=body.fields
     from .observation_compute import sheet

@@ -1,0 +1,100 @@
+{
+  "develop": {
+    "process_events": {
+      "model": "film_process_events_v11",
+      "events": [
+        {
+          "kind": "wash",
+          "after_bath": 1,
+          "duration_s": 30,
+          "temperature_c": 24
+        },
+        {
+          "kind": "wash",
+          "after_bath": 3,
+          "duration_s": 180,
+          "temperature_c": 24
+        }
+      ]
+    },
+    "coating_program": {
+      "output_polarity": "positive",
+      "objects": {
+        "products": {},
+        "lights": {},
+        "working_baths": {
+          "first": {
+            "action": "develop_silver"
+          },
+          "dye_bleach": {
+            "action": "silver_dye_bleach"
+          },
+          "fix": {
+            "action": "fix_halide"
+          }
+        }
+      },
+      "sequence": [
+        {
+          "bath": "first",
+          "conditions": {
+            "time_min": 3,
+            "temperature_c": 24.0
+          }
+        },
+        {
+          "bath": "dye_bleach",
+          "conditions": {
+            "time_min": 3,
+            "temperature_c": 24.0
+          }
+        },
+        {
+          "bath": "fix",
+          "conditions": {
+            "time_min": 3,
+            "temperature_c": 24
+          }
+        }
+      ]
+    },
+    "bath_overrides": [
+      {
+        "bath": 1,
+        "action": "develop_silver",
+        "solution": {
+          "model": "bath_solution_v4",
+          "reagent": "silver_developer",
+          "rate_per_minute": 1,
+          "reference_temperature_c": 24,
+          "q10": 2
+        }
+      },
+      {
+        "bath": 2,
+        "action": "silver_dye_bleach",
+        "solution": {
+          "model": "bath_solution_v4",
+          "reagent": "iodizing_dye_bleach",
+          "rate_per_minute": 1.0,
+          "reference_temperature_c": 24.0,
+          "q10": 2.0
+        }
+      },
+      {
+        "bath": 3,
+        "action": "fix_halide",
+        "solution": {
+          "model": "bath_solution_v4",
+          "reagent": "thiosulfate_fixer",
+          "rate_per_minute": 8,
+          "reference_temperature_c": 24,
+          "q10": 2
+        }
+      }
+    ],
+    "developer_name": "P30 · Silver dye bleach",
+    "temperature_c": 24,
+    "time_min": 3
+  }
+}

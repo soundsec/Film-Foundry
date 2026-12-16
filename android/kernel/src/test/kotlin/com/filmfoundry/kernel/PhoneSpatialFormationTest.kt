@@ -51,6 +51,66 @@ class PhoneSpatialFormationTest {
         assertArrayEquals(before,rgb,0f)
     }
 
+    @Test fun sampledMtfResolvesSubpixelEdgesAndMatchesOutOfOrderStrips() {
+        val version = PhoneMaterialPhenomena.OPTICS_OPTION to PhoneMaterialPhenomena.SAMPLED_OPTICS
+        val rgb = pixels()
+        val original = rgb.copyOf()
+        for (radius in listOf(.0012, .04)) {
+            val options = recipe() + version + ("film" to mapOf("emulsion_blur_radius" to radius,
+                "emulsion_mtf_strength" to .25, "halation_strength" to .12))
+            val prepared = kernel.prepareExposure(options, w, h)
+            val whole = prepared.exposeRows(RgbVolume(w, h, linearRgb=rgb))
+            val record = whole.metadata[PhoneExposureOptics.KEY] as Map<*,*>
+            assertEquals(PhoneMaterialPhenomena.SAMPLED_OPTICS, record["model"])
+            if (radius < .01) assertTrue((record["mtf_outer_weight"] as Double) in 0.001..0.3)
+            prepared.bindSource(source(rgb)).use { task ->
+                for (y in (0 until h step 13).reversed()) {
+                    val rows = min(13, h-y)
+                    val block = task.exposeRows(y, rows)
+                    assertArrayEquals(slice(whole,y,rows).arrays.getValue("developability").values,
+                        block.arrays.getValue("developability").values, 0f)
+                }
+            }
+        }
+        assertArrayEquals(original, rgb, 0f)
+    }
+
+    @Test fun completeNegativeMatchesAllOrderedPoolsAndPartialContactFallsBack() {
+        val program = requireNotNull(PhoneProcessProgram.from(mapOf("program_key" to "color_negative"),
+            true,false,interactive=true,activationLedger=true,spatialModel=true,doseResponse=true))
+        for (rate in listOf(1f,.67f)) for (a in listOf(0f,.18f,.95f,1f)) {
+            fun initial()=PhoneProcessProgram.Pools(.94f,a,.06f,.42f,.13f,.02f)
+            val fast=initial()
+            val reference=initial()
+            program.apply(fast,true,rate)
+            program.applyOrdered(reference,true,rate,0,1f,1f,null)
+            fun values(p: PhoneProcessProgram.Pools)=floatArrayOf(p.halide,p.activation,p.silver,p.coupler,p.dye,p.bleached)
+            assertArrayEquals(values(reference),values(fast),0f)
+        }
+    }
+
+    @Test fun oneCloudHasDistinctRecordResponsesAndRespectsFrozenSigma() {
+        val film = mapOf("grain_strength" to .025, "grain_scales" to listOf(.001),
+            "grain_scale_weights" to listOf(1.0), "granularity_sigma" to listOf(.01,.01,0.0))
+        val options = mapOf("film" to film, PhoneFormationProfile.OPTION to PhoneFormationProfile.LIGHTWEIGHT)
+        val snapshot = mapOf(PhoneGrainProfile.KEY to PhoneGrainProfile.fromRecipe(options))
+        val effects = PhoneFormationEffects(options, snapshot, w, h, true, true, FloatArray(3){1f})
+        assertTrue(effects.recordCloud)
+        val row = Array(w) { FloatArray(3){.5f} }
+        for (x in 0 until w) effects.varyRecords(x, 7, row[x])
+        assertTrue(row.any { it[0] != it[1] })
+        for (x in w-1 downTo 0) {
+            val repeated = FloatArray(3){.5f}
+            effects.varyRecords(x, 7, repeated)
+            assertArrayEquals(row[x], repeated, 0f)
+            assertEquals(.5f, repeated[2])
+        }
+        val old=options+(PhoneFormationProfile.OPTION to "phone_formation_fast_v6")
+        assertFalse(PhoneGrainProfile.fromRecipe(old)!!.containsKey("granularity_sigma"))
+        assertTrue(PhoneFormationProfile.hasBathDose("phone_formation_fast_v6"))
+        assertFalse(PhoneFormationProfile.omitsSpatial("phone_formation_fast_v6"))
+    }
+
     @Test fun mtfPreservesFlatFieldsAndSpreadsEdgesAndPointEnergy() {
         val recipe=mapOf("film" to mapOf("emulsion_mtf_strength" to 1.0,"emulsion_blur_radius" to .04))
         val optics=PhoneExposureOptics(recipe,w,h,1f)

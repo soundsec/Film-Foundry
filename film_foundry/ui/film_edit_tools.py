@@ -1,8 +1,10 @@
 """Desktop buttons call data actions; configuration history contains no pixels."""
+from copy import deepcopy
 from dataclasses import asdict
 from film_foundry.app.edit_actions import ActionRegistry,SnapshotHistory
 from film_foundry.model.config import DarkroomConfig
 from film_foundry.ui.qt import QtCore,QtWidgets
+from film_foundry.ui.action_icons import IconButton
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.comparison_view import comparison_choice
 
@@ -16,8 +18,10 @@ class FilmEditTools:
             ('edit.undo','撤回','Undo',lambda:self.travel(False)),('edit.redo','重做','Redo',lambda:self.travel(True)),
             ('image.rotate_left','左转','Rotate left',lambda:self.rotate(-1)),('image.rotate_right','右转','Rotate right',lambda:self.rotate(1))):
             self.actions.register(key,callback,lambda k=key:self.available(k))
-            button=QtWidgets.QToolButton();button.setText(text(zh,en));button.clicked.connect(lambda _=False,k=key:self.actions.invoke(k))
-            button.setToolTip(text('撤回/重做本页参数；旋转作用于成片导出，不改底片或原文件。','Undo/redo page settings; rotation affects exported images, never the material or source file.'))
+            detail = (text('当前工作页的参数', 'Settings on this page') if key.startswith('edit.') else
+                      text('旋转用于成片导出，底片和原文件保持不变。', 'Rotate the exported image. The medium and original stay unchanged.'))
+            button = IconButton(key.split('.')[1], text(zh, en), detail)
+            button.clicked.connect(lambda _=False, k=key: self.actions.invoke(k))
             self.buttons[key]=button
             (history_layout if history_layout is not None and key.startswith("edit.") else layout).addWidget(button)
         self.comparison=comparison_choice(owner.result_view);layout.addWidget(self.comparison)
@@ -45,11 +49,11 @@ class FilmEditTools:
 
     def capture(self):
         return {'config':asdict(self.owner._config()),'frame_exposure_offsets':dict(self.owner._frame_exposure_offsets),'scan_interpretation':self.owner.scan_interpretation.get(),
+                'preparation_preset':deepcopy(self.owner._preparation_preset),
                 'link_scanner':self.owner.link_scanner.get(),'auto_develop':self.owner.auto_develop.get(),
                 'presets':{bank:getattr(self.owner,bank+'_preset').get() for bank in ('film','develop','scanner')}}
 
     def apply(self,snapshot):
-        from copy import deepcopy
         before=asdict(self.owner._config());after=deepcopy(snapshot['config'])
         before['output']['rotation_quarters']=after['output']['rotation_quarters']
         preview_needed=before!=after or self.owner.scan_interpretation.get()!=snapshot['scan_interpretation']
@@ -61,6 +65,7 @@ class FilmEditTools:
         try:
             for bank,value in snapshot['presets'].items():getattr(self.owner,bank+'_preset').set(value)
             self.owner._apply_loaded_config(DarkroomConfig.from_dict(snapshot['config']))
+            self.owner._preparation_preset=deepcopy(snapshot.get('preparation_preset'))
             self.owner.scan_interpretation.set(snapshot['scan_interpretation'])
             self.owner.link_scanner.set(snapshot.get('link_scanner',False));self.owner.auto_develop.set(snapshot.get('auto_develop',False))
         finally:

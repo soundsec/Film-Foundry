@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
 from film_foundry.ui.qt import QtCore,QtGui,QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 from film_foundry.app.printmaking import PrintmakingSession
@@ -59,7 +60,7 @@ class PrintmakingWorkspace(QtWidgets.QWidget):
         self.render_button=QtWidgets.QPushButton(text('更新预览','Update preview'));self.render_button.clicked.connect(self.render);output.addWidget(self.render_button)
         self.export_button=QtWidgets.QPushButton(text('导出 TIFF…','Export TIFF…'));self.export_button.clicked.connect(self.export_dialog);output.addWidget(self.export_button)
         self.project_button=QtWidgets.QPushButton(text('保存分版工程…','Save plates…'));self.project_button.clicked.connect(self.save_project);output.addWidget(self.project_button)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);root.addWidget(self.status)
+        self.status=StatusLabel();root.addWidget(self.status)
         self.mode.currentIndexChanged.connect(self.show_source)
         self._selected=-1;self._ink=(0.,0.,0.)
         self._loading_controls=False

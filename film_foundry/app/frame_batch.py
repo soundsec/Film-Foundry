@@ -37,6 +37,7 @@ def has_frame_code(border):
 
 def needs_strip_index(border):
     return has_frame_code(border) or (border.enabled and (border.sprocket_wear>0 or border.rebate_glow>0
+                                      or bool(border.edge_optics and border.edge_optics["hole_leak"])
                                       or (border.format_key=="half_frame" and border.factory_repeat=="stock_frame")))
 
 

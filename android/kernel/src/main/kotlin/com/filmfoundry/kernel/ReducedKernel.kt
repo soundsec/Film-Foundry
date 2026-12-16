@@ -39,6 +39,8 @@ class OpticalMaster(
     val clearBaseOpticalDensityRgb: FloatArray? = null,
     val spectralComponentAmounts: FloatNd? = null,
     val spectralPostProcessDensityRgb: FloatNd? = null,
+    val emulsionGeometry: FloatNd? = null,
+    val spectralArea: com.filmfoundry.interchange.SpectralArea? = null,
 )
 
 class ScanObservation(
@@ -85,6 +87,12 @@ interface LinearRgbRows {
     val width: Int
     val height: Int
     fun readRows(start: Int,count: Int): RgbVolume
+    /** Synchronous display consumers may borrow the payload until the next read. */
+    fun borrowRgb(start: Int,count: Int): FloatArray {
+        val rows=readRows(start,count)
+        require(rows.width==width && rows.height==count)
+        return rows.linearRgb
+    }
     fun checkActive() {}
 }
 

@@ -7,6 +7,50 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ViewerFrameRowsTest {
+    @Test fun delayedUiOnlyPresentsNewestFrameAndProtectsTheBufferBeingDisplayed() {
+        val frames=ViewerDisplayBuffers()
+        val first=frames.acquire(3,2)!!
+        assertTrue(frames.publish(first))
+        val next=frames.acquire(3,2)!!
+        assertNotSame(first,next)
+        assertFalse(frames.publish(next))
+        assertFalse(frames.ready())
+        frames.consume { visible ->
+            assertSame(next,visible)
+            val recycled=frames.acquire(3,2)!!
+            assertSame(first,recycled)
+            assertTrue(frames.publish(recycled))
+            assertNull(frames.acquire(3,2))
+        }
+        frames.consume { assertSame(first,it) }
+        assertEquals(2,frames.acquire(2,3)!!.width)
+    }
+
+    @Test fun streamedPlanesMatchFullRgbAcrossPaddedStridesQuarterTurnsAndTailRows() {
+        val scratch=ViewerRowScratch()
+        val archive=DevelopedOpticalArchive(FloatNd(intArrayOf(2,3,3),FloatArray(18) { it*.05f }),emptyMap())
+        val film=LiveSceneSession(OpticalPreview(archive,3,2,1),WorkflowControl())
+        fun plane(n: Int,k: Int)=ByteArray(n) { (it*k+17).toByte() }
+        val frames=listOf(
+            Yuv420888(37,35,plane(40*35,7),plane(42*18,41),plane(23*18,61),40,42,23,2,1),
+            Yuv420888(38,36,plane(40*36,11),plane(42*18,23),plane(23*18,43),40,42,23,2,1),
+            // Enough rows to split, with a partial strip and distinct plane strides.
+            Yuv420888(514,258,plane(520*258,11),plane(524*129,23),plane(261*129,43),520,524,261,2,1))
+        for(yuv in frames) for(degrees in listOf(0,90,180,270)) {
+            val proxy=CameraXImageProxy(CameraXUseCase.IMAGE_ANALYSIS,CameraXBufferFormat.YUV_420_888,yuv.width,yuv.height,degrees,yuv=yuv)
+            val old=ViewerFrameRows(CameraXCaptureBridge.preview(proxy))
+            val streaming=CameraXCaptureBridge.streamPreview(proxy)
+            assertTrue(streaming is ViewerYuvFrame)
+            val rows=ViewerFrameRows(streaming,scratch=scratch)
+            assertArrayEquals(film.render(old.rows()).rgb,film.render(rows.rows()).rgb,0f)
+            val reference=IntArray(rows.width*rows.height)
+            val packed=IntArray(reference.size)
+            film.renderArgb(old.rows(),reference)
+            film.renderArgb(rows.rows(),packed)
+            assertArrayEquals(reference,packed)
+        }
+    }
+
     @Test fun borrowedRowScratchProducesTheSamePackedFramesAcrossRotationAndFrameChanges() {
         val archive=DevelopedOpticalArchive(FloatNd(intArrayOf(2,3,3),FloatArray(18) { (it%7)*.13f }),emptyMap())
         val film=LiveSceneSession(OpticalPreview(archive,3,2,1),WorkflowControl());val scratch=ViewerRowScratch()

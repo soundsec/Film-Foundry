@@ -9,7 +9,7 @@ import numpy as np
 from film_foundry.contracts.optical_cascade import OpticalRelay, CASCADE_KEY, CASCADE_MODEL, validate_cascade
 from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingConditions
 from film_foundry.core.states import DevelopedNegative
-from film_foundry.core.optical_relay import transmission_radiance, relay_dose
+from film_foundry.core.optical_relay import backed_reflection_radiance, print_reflection_radiance, transmission_radiance, relay_dose
 
 
 def select_body(source, body_id=None):
@@ -62,10 +62,20 @@ def project_medium(source, relay=None, *, body_id=None):
             if body.view_mode != 'transmissive':
                 raise ValueError('Source does not declare transmission observation')
             image = transmission_radiance(body.optical_density_rgb, relay.illuminant_rgb)
+        elif relay.backing_reflectance_rgb is not None:
+            surface = body.metadata.get('film_process_model', {}).get('process_surface') or {}
+            if body.view_mode != 'transmissive' or surface.get('observation'):
+                raise ValueError('A backing requires a transmissive master without a reflective surface model')
+            image = backed_reflection_radiance(body.optical_density_rgb, relay)
+        elif body.view_mode == "reflective" and "support_reflectance_rgb" in body.metadata.get("film_process_model", {}):
+            image = print_reflection_radiance(body.optical_density_rgb,
+                body.metadata["film_process_model"]["support_reflectance_rgb"], relay)
         else:
             from film_foundry.core.film_surface_optics import observe_surface
             image = observe_surface(body, _view(relay))
     else:
+        if relay.backing_reflectance_rgb is not None:
+            raise ValueError('A separate reflection backing requires a transmissive film master')
         if (relay.mode == 'transmission') != body.usable_negative:
             raise ValueError('Use transmission for a usable donor negative, reflection for an opaque body')
         from film_foundry.app.material_families import observe
@@ -90,6 +100,10 @@ def source_reference(source, relay, *, body_id=None, source_name=''):
         descriptor.update(kind='film', family=body.medium_family, polarity=body.image_polarity,
             observation='optical_density_rgb' if relay.mode == 'transmission' else 'deposited_silver_rgb_scattering_v1',
             spectral_source=body.spectral_medium is not None)
+        if relay.backing_reflectance_rgb is not None:
+            descriptor['observation'] = 'absorption_over_matte_backing_rgb_v1'
+        elif body.view_mode == "reflective" and "support_reflectance_rgb" in body.metadata.get("film_process_model", {}):
+            descriptor['observation'] = 'integral_matte_support_rgb_v1'
         if body.metadata.get('frame_identity'):
             descriptor['frame_identity'] = deepcopy(body.metadata['frame_identity'])
     else:
@@ -108,7 +122,7 @@ def record_reference(reference, relay, target, shape):
         raise ValueError('Optical cascade is limited to 16 recorded stages')
     steps.append({'id': str(uuid4()), 'source': descriptor, 'target': target, 'relay': relay.as_dict(),
                   'output_shape': list(shape[:2]), 'dose_units': 'relative_rgb_seconds',
-                  'spectral_transport': 'rgb_reduced', 'field_mapping': 'same_extent_resampled'})
+                  'spectral_transport': 'rgb_reduced', 'field_mapping': 'center_enlargement' if relay.projection_scale != 1. else 'same_extent_resampled'})
     return validate_cascade({'model': CASCADE_MODEL, 'steps': steps})
 
 
@@ -134,7 +148,8 @@ def expose_on_film(source, config, relay=None, *, body_id=None, source_name='', 
     return state, record
 
 
-def expose_on_family(source, family_name, material, relay=None, *, body_id=None, source_name='', seed=0):
+def expose_on_family(source, family_name, material, relay=None, *, body_id=None, source_name='', seed=0,
+                     print_spectra=None):
     """Existing instant/peel/plate receivers retain their own process vocabulary."""
     from film_foundry.app.material_families import family
     relay = OpticalRelay.from_value(relay)
@@ -143,7 +158,25 @@ def expose_on_family(source, family_name, material, relay=None, *, body_id=None,
     group_id = str(uuid4())
     record = _record(source, relay, {'kind': 'family', 'family': family_name, 'group_id': group_id, 'seed': seed},
                      shape, body_id=body_id, source_name=source_name)
-    state = family(family_name).expose(project_medium(source, relay, body_id=body_id), material, group_id=group_id, seed=seed)
+    if print_spectra is None:
+        dose = project_medium(source, relay, body_id=body_id)
+    else:
+        from film_foundry.core.photographic_paper import FAMILY, PaperMaterial
+        from film_foundry.core.print_exposure import PrintSpectra, spectral_paper_irradiance
+        if (family_name != FAMILY or not isinstance(material, PaperMaterial) or material.kind != 'color'
+                or not isinstance(body, DevelopedNegative) or body.view_mode != 'transmissive'
+                or relay.mode != 'transmission'):
+            raise ValueError('Spectral printing requires transmissive film and a color paper receiver')
+        if relay.illuminant_rgb != (1., 1., 1.) or any(relay.filter_density_rgb):
+            raise ValueError('Specify the print lamp and filters once, in the wavelength profile')
+        spectra = print_spectra if isinstance(print_spectra, PrintSpectra) else PrintSpectra(**print_spectra)
+        dose = relay_dose(spectral_paper_irradiance(body.spectral_medium, spectra), relay)
+        stage = record['steps'][-1]
+        stage['spectral_transport'] = 'spectral_paper_exposure_v1'
+        stage['source']['observation'] = 'spectral_medium'
+        stage['target']['print_spectra'] = spectra.as_dict()
+        stage['dose_units'] = 'relative_paper_record_exposure'
+    state = family(family_name).expose(dose, material, group_id=group_id, seed=seed)
     from film_foundry.app.material_families import binding
     from film_foundry.app.material_process_record import record_initial_exposure
     state = record_initial_exposure(binding(family_name)[0],state)
@@ -168,7 +201,19 @@ def source_choices(path):
     with np.load(path,allow_pickle=False) as archive:
         if 'manifest' not in archive.files:
             if 'optical_density_rgb' not in archive.files:raise ValueError('Choose a finished optical medium')
-            return ({'body_id':None,'role':'film','mode':'transmission'},)
+            from film_foundry.core.negative_io import _read_developed_medium_metadata_from_npz
+            descriptor = _read_developed_medium_metadata_from_npz(path, archive)
+            mode = 'reflection' if descriptor.get('base_type') == 'opaque_reflecting_support' else 'transmission'
+            choice = {'body_id': None, 'role': 'film', 'mode': mode}
+            reference = descriptor.get('clear_base_optical_density_rgb')
+            model = descriptor.get('film_process_model', {})
+            if (descriptor.get('view_mode') == 'transmissive' and descriptor.get('image_polarity') == 'negative'
+                    and reference is not None and model.get('scan_reference_layer_mask') != 'base_without_layer_mask'):
+                from film_foundry.core.negative_densitometry import print_filter_density
+                filters = print_filter_density(reference)
+                if max(filters) <= 10:  # representable by the relay controls
+                    choice['nominal_blank_filters_rgb'] = filters
+            return (choice,)
         manifest=json.loads(str(archive['manifest']))
     if manifest.get('kind')!='products':raise ValueError('Choose final products; processing states cannot be optical sources')
     return tuple({'body_id':body['body_id'],'role':body['role'],

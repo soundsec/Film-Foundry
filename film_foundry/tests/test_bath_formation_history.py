@@ -154,6 +154,57 @@ def test_engine_grain_tiling_frozen_material_and_saved_observation(tmp_path,spec
     np.testing.assert_array_equal(original,medium.optical_density_rgb)
 
 
+def test_k14_editor_preserves_reversal_and_previews_working_frame(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from film_foundry.ui.qt import _application, TextValue
+    from film_foundry.ui import inline_editor
+    from film_foundry.tools.run_desktop_gui import DesktopPanel
+    from film_foundry.tools.run_develop_process_editor import DevelopProcessEditor, develop_preset_path
+    from film_foundry.app.config_assets import apply_recipe_bank
+
+    app = _application()
+    base = DarkroomConfig.from_json(develop_preset_path('k14_like_color_reversal'))
+    editor = DevelopProcessEditor(config=base)
+    opened = []
+    monkeypatch.setattr(inline_editor, 'present_inline_editor', lambda parent, dialog, apply: opened.append(dialog))
+    try:
+        draft = editor._config_from_controls()
+        applied = apply_recipe_bank(base, draft, 'develop')
+        assert applied.chemistry.medium_process == base.chemistry.medium_process == 'reversal'
+        assert applied.medium == base.medium
+        assert editor._preset_payload(applied)['develop']['medium_process'] == 'reversal'
+        assert editor.color_choice.qt.currentIndex() == 0
+        # Pre-fix sessions stored a second, already mislabelled copy of the recipe.
+        legacy = deepcopy(base)
+        legacy.chemistry.medium_process = 'negative'
+        legacy.chemistry.time_min = 9.25
+        editor._set_controls_from_config(legacy)
+        restored = editor._config_from_controls()
+        assert restored.chemistry.medium_process == 'reversal'
+        assert restored.chemistry.time_min == 9.25
+        assert legacy.chemistry.medium_process == 'negative'
+        frame = tmp_path / 'frame.png'
+        frame.touch()
+        current = deepcopy(base)
+        current.chemistry.developer_name = 'outside draft'
+        panel = SimpleNamespace(_active_roll=None, pipeline_mode=TextValue(value='full'),
+                                _work_source_path=lambda: str(frame), _config=lambda: current)
+        editor.bath_preview_context = lambda config: DesktopPanel._bath_preview_context(panel, config)
+        editor._edit_baths()
+        assert opened[0].node_source == str(frame) and not opened[0].node_latent
+        assert opened[0].config.chemistry.developer_name == base.chemistry.developer_name
+        assert current.chemistry.developer_name == 'outside draft'
+        panel.pipeline_mode.set('develop_latent')
+        assert editor.bath_preview_context(draft)[1:] == (str(frame), True)
+        panel.pipeline_mode.set('scan')
+        assert editor.bath_preview_context(draft)[1:] == (None, False)
+    finally:
+        for dialog in opened:
+            dialog.close()
+        editor.root.destroy()
+        app.processEvents()
+
+
 def test_actual_editors_share_and_modes_preserve_model(monkeypatch,tmp_path):
     from film_foundry.ui.qt import _application
     from film_foundry.tools.run_develop_process_editor import DevelopProcessEditor

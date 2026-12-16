@@ -175,11 +175,8 @@ def estimate_pipeline_memory(
         source_width, source_height, long_edge
     )
     if film_border is not None and film_border.enabled and film_border.formation_mode=="native":
-        from .film_border import vertical_transport
-        if vertical_transport(film_border,work_width,work_height):
-            work_width += 2*max(1,round(work_width*film_border.rebate_height_ratio))
-        else:
-            work_height += 2*max(1,round(work_height*film_border.rebate_height_ratio))
+        from .film_border import resolve_film_border_layout
+        work_width, work_height = resolve_film_border_layout(film_border, (work_height, work_width)).canvas_size
     source_unit = source_width * source_height * _RGB_FLOAT32_BYTES_PER_PIXEL
     work_unit = work_width * work_height * _RGB_FLOAT32_BYTES_PER_PIXEL
 

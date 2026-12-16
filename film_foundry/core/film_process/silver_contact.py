@@ -1,4 +1,4 @@
-"""Silver development with local dissolved silver and interlayer iodide exchange.
+"""Silver development with separately registered dissolved silver and iodide exchange.
 
 Adjacent contacts can exchange pore liquor. Each layer has the same normalized
 liquid volume during contact; both mobile species leave with the drained share.
@@ -23,12 +23,13 @@ class SilverWorkingSolution:
     reference_temperature_c: float | None = None
     q10: float | None = None
     nucleator_half_doses_per_s: float = 0.
+    silver_exchange_per_s: float = 0.
 
     def __post_init__(self):
         if self.deposition_reductant not in (None, "color_developer", "nonchromogenic_reductant"):
             raise ValueError("Unknown reductant for dissolved silver")
         for rate in (self.direct_per_s, self.dissolve_per_s, self.deposit_per_s_per_silver,
-                     self.exchange_per_s, self.iodide_half_inhibition, self.nucleator_half_doses_per_s):
+                     self.exchange_per_s, self.iodide_half_inhibition, self.nucleator_half_doses_per_s, self.silver_exchange_per_s):
             if type(rate) not in (float, int) or not isfinite(rate) or rate < 0:
                 raise ValueError("Silver contact coefficients must be finite and nonnegative")
         if self.iodide_half_inhibition == 0:
@@ -121,6 +122,8 @@ class SilverContact:
                 del record["solution"][field]
         if not self.solution.nucleator_half_doses_per_s:
             del record["solution"]["nucleator_half_doses_per_s"]
+        if not self.solution.silver_exchange_per_s:
+            del record["solution"]["silver_exchange_per_s"]
         if self.bath_solver == "sequential_v1":
             record.pop("bath_solver")
             if self.deposition_solver == "fixed_sites_v1":
@@ -182,6 +185,16 @@ def _release(salt, ready, silver, dissolved, iodide, fraction, direct_share, sol
     return direct
 
 
+def _mix_pores(inventory, sections, transport, rate, dt):
+    if not dt or not rate:
+        return None
+    kernels = [(s, IODIDE_TRANSPORT[transport](s.stop - s.start, rate, dt)) for s in sections]
+    def mix():
+        for section, kernel in kernels:
+            inventory[..., section] = kernel(inventory[..., section])
+    return mix
+
+
 def develop_contact(state, material, contact, changes, *, color_oxidation=None, temperature=None, nucleator_dose=None):
     fraction = material.iodide_mole_fraction if material is not None else None
     if fraction is None or len(fraction) != state.halide.shape[-1]:
@@ -191,8 +204,6 @@ def develop_contact(state, material, contact, changes, *, color_oxidation=None, 
     symmetric = contact.bath_solver == "symmetric_v1"
     release_dt = .5 * dt if symmetric else dt
     layers = len(fraction)
-    mix = (IODIDE_TRANSPORT[contact.transport](layers, solution.exchange_per_s, release_dt)
-           if dt and solution.exchange_per_s else None)
     salt = state.halide.astype(np.float64)
     ready = salt * state.developability
     silver = state.metallic_silver.astype(np.float64)
@@ -201,11 +212,23 @@ def develop_contact(state, material, contact, changes, *, color_oxidation=None, 
     iodide = np.zeros_like(salt) if incoming_iodide is None else incoming_iodide.astype(np.float64)
     dissolved = np.zeros_like(salt) if incoming_silver is None else incoming_silver.astype(np.float64)
     direct_share = -np.expm1(-solution.direct_per_s * release_dt)
-    solvent_share = -np.expm1(-solution.dissolve_per_s * release_dt)
+    factors = 1. if material.dissolution_factors is None else np.asarray(material.dissolution_factors)
+    solvent_share = -np.expm1(-solution.dissolve_per_s * release_dt * factors)
+    receivers = [(j, material.coating_ids.index(s["deposition_pore"]))
+                 for j, s in enumerate(material.non_imaging_layers) if "deposition_pore" in s]
+    cuts = (0, *material.pore_barriers, layers)
+    sections = [slice(start, end) for start, end in zip(cuts, cuts[1:])]
+    mix_iodide = _mix_pores(iodide, sections, contact.transport, solution.exchange_per_s, release_dt)
+    mix_silver = _mix_pores(dissolved, sections, contact.transport, solution.silver_exchange_per_s, release_dt)
     deposited_total = np.zeros(layers)
     direct_totals = np.zeros(layers) if color_oxidation is not None and changes is not None else None
     refined_sites = 0
-    can_deposit = dt and solution.deposit_per_s_per_silver and (solvent_share or incoming_silver is not None)
+    can_deposit = dt and solution.deposit_per_s_per_silver and (np.any(solvent_share) or incoming_silver is not None)
+    surfaces = {}
+    if receivers and can_deposit:
+        from .non_imaging import expand_pools
+        expand_pools(state)
+        surfaces = {j: state.non_imaging_pools[..., j, 0].astype(np.float64) for j, _ in receivers}
     half_doses = solution.nucleator_half_doses_per_s * dt if nucleator_dose is None else nucleator_dose / contact.substeps
     nucleated = np.zeros(layers) if half_doses and changes is not None else None
     activation = None
@@ -224,25 +247,40 @@ def develop_contact(state, material, contact, changes, *, color_oxidation=None, 
         if activation is not None:
             nucleate()
         direct = _release(salt, ready, silver, dissolved, iodide, fraction, direct_share, solvent_share)
-        if mix is not None:
-            iodide[...] = mix(iodide)
+        if mix_iodide:
+            mix_iodide()
+        if mix_silver:
+            mix_silver()
         if color_oxidation is not None:
             color_oxidation += direct
             if direct_totals is not None:
                 direct_totals += direct.reshape(-1, layers).sum(axis=0)
         if can_deposit:
             exposure = (solution.deposit_per_s_per_silver / (1. + iodide / solution.iodide_half_inhibition)) * dt
-            deposited, refined = deposit(silver, dissolved, exposure, contact.deposition_solver, contact.deposition_atol)
+            # A finite local solute pool is shared by all metallic sites at the interface.
+            sites = silver.copy() if receivers else silver
+            for j, pore in receivers:
+                sites[..., pore] += surfaces[j]
+            deposited, refined = deposit(sites, dissolved, exposure, contact.deposition_solver, contact.deposition_atol)
             refined_sites += refined
             dissolved -= deposited
-            silver += deposited
+            if receivers:
+                share = np.divide(deposited, sites, out=np.zeros_like(deposited), where=sites > 0.)
+                for j, pore in receivers:
+                    surfaces[j] += surfaces[j] * share[..., pore]
+                emulsion_deposit = silver * share
+            else:
+                emulsion_deposit = deposited
+            silver += emulsion_deposit
             if changes is not None:
-                deposited_total += deposited.reshape(-1, layers).sum(axis=0)
+                deposited_total += emulsion_deposit.reshape(-1, layers).sum(axis=0)
             if color_oxidation is not None and solution.deposition_reductant == "color_developer":
                 color_oxidation += deposited
         if symmetric:
-            if mix is not None:
-                iodide[...] = mix(iodide)
+            if mix_iodide:
+                mix_iodide()
+            if mix_silver:
+                mix_silver()
             direct = _release(salt, ready, silver, dissolved, iodide, fraction, direct_share, solvent_share,
                               reverse=True)
             if color_oxidation is not None:
@@ -251,9 +289,22 @@ def develop_contact(state, material, contact, changes, *, color_oxidation=None, 
                     direct_totals += direct.reshape(-1, layers).sum(axis=0)
             if activation is not None:
                 nucleate()
-    if symmetric and mix is not None and contact.transport == "equilibrated_layers_v1":
+    if symmetric and contact.transport == "equilibrated_layers_v1":
         # The instantaneous-mixing constraint also holds at withdrawal.
-        iodide[...] = mix(iodide)
+        if mix_iodide:
+            mix_iodide()
+        if mix_silver:
+            mix_silver()
+    passive_gain = 0.
+    for j, final in surfaces.items():
+        pool = state.non_imaging_pools[..., j, 0]
+        increment = float((final - pool).sum())
+        passive_gain += increment
+        pool[...] = final
+        if changes is not None:
+            changes[f"physical_silver_non_imaging_layer_{j}"] = increment
+    if changes is not None and surfaces:
+        changes["non_imaging_silver"] = passive_gain
     gained = silver - state.metallic_silver
     removed = state.halide - salt
     keep = contact.retained_fraction
@@ -295,4 +346,4 @@ def develop_contact(state, material, contact, changes, *, color_oxidation=None, 
     state.metallic_silver[...] = silver
     np.divide(ready, salt, out=state.developability, where=salt > 0.)
     state.developability[salt == 0.] = 0.
-    return float(gained.sum())
+    return float(gained.sum()) + passive_gain

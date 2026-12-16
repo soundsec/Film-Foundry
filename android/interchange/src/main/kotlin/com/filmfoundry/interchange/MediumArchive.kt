@@ -21,7 +21,57 @@ data class DevelopedOpticalArchive(
     val clearBaseOpticalDensityRgb: FloatArray? = null,
     val spectralComponentAmounts: FloatNd? = null,
     val spectralPostProcessDensityRgb: FloatNd? = null,
+    val emulsionGeometry: FloatNd? = null,
+    val spectralArea: SpectralArea? = null,
 )
+
+/** All optical readers share the same ranks and signed-field rules. */
+internal object OpticalFields {
+    val channels = mapOf(DataKernel.OPTICAL_DENSITY_KEY to 3, SpectralOptics.AMOUNTS_KEY to 9,
+        SpectralOptics.POST_PROCESS_KEY to 3, DataKernel.EMULSION_GEOMETRY_KEY to 2,
+        SpectralOptics.COVERAGE_KEY to 1, SpectralOptics.COVERED_KEY to 3)
+    val keys = channels.keys + DataKernel.CLEAR_BASE_KEY + DataKernel.DEVELOPED_METADATA_KEY
+
+    fun shape(height: Int, width: Int, channels: Int) =
+        if (channels == 1) intArrayOf(height, width) else intArrayOf(height, width, channels)
+
+    fun checkShape(shape: IntArray, channels: Int) {
+        require((if (channels == 1) shape.size == 2 else shape.size == 3 && shape[2] == channels) &&
+            shape[0] > 0 && shape[1] > 0) { "Invalid optical array shape" }
+    }
+
+    // NpyCodec has already checked finite values, including on signed overlays.
+    fun checkChunk(key: String, offset: Int, values: FloatArray, n: Int) {
+        when (key) {
+            DataKernel.EMULSION_GEOMETRY_KEY -> validateDrySamples(values, offset, n)
+            SpectralOptics.COVERAGE_KEY -> for (i in 0 until n) require(values[i] in 0f..1f) { "Invalid coverage" }
+            SpectralOptics.POST_PROCESS_KEY, SpectralOptics.COVERED_KEY -> Unit
+            else -> for (i in 0 until n) require(values[i] >= 0f) { "Negative optical sample" }
+        }
+    }
+}
+
+/** Check each original sample, including chunks split between thickness and alpha. */
+internal fun validateDrySamples(values: FloatArray, offset: Int, count: Int) {
+    for (i in 0 until count) {
+        val v = values[i]
+        require(if ((offset + i) % 2 == 0) v.isFinite() && v >= 0f else v in .025f..1f) {
+            "Invalid emulsion geometry sample"
+        }
+    }
+}
+
+private fun validateDryLayer(metadata: Map<String, Any?>, shape: IntArray, geometry: FloatNd?, omitted: Boolean = false) {
+    val record = (metadata["film_process_model"] as? Map<*, *>)?.get(DataKernel.EMULSION_GEOMETRY_KEY)
+    if (record == null && geometry == null && !omitted) return
+    require(record is Map<*, *> && record["model"] == "gelatin_layer_relaxation_v1" &&
+        record["channels"] == listOf("thickness_um", "ggx_alpha")) { "Incompatible emulsion geometry" }
+    if (omitted) return // Static scan validated all samples while decoding the source.
+    require(geometry != null && geometry.shape.contentEquals(intArrayOf(shape[0], shape[1], 2))) {
+        "Missing or mismatched emulsion geometry"
+    }
+    validateDrySamples(geometry.values, 0, geometry.values.size)
+}
 
 interface MediumArchive {
     fun readLatent(bytes: ByteArray, allowConsumed: Boolean = false): LatentArchive
@@ -52,7 +102,13 @@ class NpzMediumArchive : MediumArchive {
     override fun readLatent(input: InputStream, allowConsumed: Boolean): LatentArchive {
         val retained = DataKernel.LATENT_REQUIRED_ARRAYS + DataKernel.LATENT_OPTIONAL_ARRAYS +
             setOf(DataKernel.LATENT_METADATA_KEY, DataKernel.OPTICAL_DENSITY_KEY, "density_cmy")
-        val entries = NpzFile.read(input) { it in retained }
+        var inventories = 0
+        val entries = NpzFile.read(input) {
+            if (it.startsWith(CoatingLatentWire.PREFIX)) {
+                require(++inventories <= 3) { "Too many preloaded dye inventories" }
+                true
+            } else it in retained
+        }
         return latentFromEntries(entries, allowConsumed)
     }
 
@@ -83,8 +139,7 @@ class NpzMediumArchive : MediumArchive {
         }
         normalizeFrameIdentity(metadata)
         val arrays = linkedMapOf<String, FloatNd>()
-        if(metadata.containsKey(DataKernel.MATERIAL_SNAPSHOT_KEY))
-            MaterialSnapshot.film(metadata[DataKernel.MATERIAL_SNAPSHOT_KEY])
+        validateWindowPair(metadata)
         for (key in DataKernel.LATENT_REQUIRED_ARRAYS) {
             arrays[key] = layerPool(entries, key, layerCount)
         }
@@ -93,6 +148,7 @@ class NpzMediumArchive : MediumArchive {
                 arrays[key] = layerPool(entries, key, layerCount)
             }
         }
+        CoatingLatentWire.decode(entries,metadata,arrays)
         if (metadata["consumed"] == true && !allowConsumed) {
             throw InterchangeException(
                 "latent has been consumed; copy the archive before developing again.",
@@ -129,8 +185,7 @@ class NpzMediumArchive : MediumArchive {
         metadata["layer_count"] = halide.shape[2]
         requireIdentity(metadata)
         normalizeFrameIdentity(metadata)
-        if(metadata.containsKey(DataKernel.MATERIAL_SNAPSHOT_KEY))
-            MaterialSnapshot.film(metadata[DataKernel.MATERIAL_SNAPSHOT_KEY])
+        validateWindowPair(metadata)
         val entries = linkedMapOf<String, NpyValue>()
         for (key in DataKernel.LATENT_REQUIRED_ARRAYS) {
             val array = archive.arrays[key]
@@ -141,6 +196,7 @@ class NpzMediumArchive : MediumArchive {
             val array = archive.arrays[key] ?: continue
             entries[key] = NpyValue.Float32(layerPoolValue(array, key, halide.shape[2]))
         }
+        CoatingLatentWire.encode(entries,metadata)
         entries[DataKernel.LATENT_METADATA_KEY] = NpyValue.UnicodeScalar(encodeJson(metadata))
         return entries
     }
@@ -150,13 +206,55 @@ class NpzMediumArchive : MediumArchive {
     }
 
     override fun readDevelopedOptical(input: InputStream): DevelopedOpticalArchive {
-        val retained = setOf(DataKernel.OPTICAL_DENSITY_KEY, DataKernel.DEVELOPED_METADATA_KEY,
-            DataKernel.CLEAR_BASE_KEY, SpectralOptics.AMOUNTS_KEY, SpectralOptics.POST_PROCESS_KEY)
+        val retained = OpticalFields.keys
         val entries = NpzFile.read(input) { it in retained }
         return opticalFromEntries(entries)
     }
+    /** Shared density data only. The caller owns the stream and must discard provisional
+     * chunks if validation fails. No library entry, observation or re-export is created. */
+    fun readRgbReference(input: InputStream, consume: (offset: Int, samples: FloatArray, count: Int) -> Unit): Inspection {
+        val key = DataKernel.OPTICAL_DENSITY_KEY
+        val meta = DataKernel.DEVELOPED_METADATA_KEY
+        var width = 0
+        var height = 0
+        var seen = 0
+        val limits = NpzReadLimits(maxMembers=256, maxTotalBytes=4L shl 30,
+            maxStringBytes=8L shl 20, maxRetainedBytes=8L shl 20, floatFields=setOf(key))
+        val entries = NpzFile.readChunks(input, { it == meta }, limits) { name, shape, offset, values, count ->
+            if (name == key) {
+                require(shape.size == 3 && shape[2] == 3 && offset == seen) { "Expected H×W×3 density" }
+                height = shape[0]
+                width = shape[1]
+                for (i in 0 until count) require(values[i] >= 0f && values[i].isFinite()) { "Invalid optical density" }
+                consume(offset, values, count)
+                seen += count
+            }
+        }
+        require(seen > 0 && seen.toLong() == width.toLong()*height*3) { "Incomplete optical density" }
+        val metadata = jsonObject(entries, meta)
+        requireIdentity(metadata, developed=true, rgbReference=true)
+        normalizeFrameIdentity(metadata)
+        val mode = metadata["view_mode"]
+        require(mode == "transmissive" || mode == "reflective") { "Unknown RGB view mode" }
+        if (mode == "transmissive") require(metadata["base_type"] !in
+            setOf("paper_base", "opaque_reflecting_support", "metal_plate")) { "Opaque support" }
+        require(metadata["authoritative_optical_density_rgb"] == true) { "No authoritative RGB density" }
+        if ("array_semantics_version" in metadata) require("array_semantics" in metadata &&
+            (metadata["array_semantics_version"] as? Number)?.toDouble()==1.0) { "Unknown density semantics version" }
+        if ("array_semantics" in metadata) {
+            val semantics = (metadata["array_semantics"] as? Map<*,*>)?.get(key) as? Map<*,*>
+            require(semantics?.get("role") == "derived_total_optical_density_rgb" &&
+                semantics["authoritative_for_scan"] == true) { "Incompatible optical density" }
+            if (semantics.containsKey("reference")) {
+                val ref = semantics["reference"] as? Map<*,*>
+                require(ref?.get("model") == "normal_rgb_density_v1" && ref["view_mode"] == mode) { "Unknown RGB reference" }
+            }
+        }
+        return Inspection(width, height, metadata)
+    }
 
-    internal fun opticalFromEntries(entries: Map<String,NpyValue>): DevelopedOpticalArchive {
+
+    internal fun opticalFromEntries(entries: Map<String,NpyValue>, dryLayerOmitted: Boolean = false): DevelopedOpticalArchive {
         rejectPickle(entries)
         val opticalEntry = entries[DataKernel.OPTICAL_DENSITY_KEY]
             ?: throw InterchangeException("developed archive missing optical_density_rgb.")
@@ -176,11 +274,29 @@ class NpzMediumArchive : MediumArchive {
         }
         val amounts = entries[SpectralOptics.AMOUNTS_KEY]?.let { floatArray(it, SpectralOptics.AMOUNTS_KEY,checkFinite=false) }
         val postProcess = entries[SpectralOptics.POST_PROCESS_KEY]?.let { floatArray(it, SpectralOptics.POST_PROCESS_KEY,checkFinite=false) }
-        SpectralOptics.validateMedium(metadata, amounts, optical.shape, postProcess)
-        return DevelopedOpticalArchive(optical, metadata, clear, amounts, postProcess)
+        fun optional(key: String) = entries[key]?.let { floatArray(it, key, checkFinite = false) }
+        val coverage = optional(SpectralOptics.COVERAGE_KEY)
+        val covered = optional(SpectralOptics.COVERED_KEY)
+        if (covered != null && coverage == null) throw InterchangeException("Missing spectral emulsion coverage.")
+        val area = coverage?.let { SpectralArea(it, covered) }
+        SpectralOptics.validateMedium(metadata, amounts, optical.shape, postProcess, area)
+        val geometry = entries[DataKernel.EMULSION_GEOMETRY_KEY]?.let {
+            floatArray(it, DataKernel.EMULSION_GEOMETRY_KEY, checkFinite = false)
+        }
+        validateDryLayer(metadata, optical.shape, geometry, dryLayerOmitted)
+        return DevelopedOpticalArchive(optical, metadata, clear, amounts, postProcess, geometry, area)
     }
 
     data class Inspection(val width: Int,val height: Int,val metadata: Map<String,Any?>)
+
+    private fun validateWindowPair(metadata: Map<String, Any?>) {
+        val stock = if (DataKernel.MATERIAL_SNAPSHOT_KEY in metadata)
+            MaterialSnapshot.film(metadata[DataKernel.MATERIAL_SNAPSHOT_KEY]) else null
+        val window = metadata["roll_window"]
+        if ((stock?.get("halide_pattern") != null) != (window != null) ||
+            (window != null && window !is Map<*, *>))
+            throw InterchangeException("A patterned latent must pair its stock with the frozen roll window.")
+    }
 
     /** Validate every numeric chunk, retaining metadata and at most one pixel per required field.
      * The small probes reuse the ordinary archive validators; they are never returned as a medium.
@@ -188,7 +304,7 @@ class NpzMediumArchive : MediumArchive {
     fun inspect(input: InputStream,latent: Boolean,checkCancel: ()->Unit={},
         onMember: ((String,Long,Long)->Unit)?=null): Inspection {
         val pools=DataKernel.LATENT_REQUIRED_ARRAYS+DataKernel.LATENT_OPTIONAL_ARRAYS
-        val numeric=if(latent) pools else setOf(DataKernel.OPTICAL_DENSITY_KEY,DataKernel.CLEAR_BASE_KEY,SpectralOptics.AMOUNTS_KEY,SpectralOptics.POST_PROCESS_KEY)
+        val numeric = if (latent) pools else OpticalFields.channels.keys + DataKernel.CLEAR_BASE_KEY
         val shapes=mutableMapOf<String,IntArray>()
         val probes=mutableMapOf<String,NpyValue>()
         val present=mutableSetOf<String>()
@@ -197,23 +313,23 @@ class NpzMediumArchive : MediumArchive {
             NpzReadLimits(maxMembers=64,maxTotalBytes=2L*1024*1024*1024,maxStringBytes=1024*1024,maxRetainedBytes=1024*1024,
                 onMember=onMember)) { key,shape,offset,values,n ->
             checkCancel()
-            if(key in numeric) {
+            if(key in numeric || latent && key.startsWith(CoatingLatentWire.PREFIX)) {
                 if(key == DataKernel.CLEAR_BASE_KEY) {
                     require(shape.contentEquals(intArrayOf(3)) && offset == 0 && n == 3)
                     probes[key]=NpyValue.Float32(FloatNd(shape.copyOf(),values.copyOf(3)))
                     return@readChunks
                 }
-                require(shape.size == 3)
-                val channels=when(key) { SpectralOptics.AMOUNTS_KEY -> 9
-                    in pools -> shape[2].also { require(it in listOf(1,3)) }
-                    else -> 3 }
-                require(shape[2] == channels)
-                if(!latent && key != SpectralOptics.POST_PROCESS_KEY)
-                    for(i in 0 until n) require(values[i] >= 0f) { "Negative optical density or component amount" }
+                val channels = if (latent) {
+                    require(shape.size == 3 && shape[2] in listOf(1, 3))
+                    shape[2]
+                } else OpticalFields.channels.getValue(key).also {
+                    OpticalFields.checkShape(shape, it)
+                    OpticalFields.checkChunk(key, offset, values, n)
+                }
                 if(offset == 0) {
                     require(n >= channels)
                     shapes[key]=shape.copyOf()
-                    probes[key]=NpyValue.Float32(FloatNd(intArrayOf(1,1,channels),values.copyOf(channels)))
+                    probes[key]=NpyValue.Float32(FloatNd(if (latent) intArrayOf(1,1,channels) else OpticalFields.shape(1,1,channels),values.copyOf(channels)))
                 }
             }
         }
@@ -240,7 +356,8 @@ class NpzMediumArchive : MediumArchive {
         requireIdentity(metadata, developed = true)
         normalizeFrameIdentity(metadata)
         rejectCanonicalFullStamp(metadata)
-        SpectralOptics.validateMedium(metadata, archive.spectralComponentAmounts, optical.shape, archive.spectralPostProcessDensityRgb)
+        SpectralOptics.validateMedium(metadata, archive.spectralComponentAmounts, optical.shape, archive.spectralPostProcessDensityRgb, archive.spectralArea)
+        validateDryLayer(metadata, optical.shape, archive.emulsionGeometry)
         val entries = linkedMapOf<String, NpyValue>(
             DataKernel.OPTICAL_DENSITY_KEY to NpyValue.Float32(optical),
             DataKernel.DEVELOPED_METADATA_KEY to NpyValue.UnicodeScalar(encodeJson(metadata)),
@@ -255,6 +372,11 @@ class NpzMediumArchive : MediumArchive {
         }
         archive.spectralComponentAmounts?.let { entries[SpectralOptics.AMOUNTS_KEY] = NpyValue.Float32(it) }
         archive.spectralPostProcessDensityRgb?.let { entries[SpectralOptics.POST_PROCESS_KEY] = NpyValue.Float32(it) }
+        archive.spectralArea?.let { area ->
+            entries[SpectralOptics.COVERAGE_KEY] = NpyValue.Float32(area.coverage)
+            area.coveredDensityRgb?.let { entries[SpectralOptics.COVERED_KEY] = NpyValue.Float32(it) }
+        }
+        archive.emulsionGeometry?.let { entries[DataKernel.EMULSION_GEOMETRY_KEY] = NpyValue.Float32(it) }
         return entries
     }
 
@@ -323,7 +445,7 @@ class NpzMediumArchive : MediumArchive {
         return array
     }
 
-    private fun requireIdentity(metadata: Map<String, Any?>, developed: Boolean = false) {
+    private fun requireIdentity(metadata: Map<String, Any?>, developed: Boolean = false, rgbReference: Boolean = false) {
         val polarity = metadata["image_polarity"]?.toString()?.trim()?.lowercase()
         val direct = developed && polarity == "undetermined" && metadata["view_mode"] == "transmissive" &&
             metadata["compatible_interpreters"] == listOf("transmission_scan")
@@ -337,7 +459,12 @@ class NpzMediumArchive : MediumArchive {
         if (polarity == "negative" && "negative_scan" !in interpreters) {
             throw InterchangeException("negative medium metadata needs negative_scan.")
         }
-        if (polarity == "positive" && "positive_transparency_scan" !in interpreters) {
+        val dyePaper = metadata["medium_family"]=="paper" && metadata["base_type"]=="opaque_reflecting_support" &&
+            (if (developed) (metadata["film_process_model"] as? Map<*,*>)?.get("coating_reduction")=="phone_silver_dye_bleach_v1"
+             else ((metadata[DataKernel.MATERIAL_SNAPSHOT_KEY] as? Map<*,*>)?.get("film") as? Map<*,*>)?.let(SpecialStockPairs::paper)==true)
+        if ((rgbReference || dyePaper) && metadata["view_mode"] == "reflective") {
+            require(polarity == "positive" && "reflective_scan" in interpreters) { "Expected a reflective positive" }
+        } else if (polarity == "positive" && "positive_transparency_scan" !in interpreters) {
             throw InterchangeException("positive medium metadata needs positive_transparency_scan.")
         }
         for (key in DataKernel.MEDIUM_IDENTITY_FIELDS) {

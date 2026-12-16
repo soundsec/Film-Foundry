@@ -129,7 +129,8 @@ def _program(value):
             product = declared_product(key, data or rgb)
             if tuple(rgb) != product.density_rgb:
                 raise ValueError("Archived dye absorption differs from its product")
-            row['bath_coupler'] = BathCoupler(product, supply['equivalents_per_pixel'])
+            row['bath_coupler'] = BathCoupler(product, supply['equivalents_per_pixel'],
+                                              supply.get('coupling_model', 'external_only'))
         if row.get('wet_path') is not None:
             from .wet_exposure import WetLayer, WetLightPath, LineLightPath, SpectrumLightPath
             path = dict(row['wet_path'])

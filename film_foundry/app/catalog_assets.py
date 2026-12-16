@@ -156,5 +156,5 @@ def asset_actions(asset):
     if kind=='state':return ('continue',)
     if kind=='medium' and family=='film':return ('scan','reexpose')
     if kind in ('material','auxiliary','group'):
-        return ('observe','reexpose')
+        return ('observe','reexpose','scan')
     return ()

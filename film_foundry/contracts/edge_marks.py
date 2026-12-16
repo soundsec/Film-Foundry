@@ -91,23 +91,30 @@ def factory_layout_pattern(label, batch, layout, side):
     return EdgeMarkPattern(128,9,bytes(bits))
 
 
+def _bar_pattern(label, batch, frame, barcode, seed):
+    if barcode == 'code128c':
+        from .edge_barcode import code128c_pattern
+        return code128c_pattern(batch, frame)
+    if barcode in {'blocks', 'staggered_blocks', 'paired_blocks'}:
+        return block_bar_pattern(batch, frame, barcode, seed)
+    if barcode == 'legacy':
+        return factory_layout_pattern(label, batch, 'text_code', 'bottom')
+    return EdgeMarkPattern(128, 9, bytes(144))
+
+
 def factory_edge_pattern(label,batch,frame,layout,barcode,side,seed=0):
     """Versioned old layouts stay unchanged; new plates use real symbol widths."""
     if layout in {'legacy','text_code','combined','text_only'} and barcode=='legacy':
         return factory_layout_pattern(label,batch,layout,side)
-    from .edge_barcode import code128c_pattern
+    if (layout == 'code_text' and side == 'top') or (layout in {'text_code','compact'} and side == 'bottom'):
+        return _bar_pattern(label, batch, frame, barcode, seed)
     lettering=factory_layout_pattern(label,batch,'text_only','top')
-    bars=(code128c_pattern(batch,frame) if barcode=='code128c' else
-          block_bar_pattern(batch,frame,barcode,seed) if barcode in {'blocks','staggered_blocks','paired_blocks'} else
-          factory_layout_pattern(label,batch,'text_code','bottom') if barcode=='legacy' else
-          EdgeMarkPattern(128,9,bytes(144)))
     if layout=='roll_markings':
         return lettering if side=='top' else factory_layout_pattern(f'BATCH {batch:04d}',batch,'text_only','bottom')
-    if layout=='text_only':return lettering
-    if layout=='code_text':return bars if side=='top' else lettering
-    if layout in {'text_code','compact'}:return lettering if side=='top' else bars
+    if layout in {'text_only', 'code_text', 'text_code', 'compact'}:return lettering
     if layout=='cinema' and side=='top':return lettering
     if layout=='cinema':lettering=factory_layout_pattern(f'FF {batch:04d} {frame or 0:04d}',batch,'text_only','top')
+    bars = _bar_pattern(label, batch, frame, barcode, seed)
     # Human-readable label and corresponding code, in separate horizontal bands.
     height=11+bars.height;bits=bytearray(128*height//8)
     for pattern,dy in ((lettering,0),(bars,11)):

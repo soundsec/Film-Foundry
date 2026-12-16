@@ -25,7 +25,8 @@ class ProcessingService: Service() {
             .setContentTitle(job.title).setContentText(job.progress).setContentIntent(open)
             .setOnlyAlertOnce(true).setOngoing(true).setProgress(0,0,true).setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setShowWhen(false)
-            .addAction(Notification.Action.Builder(null,copy("暂停","Pause"),pause).build()).build()
+            .addAction(Notification.Action.Builder(null,if(job.owner===SheetProcessing) copy("暂停队列","Pause queue")
+                else copy("暂停","Pause"),pause).build()).build()
     }
     private val update=object: Runnable {
         override fun run() {

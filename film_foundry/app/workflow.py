@@ -52,7 +52,7 @@ from film_foundry.core.io_utils import (
     save_image_bundle,
     scan_output_stem,
 )
-from film_foundry.core.negative_io import companion_observation_fields, load_developed_medium_for_scan
+from film_foundry.core.negative_io import companion_capture_fields, load_developed_medium_for_scan
 from film_foundry.core.latent_io import (
     LATENT_SUFFIX,
     latent_identity_from_film,
@@ -168,8 +168,10 @@ def film_preset_payload(config: DarkroomConfig) -> dict:
 
 def scanner_preset_payload(config: DarkroomConfig) -> dict:
     look = {field_name: getattr(config.look, field_name) for field_name in SCAN_LOOK_FIELDS}
+    scanner = asdict(config.scanner)
+    scanner.pop("material_role", None)  # Source selection belongs to this work, never a scanner preset.
     return {
-        "scanner": asdict(config.scanner),
+        "scanner": scanner,
         "look": look,
         "enable_subtractive": bool(config.enable_subtractive),
     }
@@ -385,6 +387,9 @@ def scanner_raw_path_for_negative(negative_path: Path) -> Path:
 
 
 def transmission_raw_path_for_medium(medium_path: Path) -> Path:
+    reflection_raw = medium_path.with_suffix(".reflection.scanner_raw.tiff")
+    if reflection_raw.is_file():
+        return reflection_raw
     if medium_path.name.lower().endswith(POSITIVE_SUFFIX):
         return medium_path.with_suffix(".light_table_raw.tiff")
     return scanner_raw_path_for_negative(medium_path)
@@ -502,6 +507,7 @@ def develop_image_file(
     *,
     scaled_override: bool = False,
     source_loader=None,
+    right_path: Path | None = None,
     frame_identity: dict | None = None,
     control: WorkflowControl | None = None,
     path_seed_offset: int | None = None,
@@ -511,7 +517,7 @@ def develop_image_file(
     identity = normalize_frame_identity(frame_identity)
     config = bind_stock_slot(config, identity)
     config=bind_incident_frame(config, identity=identity, path=input_path, source_offset=path_seed_offset)
-    config=bind_imprint_source(config,input_path)
+    config=bind_imprint_source(config,input_path,right_path=right_path)
     runtime_config, execution_axes = prepare_develop_runtime_config(
         config,
         scaled_override=scaled_override,
@@ -873,6 +879,13 @@ def recipe_share_payload(config: DarkroomConfig) -> dict[str, object]:
         config=condition_driven_config(config)
     data = asdict(config)
     data["process_control_mode"] = process_control_mode
+    # Reusable settings never carry a frame's EXIF. Omit unused additions so
+    # older readers can still accept recipes with the original rebate model.
+    border = data["film_border"]
+    border.pop("frame_data", None)
+    for key in ("edge_design", "film_size_mm", "edge_optics", "imprint_optics"):
+        if border.get(key) is None:
+            border.pop(key, None)
     if config.chemistry.coating_program is None:
         data["chemistry"].pop("coating_program")
     if config.chemistry.exposure_occlusion_insect_size == 'normal':
@@ -919,7 +932,12 @@ def encode_recipe_share(config: DarkroomConfig) -> str:
 def config_from_share_code(text: str) -> DarkroomConfig:
     """Rebuild a recipe from parameter values in the share code."""
     from film_foundry.app.preset_validation import checked_config
-    return checked_config(decode_config_share(text))
+    data = decode_config_share(text)
+    if "develop" not in data:
+        # A stage-only share supplies no bath. Match applying it to a fresh
+        # workspace. An explicit, unversioned bath still follows legacy rules.
+        data["develop"] = {"formation_history_model": DarkroomConfig().chemistry.formation_history_model}
+    return checked_config(data)
 
 
 def recommended_standard_develop_preset(config: DarkroomConfig) -> str:
@@ -927,12 +945,17 @@ def recommended_standard_develop_preset(config: DarkroomConfig) -> str:
     monochrome = material_color_category(config) == "monochrome"
     stack = config.film.coating_stack or {}
     composition = (config.film.reaction_profile or {}).get("composition", {})
+    preferred = config.film.recommended_develop_preset
+    if monochrome and not positive and preferred in ("d76_stock", "microphen_stock"):
+        return preferred
+    if positive and preferred == "p30_dye_bleach" and any(
+            row.get("preloaded_dyes") for row in stack.get("layers", ())):
+        return preferred
     if (positive and not monochrome and composition.get("incorporated_couplers") == "absent"
             and stack.get("exposure_basis", "physical") == "physical"
             and {row["record"] for row in stack.get("layers", ()) if row["kind"] == "emulsion"} == set("RGB")
             and config.film.spectral_material_profile is None):
         from film_foundry.app.preset_catalog import EXTERNAL_REVERSAL_PROCESSES
-        preferred = config.film.recommended_develop_preset
         if isinstance(preferred, str) and preferred in EXTERNAL_REVERSAL_PROCESSES:
             return preferred
         return "k14_like_color_reversal"
@@ -965,8 +988,13 @@ def save_developed_medium(
     )
 
 
-def load_developed_medium(path: Path) -> DevelopedNegative:
-    return load_developed_medium_for_scan(path)
+def scan_uses_relief(scanner) -> bool:
+    """Only a reflective scan of transmissive film needs legacy dye-height data."""
+    return scanner.emulsion_relief and scanner.capture_geometry == "reflection"
+
+
+def load_developed_medium(path: Path, *, include_relief=False) -> DevelopedNegative:
+    return load_developed_medium_for_scan(path, include_process_surface=None, include_relief=include_relief)
 
 
 # Compatibility aliases for the older electronic-negative-only GUI API.
@@ -974,15 +1002,19 @@ save_negative = save_developed_medium
 load_negative = load_developed_medium
 
 
-def _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, alternate_edge):
+def _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, alternate_edge, inverse=None):
     scanner_raw = load_linear_rgb_tiff(path)
+    if inverse is not None:
+        from film_foundry.core.scan_measurement import decode_device_rgb
+        scanner_raw = decode_device_rgb(scanner_raw, inverse)
     border_width = scanner_raw_border_width_from_sidecar(raw_sidecar, scanner_raw.shape)
     if border_width is not None:
         inner, border_samples = split_scanner_raw_border(
             scanner_raw,
             border_width_px=border_width,collect_samples=collect,
         )
-    elif source_kind == "light_table_raw_tiff":
+    elif source_kind != "scanner_raw_tiff":
+        # Only the historical electronic negative assumes a border without a record.
         inner, border_samples = scanner_raw, None
     else:
         inner, border_samples = split_scanner_raw_border(
@@ -1012,9 +1044,25 @@ def _observe_transmission_raw(
         recorded = raw_sidecar.get('developed_medium')
         if isinstance(recorded, dict):
             medium_polarity = recorded.get('image_polarity')
-    collect = reference is None or config.scanner.include_clear_base_border
+    from film_foundry.core.scan_measurement import CaptureMeter, decode_device_rgb, inverse_device_curves
+    from film_foundry.core.scanner import scanner_color_curve_is_active
+    sidecar = raw_sidecar or {}
+    capture_config = (sidecar.get("config") or {}).get("scanner")
+    curves = capture_config.get("device_response_rgb") if isinstance(capture_config, dict) else None
+    curved = scanner_color_curve_is_active(curves)
+    inverse = inverse_device_curves(curves) if curved else None
+    known_linear = isinstance(capture_config, dict) or sidecar.get("encoding") == "16-bit linear RGB TIFF, no sRGB gamma"
+    measurable = known_linear and (not curved or inverse is not None)
+    original = sidecar.get("linear_capture") or {}
+    if not isinstance(original, dict) or not isinstance(original.get("capture_measurement", {}), dict):
+        raise ValueError("Invalid linear capture record in scanner RAW sidecar")
+    if measurable and original.get("balance_anchor_linear_rgb") is not None:
+        reference = original["balance_anchor_linear_rgb"]
+    elif inverse is not None and reference is not None:
+        reference = decode_device_rgb(reference, inverse)
+    collect = reference is None or config.scanner.include_clear_base_border or (measurable and not original)
     def load(edge, other):
-        return _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, other)
+        return _transmission_inputs(path, config, raw_sidecar, source_kind, collect, include_preview, edge, other, inverse)
     if preview_session is None:
         inputs, _ = load(preview_long_edge, None)
     else:
@@ -1033,10 +1081,106 @@ def _observe_transmission_raw(
         source_path=path,
         raw_source_kind=source_kind,
         medium_polarity=medium_polarity,
+        recorded_device_curves=curves if inverse is not None else None,
     )
     if reference is not None and scanned.metadata.get('base_balance_source')=='known_base_transmittance':
         scanned.metadata['base_balance_source']='recorded_clear_base'
+    if raw_sidecar and raw_sidecar.get("capture_model"):
+        scanned.metadata["capture_model"] = raw_sidecar["capture_model"]
+        if raw_sidecar.get("scanner_light_exposure"):
+            scanned.metadata["scanner_light_exposure"] = raw_sidecar["scanner_light_exposure"]
+    metadata = scanned.metadata
+    if sidecar.get("capture_sensor"):
+        metadata["capture_sensor"] = sidecar["capture_sensor"]
+    if original:
+        metadata["original_capture"] = original
+    if measurable:
+        meter = CaptureMeter()
+        meter.observe(scanned.negative_linear)
+        source = metadata.get("base_balance_source")
+        blank = metadata.get("base_anchor_rgb")
+        exposure = "same_capture"
+        if source not in ("selected_region_median", "eyedropper_rgb"):
+            if border_samples is not None:
+                blank = np.median(border_samples, axis=0)
+                meaning = str((sidecar.get("border") or {}).get("meaning", ""))
+                source = "derived_reference_margin" if meaning.startswith("derived ") else "captured_border"
+            elif original.get("capture_measurement", {}).get("reference_rgb") is not None:
+                blank = original["capture_measurement"]["reference_rgb"]
+                source = "recorded_same_capture_blank"
+            elif reference is not None:
+                blank, source, exposure = reference, "recorded_clear_base", "nominal_lamp"
+        elif source == "eyedropper_rgb":
+            exposure = "user_supplied"
+        metadata.update(meter.record(blank, source, domain="linearized_tiff" if curved else "linear_tiff", exposure=exposure))
+        if metadata.get("base_anchor_rgb") is not None:
+            balance_source = metadata.get("base_balance_source")
+            metadata["capture_measurement"]["balance_exposure"] = (
+                "nominal_lamp" if balance_source == "recorded_clear_base" else
+                "user_supplied" if balance_source == "eyedropper_rgb" else "same_capture")
+        metadata["endpoint_scope"] = "decoded_tiff"
+    else:
+        metadata["capture_measurement"] = {"domain": "unavailable", "reason":
+            "noninvertible_device_curve" if curved else "unknown_capture_encoding"}
+        metadata["interpretation_signal"] = "recorded_rgb"
+        for key in ("scanner_saturation_fraction", "scanner_floor_fraction", "base_saturated_channels"):
+            metadata.pop(key, None)
+    if "scanner_saturation_fraction" in original and "scanner_floor_fraction" in original:
+        for key in ("scanner_saturation_fraction", "scanner_floor_fraction"):
+            metadata[key] = original[key]
+        metadata["endpoint_scope"] = "original_picture_before_encoding"
     return scanned, source_kind, path, preview
+
+
+def _companion_matches_capture(sidecar, scanner, reflected):
+    if not sidecar:
+        return False
+    stored = (sidecar.get("config") or {}).get("scanner")
+    if not isinstance(stored, dict) or stored.get("spectral_observation_profile") is not None:
+        return False
+    # A sibling TIFF quantizes the slab signal. Recompute it from the selected
+    # master, including when switching back to effective-density observation.
+    if scanner.film_optics != "effective" or stored.get("film_optics", "effective") != "effective":
+        return False
+    # Preserve pre-encoding sensor values, including any lost to TIFF quantization.
+    from film_foundry.core.scanner import scanner_color_curve_is_active
+    if scanner_color_curve_is_active(stored.get("device_response_rgb")):
+        return False
+    # Older angle-reflective TIFFs can carry the transmission lamp settings.
+    # Use the master to relight these even when the requested RGB curves match.
+    if reflected != (sidecar.get("kind") == "ReflectionRaw"):
+        return False
+    if reflected and (sidecar.get("developed_medium") or {}).get("view_mode") != "reflective":
+        return False
+    from film_foundry.core.scanner import reflection_light_record, transmission_illuminant_rgb
+    device = DarkroomConfig.from_dict({"scanner": stored}).scanner
+    from film_foundry.core.scan_sensor import sensor_record
+    if sensor_record(device) != sensor_record(scanner):
+        return False
+    if reflected:
+        requested = reflection_light_record(scanner, "normal_reflection_capture_v1", backed=False)
+        if requested != sidecar.get("scanner_light_exposure"):
+            return False
+    elif not np.array_equal(transmission_illuminant_rgb(scanner), transmission_illuminant_rgb(device)):
+        return False
+    return (np.array_equal(scanner.scanner_light_color, device.scanner_light_color)
+            and np.array_equal(scanner.scanner_response_matrix, device.scanner_response_matrix)
+            and np.array_equal(scanner.device_response_rgb, device.device_response_rgb))
+
+
+def _check_scan_budget(path, config, preview_long_edge, retain_stages):
+    if config.processing.memory_budget_mb is None:
+        return
+    from film_foundry.core.negative_io import probe_scan_archive_memory
+    from film_foundry.core.resource_planning import estimate_scan_memory, enforce_memory_budget
+    layout = probe_scan_archive_memory(path, include_relief=scan_uses_relief(config.scanner))
+    if layout is not None:
+        width, height, resident, decode_peak = layout
+        estimate = estimate_scan_memory(
+            width, height, resident_bytes=resident, decode_peak_bytes=decode_peak,
+            preview_long_edge=preview_long_edge, retain_stages=retain_stages,
+        )
+        enforce_memory_budget(estimate, config.processing.memory_budget_mb, config.processing.memory_budget_policy)
 
 
 def observe_medium_file(
@@ -1049,8 +1193,9 @@ def observe_medium_file(
     preview_long_edge: int | None = None,
     preview_session=None,
     alternate_edge=None,
+    source_body_id=None,
 ):
-    """Observe developed NPZ, transmission raw or an ordinary captured image.
+    """Observe a film or material product, scanner raw or an ordinary captured image.
 
     Returns ``(scanned, source_kind, source_path, preview)``. CLI uses
     ``source_path`` for sidecars and overwrite protection; the GUI inspector
@@ -1069,6 +1214,17 @@ def observe_medium_file(
     if preview_long_edge is None:
         preview_session = None
     interpretation = str(config.scanner.interpretation_mode or "auto")
+    if (path.suffix.lower() == ".npz" and not path.name.lower().endswith((NEGATIVE_SUFFIX, POSITIVE_SUFFIX))
+            and path.is_file()):
+        from film_foundry.app.material_scan import is_material_archive, scan_material_file
+        if is_material_archive(path):
+            # Registered observers form the full optical image before preview resizing.
+            _check_scan_budget(path, config, preview_long_edge=None, retain_stages=True)
+            _workflow_stage(control, "scan", "scanning")
+            return scan_material_file(path, config, body_id=source_body_id, include_preview=include_preview,
+                                      edge=preview_long_edge, preview_session=preview_session, alternate_edge=alternate_edge)
+    if source_body_id is not None:
+        raise ValueError("A body ID requires a finished material archive")
     if is_scanner_raw_tiff(path):
         if config.scanner.spectral_observation_profile is not None:
             raise ValueError("Spectral observation requires a material NPZ, not an already captured RGB TIFF.")
@@ -1100,18 +1256,21 @@ def observe_medium_file(
         preview=linear_to_srgb(pixels) if input_color['encoding']=='linear_rgb' else pixels
         return scanned,'image_rgb',path,preview
     scanner_raw_path = transmission_raw_path_for_medium(path)
-    use_companion = scanner_raw_path.exists() and config.scanner.spectral_observation_profile is None
+    use_companion = (scanner_raw_path.exists() and config.scanner.spectral_observation_profile is None
+                     and (not path.is_file() or config.scanner.capture_geometry == "auto"))
     medium_polarity = None
+    reflected_companion = scanner_raw_path.name.lower().endswith(".reflection.scanner_raw.tiff")
     if use_companion and path.suffix.lower() == ".npz" and path.is_file():
-        # A captured raster cannot relight the holes or meter the photographed gate.
-        formed_rebate, medium_polarity = companion_observation_fields(path)
-        use_companion = not formed_rebate
+        # Auto follows the selected master even if an older sibling TIFF used a different path.
+        formed_rebate, medium_polarity, opaque = companion_capture_fields(path)
+        use_companion = not formed_rebate and reflected_companion == opaque
     if use_companion:
         revision, sidecar = preview_session.scan_sidecar(scanner_raw_path) if preview_session else (None, load_scanner_raw_sidecar(scanner_raw_path))
         reference=scanner_raw_base_reference(sidecar)
         # A bare companion TIFF cannot supply the selected archive's known
         # material base. Observe the archive directly when calibration needs it.
-        if reference is not None or not path.is_file() or not config.scanner.remove_base_mask:
+        if not path.is_file() or (_companion_matches_capture(sidecar, config.scanner, reflected_companion)
+                                  and (reference is not None or not config.scanner.remove_base_mask)):
             _workflow_stage(control,"scan","scanning")
             return _observe_transmission_raw(scanner_raw_path,config,interpretation,preview_long_edge,
                                              raw_sidecar=sidecar,reference=reference,include_preview=include_preview,
@@ -1121,24 +1280,16 @@ def observe_medium_file(
         raise ValueError(
             f"不支持的扫描来源：{path}。请选择介质 .npz 或受支持的图像文件，不要选择 sidecar .json。"
         )
-    if config.processing.memory_budget_mb is not None:
-        from film_foundry.core.negative_io import probe_scan_archive_memory
-        from film_foundry.core.resource_planning import estimate_scan_memory, enforce_memory_budget
-        layout = probe_scan_archive_memory(path)
-        if layout is not None:
-            width, height, resident, decode_peak = layout
-            estimate = estimate_scan_memory(
-                width, height, resident_bytes=resident, decode_peak_bytes=decode_peak,
-                preview_long_edge=preview_long_edge, retain_stages=retain_stages,
-            )
-            enforce_memory_budget(estimate, config.processing.memory_budget_mb, config.processing.memory_budget_policy)
+    _check_scan_budget(path, config, preview_long_edge, retain_stages)
+    relief = scan_uses_relief(config.scanner)
+    extra = {"include_relief": True} if relief else {}
     if preview_long_edge is None:
-        negative = load_developed_medium(path)
+        negative = load_developed_medium(path, **extra)
     elif preview_session is not None:
-        negative = preview_session.scan_medium(path, preview_long_edge, alternate_edge=alternate_edge)
+        negative = preview_session.scan_medium(path, preview_long_edge, alternate_edge=alternate_edge, **extra)
     else:
         from film_foundry.app.preview_inputs import preview_medium
-        negative = preview_medium(load_developed_medium(path), preview_long_edge)
+        negative = preview_medium(load_developed_medium(path, **extra), preview_long_edge)
     from film_foundry.core.formation_observer import observer
     if observer.get() is not None:
         observer.get().medium(negative)

@@ -226,6 +226,29 @@ def _subpixel_shift(
     ).astype(np.float32, copy=False)
 
 
+def _consume_zero_grain_stream(rng, shape, scales):
+    """Consume the full model's shared field, layer fields and shifts in order."""
+    # A normal draw has a variable random-bit cost. Advancing the bit
+    # generator by a fixed count would change every later stochastic effect.
+    scratch = np.empty(min(32768, shape[0] * shape[1]), np.float32)
+
+    def field():
+        remaining = shape[0] * shape[1]
+        while remaining:
+            block = scratch[:remaining]
+            fill_standard_normal_float32(rng, block)
+            remaining -= block.size
+
+    for scale in scales:
+        sigma = radius_to_sigma(float(scale), (*shape, 3))
+        shift = float(np.clip(sigma * 0.42, 0.35, 2.25))
+        field()
+        for _ in range(3):
+            rng.uniform(-shift, shift, 2)
+            field()
+            rng.uniform(-shift, shift, 2)
+
+
 def _blurred_multilayer_field(
     rng: np.random.Generator,
     work_shape: tuple[int, int],
@@ -563,8 +586,14 @@ def apply_density_grain(
     d_max = np.asarray(film.density_max, dtype=np.float32)
     degradation = float(np.clip(getattr(film, "material_degradation", 0.0), 0.0, 1.0))
     sigma_base = np.asarray(film.granularity_sigma, dtype=np.float32) * (1.0 + 0.35 * degradation)
-    density_level = _density_response_level(small_density, d_min, d_max)
-
+    positive_medium = str(image_polarity).strip().lower() == "positive"
+    # Only the emulsion term is identically zero here. Negatives can draw
+    # another shadow series and the combined path can add fixer residue.
+    zero_positive = (
+        positive_medium and scope == "emulsion" and not reduced_model
+        and sigma_base.shape == (3,) and not sigma_base.any()
+        and not reference_execution_enabled() and type(rng) is np.random.Generator
+    )
     grain_factor = float(development.grain_factor)
     grain_radius_factor = float(development.grain_radius_factor)
     grain_clump_factor = float(development.grain_clump_factor)
@@ -583,7 +612,7 @@ def apply_density_grain(
         local_gain=layers(response.grain_factor)/max(grain_factor,1e-12)
         radius_response=layers(response.grain_radius_factor)/max(grain_radius_factor,1e-12)
         clump_response=np.clip(layers(response.grain_clump_factor),.25,2.75)
-        if not reference_execution_enabled():
+        if not zero_positive and not reference_execution_enabled():
             from film_foundry.core.film_process.local_grain import prepare_radius_blend
             radius_plans=(prepare_radius_blend(np.mean(radius_response,axis=-1)),)
             radius_plans+=( (prepare_radius_blend(radius_response),) if reduced_model else
@@ -600,13 +629,35 @@ def apply_density_grain(
         )
         grain_factor /= max(post_process_gain, 1e-6)
         grain_radius_factor /= max(1.0 + 0.16 * silver_retention, 1e-6)
+    if zero_positive:
+        scales, _ = _grain_scales_for_film(film, grain_radius_factor, grain_clump_factor)
+        _consume_zero_grain_stream(rng, work_shape, scales * np.float32(spatial_scale_factor))
+        if product_support is not None:
+            # Keep the support's broadcasting and propagation rules.
+            result = np.zeros_like(density_cmy)
+            result *= product_support
+            result += density_cmy
+            np.maximum(result, 0., out=result)
+            if consume_input_as_effective_delta:
+                np.subtract(result, density_cmy, out=density_cmy)
+                return density_cmy
+            return result
+        if consume_input_as_effective_delta:
+            # A full RGB scratch would undo the memory benefit for large prints.
+            flat = density_cmy.reshape(-1)
+            for start in range(0, flat.size, 131072):
+                part = flat[start:start + 131072]
+                np.subtract(np.maximum(part, 0.), part, out=part)
+            return density_cmy
+        return np.maximum(density_cmy, 0.)
+
+    density_level = _density_response_level(small_density, d_min, d_max)
     # Granularity rises out of D-min but must not grow unchecked after the
     # material approaches its finite density capacity. Keep the established
     # density trend through the useful range, then taper stochastic amplitude
     # near D-max. Positive materials use the stronger taper because their dense
     # endpoint is the blocked shadow and should be fine/tight rather than a
     # coarse noisy plateau.
-    positive_medium = str(image_polarity).strip().lower() == "positive"
     endpoint_taper = 0.55 if positive_medium else 0.20
     endpoint_weight = _smoothstep(density_level, 0.70, 1.0)
     endpoint_weight *= endpoint_taper
@@ -654,7 +705,10 @@ def apply_density_grain(
             if not reference_execution_enabled():local_weight_basis=(base_weights,coarse,denominator)
         else:base_weights,coarse,denominator=local_weight_basis
         result=base_weights[index]*(clump_response if index==coarse else 1.)/denominator
-        if not reference_execution_enabled():local_weights[index]=result
+        if not reference_execution_enabled():
+            if result.shape == (1, 1, 3) and result.min() == result.max():
+                result = result[0, 0, 0]
+            local_weights[index]=result
         return result
     reference_grain_scales = grain_scales
     if spatial_scale_factor != 1.0:

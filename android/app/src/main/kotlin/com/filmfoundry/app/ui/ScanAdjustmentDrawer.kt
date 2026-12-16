@@ -17,8 +17,8 @@ import kotlin.math.roundToInt
 internal class ScanAdjustmentDrawer(private val shell: MobileShell) : LinearLayout(shell.root.context) {
     private val handle = LinearLayout(context)
     private val title = TextView(context)
-    private val hint = TextView(context)
-    private val firstTip = TextView(context)
+    private val arrow = TextView(context)
+    private var describeGestures = false
     val controls = LinearLayout(context)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var tool: CharSequence = ""
@@ -38,7 +38,8 @@ internal class ScanAdjustmentDrawer(private val shell: MobileShell) : LinearLayo
         setBackgroundColor(shell.palette.panel)
         handle.apply {
             tag = "scan_drawer_handle"
-            orientation = VERTICAL
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             minimumHeight = shell.dp(48)
             setPadding(shell.dp(16), 0, shell.dp(16), 0)
             background = RippleDrawable(ColorStateList.valueOf(shell.palette.border),
@@ -59,24 +60,15 @@ internal class ScanAdjustmentDrawer(private val shell: MobileShell) : LinearLayo
         title.apply {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(shell.ink);reserveLines(1)
+        }
+        arrow.apply {
+            textSize = 18f
             setTextColor(shell.ink)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        hint.apply { textSize = 13f; setTextColor(shell.palette.muted) }
-        firstTip.apply {
-            text = shell.copy("拖动滑钮 · 长按精调 · 双击复位 · 长按照片对照",
-                "Drag slider · Hold for fine control · Double-tap to reset · Hold photo to compare")
-            textSize = 13f
-            setTextColor(shell.palette.muted)
-            setPadding(0,shell.dp(8),0,0)
-            visibility = View.GONE
-        }
-        handle.addView(firstTip)
-        handle.addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = shell.dp(48)
-            addView(title, LayoutParams(0, -2, 1f))
-            addView(hint)
-        }, LayoutParams(-1,-2))
+        handle.addView(title, LayoutParams(0,-2,1f))
+        handle.addView(arrow, LayoutParams(-2,-2).apply { marginStart=shell.dp(8) })
         addView(View(context).apply { setBackgroundColor(shell.palette.border) }, LayoutParams(-1, shell.dp(1)))
         addView(handle, LayoutParams(-1, -2))
         controls.orientation = VERTICAL
@@ -94,22 +86,24 @@ internal class ScanAdjustmentDrawer(private val shell: MobileShell) : LinearLayo
     private fun labelHandle() {
         title.text = if (tool.isEmpty()) shell.copy("扫描调整", "Scan controls") else
             shell.words.message("mobile.scan.drawer_tool", "扫描调整 · {tool}", "Scan controls · {tool}", "tool" to tool.toString())
-        hint.text = if (expanded) shell.copy("拖动调高度 · 点按收起", "Drag to resize · Tap to close") else shell.copy("上滑展开  ︿", "Slide up  ↑")
-        handle.contentDescription = listOfNotNull(title.text, hint.text,
-            firstTip.text.takeIf { firstTip.visibility == View.VISIBLE }).joinToString(" · ")
+        arrow.text = if (expanded) "▾" else "▴"
+        val action = if (expanded) shell.copy("拖动调高度 · 点按收起", "Drag to resize · Tap to close") else shell.copy("上滑展开", "Slide up to open")
+        val tips = if (describeGestures) shell.copy("拖动滑钮 · 长按精调 · 双击复位 · 长按照片对照",
+            "Drag slider · Hold for fine control · Double-tap to reset · Hold photo to compare") else null
+        handle.contentDescription = listOfNotNull(title.text, action, tips).joinToString(" · ")
     }
 
     fun enter() {
         val prefs=context.getSharedPreferences("mobile_ui", 0)
         val first=!prefs.getBoolean("scan_slider_gestures_seen",false)
-        firstTip.visibility=if(first) View.VISIBLE else View.GONE
+        describeGestures=first
         if(first) prefs.edit().putBoolean("scan_slider_gestures_seen",true).apply()
         heldFraction = null
         settle(false)
     }
 
     fun settle(open: Boolean) {
-        if(open) firstTip.visibility=View.GONE
+        if(open) describeGestures=false
         draggedHeight = null
         expanded = open
         controls.visibility = if (open) View.VISIBLE else View.GONE

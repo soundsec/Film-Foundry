@@ -4,6 +4,13 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class OpticalFinderGeometryTest {
+    @Test fun goldenGridAndThirdsAreDistinct() {
+        val inset=requireNotNull(OpticalFinderGeometry.gridInset("golden"))
+        assertEquals(1.618034f,(1f-inset)/inset,1e-5f)
+        assertEquals(1f/3f,OpticalFinderGeometry.gridInset("thirds"))
+        assertNull(OpticalFinderGeometry.gridInset("center"))
+    }
+
     @Test fun centerFrameStaysInTheActualExposedAreaWithWideBafflesAndDifferentFilmFormats() {
         for(format in listOf("135","half","6x4.5","6x6","6x7","6x9")) for(view in listOf(1200 to 500,640 to 192)) {
             val normal=FrameGateProjection.project(format,false,4000,3000,view.first,view.second)

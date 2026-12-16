@@ -3,6 +3,8 @@
 This inventory is not a second implementation or a chemical recipe registry.
 """
 BATH_DOMAINS={
+    'silver_dye_bleach':('image_emulsion',('metallic_silver','dye','bath_dye','bleached_halide'),
+        ('成像银参与同层漂色。碘化型工作液将银转为可定影银盐。','Image silver participates in local dye bleaching. An iodizing bath converts silver to fixable halide.')),
     'rehalogenate_and_bleach_dye':('image_emulsion',('metallic_silver','halide','developability','dye','bath_dye'),
         ('从乳剂面漂除影像染料，将同范围成像银转回可再曝光的银盐。','Bleach image dyes from the emulsion face and return silver within reach to light-sensitive halide.')),
     'condition_silver':('image_emulsion',('metallic_silver',),('调节已形成的成像银，供后续漂白。','Prepare developed image silver for subsequent bleaching.')),

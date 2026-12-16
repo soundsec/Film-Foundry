@@ -4,12 +4,78 @@ import com.filmfoundry.kernel.FormedFilmBorder
 import com.filmfoundry.kernel.PhoneReducedKernel
 import com.filmfoundry.kernel.RgbVolume
 import com.filmfoundry.interchange.EdgeMarkPattern
+import com.filmfoundry.interchange.FilmRebateGeometry
+import com.filmfoundry.interchange.FreeEdgePlate
+import com.filmfoundry.interchange.FrameExposure
+import com.filmfoundry.interchange.PresetShareCodec
 import com.filmfoundry.interchange.RecipeShareCodec
 import com.filmfoundry.interchange.RecipeJson
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class FilmEdgeSettingsTest {
+    @Test fun desktopFieldsAndMetricBarsFormOnMobileWhileAdvancedOpticsRequireExplicitCopy() {
+        val tracks = listOf("barcode", 0, 678, 455, 272, "blocks", 1000, mapOf("length_mm" to 15.12, "module_mm" to .27))
+        val code = listOf("barcode", 545, 678, 455, 272, "code128c", 1000,
+            mapOf("source" to "custom", "digits" to "0012", "quiet" to 12))
+        val plate = mapOf("version" to 2, "font" to "print_sans",
+            "top" to listOf(listOf("field", 0, 100, 200, 400, "shutter")), "bottom" to listOf(tracks, code))
+        val parsed = FreeEdgePlate.decode(FreeEdgePlate.read(plate).encode())
+        assertEquals(setOf("shutter"),parsed.printFields)
+        assertEquals(420.0,parsed.bottom[0].printedWidth(36.0),1e-8)
+        assertEquals("0012",parsed.bottom[1].digits(123,45))
+        assertTrue(RecipeJson.equivalent(plate, parsed.record()))
+        val border = mapOf("factory_composition" to plate, "enabled" to true, "formation_mode" to "native")
+        val payload = mapOf("film_border" to border)
+        val share = PresetShareCodec.encode(listOf(PresetShareCodec.Entry("capture", "135", payload)))
+        val received = PresetShareCodec.readCollection(share)!!
+        val imported = PresetShareCodec.apply(emptyMap(), received)
+        assertTrue(RecipeJson.equivalent(payload, RecipeShareCodec.decode(RecipeShareCodec.encode(imported))))
+        assertTrue(RecipeJson.equivalent(payload, PresetShareCodec.readCollection(PresetShareCodec.encode(received))!!.single().payload))
+        val advanced=border+("edge_optics" to mapOf("model" to "transport_v1"))
+        assertTrue(RecipeJson.equivalent(advanced,FilmEdgeSettings.patterns(advanced)))
+        assertTrue(PhoneRecipeCapabilities.inspect(mapOf("film_border" to advanced), PhoneRecipeCapabilities.Stage.CAPTURE).warnings
+            .any { it.path == "film_border" && it.status == PhoneRecipeCapabilities.Status.UNSUPPORTED })
+        assertThrows(IllegalArgumentException::class.java) { FilmEdgeSettings.create("135",true,"FF",patternSettings=advanced) }
+        assertEquals(false, FilmEdgeSettings.create("135",false,"FF",patternSettings=advanced)["enabled"])
+        assertThrows(IllegalArgumentException::class.java) { FormedFilmBorder.prepare(PhoneReducedKernel(),mapOf("film_border" to advanced),40,24) }
+        val mobile=FilmEdgeSettings.mobileCopy(advanced)
+        assertTrue(RecipeJson.equivalent(plate,mobile["factory_composition"]))
+        val config=FilmEdgeSettings.create("135",true,"FF",patternSettings=mobile)
+        val recipe=mapOf("film_border" to config)
+        val info=mapOf("stored_exposures" to listOf(mapOf("capture" to mapOf("exif_aperture" to 1.8,
+            "native_capture_result" to mapOf("aperture" to 2.0,"exposure_time_ns" to 8000000,"focal_length_mm" to 5.6,"iso" to 125)))))
+        val labels=FrameExposure.labels(FrameExposure.read(info),listOf(36,24))
+        assertEquals(listOf("F/1.8","1/125S","5.6MM","ISO 125","36X24MM"),labels.values.toList())
+        assertTrue(FrameExposure.read(info+("frame_count" to 2)).isEmpty())
+        val kernel=PhoneReducedKernel()
+        val marked=FormedFilmBorder.prepare(kernel,recipe,480,240,info)!!
+        assertEquals("0012",(marked.record()["barcode"] as Map<*,*>)["payload"])
+        val frozen=FormedFilmBorder.exposureSnapshot(recipe,marked.layout,info)
+        assertEquals(mapOf("shutter" to .008),frozen["frame_data"])
+        val restored=FormedFilmBorder.prepare(kernel,mapOf("film_border" to frozen),480,240)!!
+        val blank=FormedFilmBorder.prepare(kernel,recipe,480,240)!!
+        fun pixels(plan: FormedFilmBorder)=FloatArray(480*plan.layout.rebate*3).also { plan.exposeEdge(it,0,plan.layout.rebate,true,1f) }
+        assertArrayEquals(pixels(marked),pixels(restored),0f)
+        assertFalse(pixels(marked).contentEquals(pixels(blank)))
+        val attached=recipe+("film_border" to (config+("formation_mode" to "attached")))
+        assertEquals(frozen["frame_data"],FormedFilmBorder.attachedSnapshot(attached,480,240,info)!!["frame_data"])
+        val stale=config+("frame_data" to mapOf("shutter" to 1.0))
+        assertNull(FormedFilmBorder.exposureSnapshot(mapOf("film_border" to stale),marked.layout)["frame_data"])
+        System.getenv("FILM_FOUNDRY_REVIEW_OUTPUT")?.let { folder ->
+            java.io.File(folder,"frame-edge.json").writeText(RecipeJson.text(frozen))
+        }
+        val metadata = mapOf(FilmRebateGeometry.KEY to mapOf("model" to FilmRebateGeometry.MODEL,
+            "image_height" to 12, "rebate_rows" to 0, "rebate_bottom_rows" to 4, "transport_axis" to "vertical", "config" to border))
+        assertEquals(4 until 16, FilmRebateGeometry.gateRows(metadata, 16, columns = true))
+        assertThrows(IllegalArgumentException::class.java) {
+            FreeEdgePlate.read(plate + ("bottom" to listOf(tracks.dropLast(1) + mapOf("length_mm" to 1.0))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FreeEdgePlate.read(plate + ("bottom" to listOf(code.dropLast(1) + mapOf("source" to "custom", "digits" to "123", "quiet" to 10))))
+        }
+    }
+
     @Test fun customPlateFreezesSlotsAndEtchesOnlyTheMarkedSupport() {
         val w=480;val h=240;val kernel=PhoneReducedKernel()
         val plate=mapOf("font" to "sans","top" to listOf(listOf("barcode",4,64)),

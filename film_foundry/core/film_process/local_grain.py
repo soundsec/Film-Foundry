@@ -7,6 +7,7 @@ are not extra chemical inventories or writable observation parameters.
 from dataclasses import dataclass
 import cv2
 import numpy as np
+from .layer_math import sum_layers
 from film_foundry.core.film_process.formation_history import NAMES,POOLS
 
 
@@ -53,7 +54,7 @@ class LocalGrainCollector:
             raise ValueError('Local formation response lies outside its frame')
         for product in self.products:
             pool=getattr(state,POOLS[product]);scalar=product=='silver'
-            mass=None if pool is None else (np.sum(pool,axis=-1,dtype=np.float32) if scalar else pool)
+            mass=None if pool is None else (sum_layers(pool) if scalar else pool)
             if coating_records is not None and not scalar:
                 from .coatings import sum_by_record
                 indices, count = coating_records
@@ -69,7 +70,7 @@ class LocalGrainCollector:
                 # An untouched incoming product has the same neutral response
                 # assigned by ensure_history; an empty product has zero gain.
                 moment=(state.formation_history[f'{product}_{key}'] if state.formation_history is not None else pool)
-                if scalar:moment=np.sum(moment,axis=-1,dtype=np.float32)
+                if scalar:moment=sum_layers(moment)
                 elif coating_records is not None:moment=sum_by_record(moment, indices, count)
                 np.divide(moment,mass,out=output,where=mass>1e-12)
         self.next_row=stop

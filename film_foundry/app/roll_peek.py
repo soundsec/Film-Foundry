@@ -9,10 +9,12 @@ from film_foundry.app.control import WorkflowCancelled
 
 
 class RollPeek:
-    def __init__(self,path,config):
+    def __init__(self,path,config,frame_index=None):
         session=RollSession(path)
         if session.data['phase']!='sealed':raise ValueError('The roll has started; its chemistry is frozen')
-        frame=next(f for f in session.data['roll']['frames'] if f['state']=='latent')
+        frame = next((f for f in session.data['roll']['frames'] if f['state']=='latent'
+                      and (frame_index is None or f['frame_index']==frame_index)), None)
+        if frame is None:raise ValueError('No exposed frame for this preview')
         self.frame_index=frame['frame_index'];self.roll_path=session.path
         self.revision=session.path.stat().st_mtime_ns
         self.config=prepare_incident_config(condition_driven_config(session.process_config(config)),roll_id=session.data['roll']['roll_id'])

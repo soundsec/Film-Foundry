@@ -4,7 +4,8 @@ from weakref import ref
 from film_foundry.app.edit_actions import ActionRegistry
 from film_foundry.app.material_history import capture,changed,restore
 from film_foundry.app.material_scan import render_material_scan
-from film_foundry.ui.qt import QtGui,QtWidgets
+from film_foundry.ui.qt import QtGui,QtWidgets, literal_caption
+from film_foundry.ui.action_icons import IconButton
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.comparison_view import comparison_choice
@@ -53,8 +54,10 @@ class MaterialEditTools:
             ('edit.undo','撤回','Undo',lambda:self.travel(False)),('edit.redo','重做','Redo',lambda:self.travel(True)),
             ('image.rotate_left','左转','Rotate left',lambda:self.rotate(-1)),('image.rotate_right','右转','Rotate right',lambda:self.rotate(1))):
             self.actions.register(key,callback,lambda k=key:self.available(k))
-            button=QtWidgets.QToolButton();button.setText(text(zh,en));button.clicked.connect(lambda _=False,k=key:self.actions.invoke(k))
-            button.setToolTip(text('本页最多撤回3次材料操作，保留当前进程内历史；不删除已保存文件。旋转只作用于观看和图像导出。','Undo up to 3 material actions in this session; saved files remain. Rotation affects observation and image export only.'))
+            detail = (text('本次工作可撤回最近 3 次材料操作，已保存文件保留。', 'Undo up to 3 material actions in this session. Saved files remain.')
+                      if key.startswith('edit.') else text('旋转用于观看和图像导出。', 'Rotate the view and image export.'))
+            button = IconButton(key.split('.')[1], text(zh, en), detail)
+            button.clicked.connect(lambda _=False, k=key: self.actions.invoke(k))
             if key.startswith('image.'):
                 button.setParent(owner);button.hide()
             else:layout.addWidget(button)
@@ -73,14 +76,14 @@ class MaterialEditTools:
         menu=QtWidgets.QMenu(self.quick)
         for key in ('image.rotate_left','image.rotate_right'):
             button=self.buttons[key]
-            menu.addAction(button.text(),button.click)
+            menu.addAction(literal_caption(button.accessibleName()), button.click)
         from film_foundry.ui.formal_region import open_material_region
         menu.addAction(text('局部正式尺度预览…','Formal-scale region preview…'),lambda:open_material_region(owner))
         from film_foundry.ui.material_checkpoints import open_checkpoints
         menu.addAction(text('工序检查点…','Process checkpoints…'),lambda:open_checkpoints(owner))
         from film_foundry.ui.parameter_pins import open_pins
         menu.addAction(text("钉选参数…","Pinned parameters…"),lambda:open_pins(owner,film=False))
-        menu.addAction(text('扫描与成片','Scan & output'),owner.open_scan_controls)
+        menu.addAction(literal_caption(text('扫描与成片','Scan & output')),owner.open_scan_controls)
         menu.addAction(text('材料标靶预览','Material target preview'),owner.open_target_preview)
         menu.addAction(text('载入材料定义','Load material definition'),owner.load_definition)
         self.quick.setMenu(menu);options.addWidget(self.quick);options.addStretch();self.sync()

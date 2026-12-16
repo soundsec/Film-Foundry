@@ -19,5 +19,5 @@ internal fun verifyDevelopmentSource(metadata: Map<String,Any?>,record: Map<Stri
 internal fun stampDevelopment(optical: OpticalMaster,record: Map<String,Any?>?): OpticalMaster {
     if(record == null) return optical
     return OpticalMaster(optical.opticalDensityRgb,optical.metadata+mapOf(DevelopmentTaskCodec.PROVENANCE_KEY to record),
-        optical.clearBaseOpticalDensityRgb,optical.spectralComponentAmounts,optical.spectralPostProcessDensityRgb)
+        optical.clearBaseOpticalDensityRgb,optical.spectralComponentAmounts,optical.spectralPostProcessDensityRgb,optical.emulsionGeometry,optical.spectralArea)
 }

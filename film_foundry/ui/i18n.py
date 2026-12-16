@@ -178,6 +178,12 @@ _ZH: dict[str, str] = {
     "preset.film.color_reversal_vivid": "高饱和高反差",
     "preset.film.color_reversal_amber": "琥珀暖光",
     "preset.film.kodachrome_64_like": "Kodachrome 64 · 日光反转片",
+    "preset.film.ilfochrome_classic": "Ilfochrome Classic · 银染料漂白相纸",
+    "preset.film.tri_x_400": "Kodak TRI-X 400 · 全色负片",
+    "preset.film.foma_ortho_400": "FOMA Ortho 400 · 正色负片",
+    "preset.develop.d76_stock": "D-76 · 原液",
+    "preset.develop.microphen_stock": "Microphen · 原液",
+    "preset.develop.p30_dye_bleach": "P30 · 银染料漂白",
     "preset.film.kodachrome_64_remjet_like": "Kodachrome 64 · 碳背试片",
     "preset.film.kodachrome_25_like": "Kodachrome 25 · 日光反转片",
     "preset.film.kodachrome_200_like": "Kodachrome 200 · 日光反转片",
@@ -223,6 +229,7 @@ _ZH: dict[str, str] = {
     "preset.scanner.reference_soft_tone_scan": "负片 · 实拍参考 · 柔和影调",
     "preset.scanner.reference_deep_tone_scan": "负片 · 实拍参考 · 浓厚影调",
     "preset.scanner.positive_transparency_scan": "正片 · 中性灯台",
+    "preset.scanner.paper_reflection_scan": "相纸 · 中性反射扫描",
     "preset.scanner.positive_transparency_bright": "正片 · 明亮灯台",
     "preset.scanner.positive_transparency_warm": "正片 · 暖调灯台",
     "preset.scanner.rich_color_scan": "负片 · 彩色 · 浓郁扫描",
@@ -334,8 +341,8 @@ _ZH: dict[str, str] = {
     "label.export_transparent_plate": "透明介质（默认）",
     "label.export_plate_set": "制版分层（独立导出）",
     "label.export_layer_pack": "完整材料包（包含透明介质与制版分层）",
-    "label.print_contrast": "打印反差倍率",
-    "label.print_exposure": "打印曝光 EV",
+    "label.print_contrast": "扫描输出反差",
+    "label.print_exposure": "扫描输出曝光 EV",
     "label.scan_saturation": "扫描饱和度",
     "label.scan_strength": "扫描归一化强度",
     "label.anti_banding": "抗断层 / 扫描抖动",
@@ -349,6 +356,12 @@ _ZH: dict[str, str] = {
     "label.light_table_temperature": "灯台色温 K",
     "label.transmission_light_ev": "透射光源亮度 EV",
     "label.transmission_light_temperature": "透射光源色温 K",
+    "label.reflection_light_ev": "正面灯亮度 EV",
+    "label.reflection_light_temperature": "正面灯色温 K",
+    "label.sensor_gain_ev": "扫描器增益 EV",
+    "help.reflection_light_ev": "从材料正面照明。透明片经过白背板往返，纸面和银版直接接收表面回光。",
+    "help.reflection_light_temperature": "正面照明的色温，影响从表面或白背板返回的光。单独保留透射背光的色温。",
+    "help.sensor_gain_ev": "读出时放大传感器信号和暗信号，之后才限幅和量化。每加 1 EV 增益翻倍。成片曝光在转正与显示阶段单独调整。",
     "label.positive_color_control": "正片滤色控制强度",
     "label.projection_white_softness": "灯台白点软滚降",
     "label.projection_black_adaptation": "暗部观看适应",
@@ -367,6 +380,9 @@ _ZH: dict[str, str] = {
     "scan.pipeline.positive": "共同采样：透明介质 → 透射光源 → 传感器 raw；正片解释：保持正向透射关系 → 影调、色彩与观看适应。扫描不会修改冲洗介质。",
     "scan.diagnostic.saturation": "raw 饱和",
     "scan.diagnostic.floor": "raw 触底",
+    "scan.diagnostic.unavailable": "缺少线性采集记录",
+    "scan.diagnostic.original": "原始采集",
+    "scan.diagnostic.decoded": "TIFF 解码值",
     "scan.diagnostic.base_clip": "片基饱和通道",
     "help.exposure_ev": "输入曝光代理发生在负片密度形成前，不是显影液参数。",
     "help.develop_time": "显影时间会改变显影进度、反差、雾化和颗粒倾向。极端值会被内部状态模型约束。",
@@ -399,8 +415,8 @@ _ZH: dict[str, str] = {
     "help.halation": "光晕强度，控制高光能量在负片形成阶段的扩散量。",
     "help.halation_sensitivity": "光晕敏感度。正值会降低触发阈值，让较暗的高光也更容易产生光晕。",
     "help.halation_edge": "光晕硬边补偿，用于抑制过硬的数字边缘，让光晕过渡更自然。",
-    "help.print_contrast": "扫描/打印解释阶段的反差，不会回写已经形成的冲洗介质。",
-    "help.print_exposure": "扫描/打印解释阶段的曝光补偿，只影响最终正像亮度。",
+    "help.print_contrast": "调整扫描正像输出曲线的反差。",
+    "help.print_exposure": "调整扫描正像输出的亮度。",
     "help.scan_saturation": "最终扫描输出的色彩饱和度，不改变底片材料本身。",
     "help.scan_strength": "全局黑白点标定的混合强度。luma 模式按同一倍率缩放 RGB，保留整体色偏与灯台色温；强度过高仍会削弱曝光和明暗差异。",
     "help.anti_banding": "在 8-bit 输出量化前加入极低强度的确定性抖动，主要用于天空、雾面墙和大面积渐变。它不能恢复已丢失的色阶，只降低断层可见性。",
@@ -610,6 +626,12 @@ _EN: dict[str, str] = {
     "preset.film.color_reversal_vivid": "Vivid High Contrast",
     "preset.film.color_reversal_amber": "Amber",
     "preset.film.kodachrome_64_like": "Kodachrome 64 · Daylight slide",
+    "preset.film.ilfochrome_classic": "Ilfochrome Classic · Silver dye-bleach paper",
+    "preset.film.tri_x_400": "Kodak TRI-X 400 · Panchromatic negative",
+    "preset.film.foma_ortho_400": "FOMA Ortho 400 · Orthochromatic negative",
+    "preset.develop.d76_stock": "D-76 · Stock",
+    "preset.develop.microphen_stock": "Microphen · Stock",
+    "preset.develop.p30_dye_bleach": "P30 · Silver dye bleach",
     "preset.film.kodachrome_64_remjet_like": "Kodachrome 64 · Rem-jet study",
     "preset.film.kodachrome_25_like": "Kodachrome 25 · Daylight slide",
     "preset.film.kodachrome_200_like": "Kodachrome 200 · Daylight slide",
@@ -655,6 +677,7 @@ _EN: dict[str, str] = {
     "preset.scanner.reference_soft_tone_scan": "Negative · Photo Reference · Soft Tone",
     "preset.scanner.reference_deep_tone_scan": "Negative · Photo Reference · Deep Tone",
     "preset.scanner.positive_transparency_scan": "Positive · Neutral Light Table",
+    "preset.scanner.paper_reflection_scan": "Paper · Neutral Reflection Scan",
     "preset.scanner.positive_transparency_bright": "Positive · Bright Light Table",
     "preset.scanner.positive_transparency_warm": "Positive · Warm Light Table",
     "preset.scanner.rich_color_scan": "Negative · Color · Rich Scan",
@@ -766,8 +789,8 @@ _EN: dict[str, str] = {
     "label.export_transparent_plate": "Transparent Medium (Default)",
     "label.export_plate_set": "Plate Layers (Standalone)",
     "label.export_layer_pack": "Complete Material Pack (Includes Both)",
-    "label.print_contrast": "Print contrast multiplier",
-    "label.print_exposure": "Print exposure EV",
+    "label.print_contrast": "Scan output contrast",
+    "label.print_exposure": "Scan output exposure EV",
     "label.scan_saturation": "Scan saturation",
     "label.scan_strength": "Scan normalization strength",
     "label.anti_banding": "Anti-banding / scan dither",
@@ -781,6 +804,12 @@ _EN: dict[str, str] = {
     "label.light_table_temperature": "Light Table Temperature K",
     "label.transmission_light_ev": "Transmission Light Brightness EV",
     "label.transmission_light_temperature": "Transmission Light Temperature K",
+    "label.reflection_light_ev": "Front light EV",
+    "label.reflection_light_temperature": "Front light K",
+    "label.sensor_gain_ev": "Scanner gain EV",
+    "help.reflection_light_ev": "Light the front of the material. Film returns light from the white backing. Paper and plates reflect from their surfaces.",
+    "help.reflection_light_temperature": "Temperature of the front light. Backlight temperature is retained separately.",
+    "help.sensor_gain_ev": "Amplify the sensor signal and dark offset before clipping and quantization. One stop doubles the gain. Output exposure is adjusted later.",
     "label.positive_color_control": "Positive Color-Control Strength",
     "label.projection_white_softness": "Light-Table White Rolloff",
     "label.projection_black_adaptation": "Shadow Viewing Adaptation",
@@ -799,6 +828,9 @@ _EN: dict[str, str] = {
     "scan.pipeline.positive": "Shared capture: transparent medium → transmission light → sensor raw. Positive interpretation preserves positive transmission, then applies tone, color, and viewing adaptation. Scanning never modifies the developed medium.",
     "scan.diagnostic.saturation": "raw clipped",
     "scan.diagnostic.floor": "raw at floor",
+    "scan.diagnostic.unavailable": "Linear capture readings unavailable",
+    "scan.diagnostic.original": "Original capture",
+    "scan.diagnostic.decoded": "Decoded TIFF",
     "scan.diagnostic.base_clip": "base-clipped channels",
     "help.exposure_ev": "Input exposure proxy. It happens before negative density formation; it is not a chemistry parameter.",
     "help.develop_time": "Development time changes progress, contrast, fog, and grain tendency. Extreme values are constrained by the internal state model.",
@@ -831,8 +863,8 @@ _EN: dict[str, str] = {
     "help.halation": "Halation strength. Controls how much highlight energy spreads during negative formation.",
     "help.halation_sensitivity": "Halation sensitivity. Positive values lower the trigger threshold, so dimmer highlights can bloom.",
     "help.halation_edge": "Halation hard-edge compensation. Reduces overly digital edges and softens the transition.",
-    "help.print_contrast": "Scan/print interpretation contrast. It does not modify the already-developed medium.",
-    "help.print_exposure": "Scan/print exposure compensation. It only changes final positive brightness.",
+    "help.print_contrast": "Adjust the contrast of the scanned positive tone curve.",
+    "help.print_exposure": "Adjust the output brightness of the scanned positive.",
     "help.scan_saturation": "Final scan output saturation. It does not change the film material itself.",
     "help.scan_strength": "Global black/white calibration blend. Luma mode scales RGB together to retain color cast and light-table temperature; high strength can still suppress exposure and tonal differences.",
     "help.anti_banding": "Adds very low-strength deterministic dither before 8-bit output quantization, mainly for skies, smooth walls, and large gradients. It cannot restore lost tones; it only reduces visible banding.",
@@ -881,7 +913,9 @@ _MESSAGES: dict[str, dict[str, str]] = {
 
 def available_languages() -> tuple[str, ...]:
     from film_foundry.ui.language_packs import installed
-    return tuple(_MESSAGES)+tuple(installed())
+    packs=installed()
+    preferred=('ja_JP','fr_FR','de_DE')
+    return tuple(_MESSAGES)+tuple(code for code in preferred if code in packs)+tuple(code for code in packs if code not in preferred)
 
 
 def normalize_language(value: str | None) -> str:
@@ -914,7 +948,13 @@ def set_language(language: str) -> str:
 def language_label(language: str, *, display_language: str | None = None) -> str:
     code = normalize_language(language)
     from film_foundry.ui.language_packs import installed
-    if code in installed():return installed()[code]['name']+' ['+code+']'
+    pack=installed().get(code)
+    if pack:
+        if pack.get('ai_translated'):
+            display=normalize_language(display_language) if display_language else current_language()
+            badge={'zh_CN':'AI 翻译','ja_JP':'AI翻訳','fr_FR':'Traduction IA','de_DE':'KI-Übersetzung'}.get(display,'AI translation')
+            return f"{pack['name']} · {badge}"
+        return pack['name']+' ['+code+']'
     return tr(f"language.{code}", language=display_language)
 
 

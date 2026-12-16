@@ -11,8 +11,10 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 
 /** Native view shell only. Pages stay mounted; navigation never recreates a workflow session. */
-class MobileShell(private val activity: ComponentActivity, val palette: MobilePalette, initialPage: String?) {
+class MobileShell(private val activity: ComponentActivity, val palette: MobilePalette, initialPage: String?) : FinderPanel {
     internal val words = MobileLanguages.forContext(activity)
+    internal lateinit var shareRecipe: (String) -> Unit
+    internal lateinit var openBathFile: ((String) -> Unit) -> Unit
     constructor(activity: ComponentActivity, ivory: Boolean, initialPage: String?) : this(activity, if(ivory) MobilePalette.IVORY else MobilePalette.DARK, initialPage)
     val ivory = palette.inkOn(palette.background) == Color.BLACK
     enum class Page(val key: String, val zh: String, val en: String, val index: String) {
@@ -42,24 +44,26 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
     // Keep stateful backgrounds across status updates and own no button lifetime.
     private val styledButtons=java.util.WeakHashMap<Button,Pair<Boolean,String?>>()
     private val navigationIcons=java.util.WeakHashMap<Button,Pair<NavigationIcon,Boolean>>()
-    val root=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(bg) }
+    override val root=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(bg) }
     private val selectionDock=FrameLayout(activity).apply { visibility=View.GONE;setBackgroundColor(surface);setPadding(dp(12),dp(8),dp(12),dp(8)) }
     private val heading=TextView(activity)
     private val body=FrameLayout(activity)
-    val captureDock=FrameLayout(activity).apply { setPadding(dp(8),dp(8),dp(8),dp(8));setBackgroundColor(Color.BLACK) }
-    val captureHud=LinearLayout(activity)
+    val captureDock=FrameLayout(activity).apply { setPadding(0,dp(8),0,dp(8));setBackgroundColor(Color.BLACK) }
+    override val captureHud=LinearLayout(activity)
+    private val finderOptions=FrameLayout(activity)
+    internal var frameChange: (String)->Unit={}
     private val captureLensControls=FrameLayout(activity)
     private val captureQuickHost=FrameLayout(activity)
     private var finderCoach: FinderCoachOverlay?=null
     private var finderGuidesEnabled=false
     private var finderGuideRequested=false
     private var quick: FinderQuickControls?=null
-    val quickControls: FinderQuickControls get()=quick ?: FinderQuickControls(this).also { quick=it }
-    var onCaptureTouchDown: (Float,Float)->Unit={_,_->}
+    override val quickControls: FinderQuickControls get()=quick ?: FinderQuickControls(this).also { quick=it }
+    override var onCaptureTouchDown: (Float,Float)->Unit={_,_->}
     private val captureTrigger=FrameLayout(activity)
     private val captureAdvance=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;gravity=android.view.Gravity.CENTER_HORIZONTAL }
     private val captureMenu=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL }
-    private val captureDetails=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;visibility=View.GONE }
+    private val captureDetails=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL }
     private var captureDetailsMounted=false
     private val menuScroll=ScrollView(activity)
     private val menuArrow=Button(activity)
@@ -81,7 +85,7 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
     val scanUndo=Button(activity)
     val scanRedo=Button(activity)
     val scanTitle=TextView(activity)
-    val scanResultBar=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL;visibility=View.GONE;setPadding(dp(8),0,dp(8),0) }
+    val scanResultBar=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL;visibility=View.GONE;setBackgroundColor(surface);isClickable=true;setPadding(dp(8),0,dp(8),0) }
     private val scanDrawer = ScanAdjustmentDrawer(this)
     internal var scanScroller: SectionScrollView?=null
         private set
@@ -129,14 +133,22 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         finderGuideRequested=false
         prefs.edit().putBoolean("finder_target_guide_v2",true).apply()
     }
-    fun scrollToTop(page: Page) { (when(page) { Page.SCAN->scanScroller;Page.DEVELOP->developScroller;else->scrolls[page] as? ScrollView })?.let { scroll -> scroll.post { scroll.scrollTo(0,0) } } }
-    fun copy(zh: String,en: String)=words.text(zh,en)
-    fun dp(value: Int)=(value*activity.resources.displayMetrics.density).toInt()
-    /** Fixed finder instruments fit their own cells; normal UI text keeps system font scaling. */
+    internal lateinit var capturePages: CapturePages
+        private set
+    fun scrollToTop(page: Page) {
+        if(page==Page.START) { capturePages.scrollHome();return }
+        (when(page) { Page.SCAN->scanScroller;Page.DEVELOP->developScroller;else->scrolls[page] as? ScrollView })
+            ?.let { scroll -> scroll.post { scroll.scrollTo(0,0) } }
+    }
+    override fun copy(zh: String,en: String)=words.text(zh,en)
+    override fun dp(value: Int)=(value*activity.resources.displayMetrics.density).toInt()
+    private val captureStatus=TextView(activity)
+
+    /** Fixed instruments fit the actual cell width; regular text uses the selected app scale. */
     fun fitFinderText(view: TextView,sizeSp: Float,minDp: Int=10) {
         val minimum=dp(minDp).coerceAtLeast(1)
         val maximum=android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,sizeSp,activity.resources.displayMetrics).toInt().coerceAtLeast(minimum+1)
-        view.setSingleLine(true);view.includeFontPadding=true
+        view.setSingleLine(true);view.setHorizontallyScrolling(false);view.includeFontPadding=true
         view.setAutoSizeTextTypeUniformWithConfiguration(minimum,maximum,1,android.util.TypedValue.COMPLEX_UNIT_PX)
     }
     fun promote(view: View) {
@@ -159,7 +171,8 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
                         .maxOf { insets.getRoundedCorner(it)?.radius ?: 0 }
                     clearance=maxOf(clearance,radius/2)
                 }
-                v.setPadding(maxOf(v.paddingLeft,clearance),maxOf(v.paddingTop,dp(8)),
+                // The HUD, shutter dock and finder already share an 8 dp top inset.
+                v.setPadding(maxOf(v.paddingLeft,clearance),if(selected==Page.CAPTURE) v.paddingTop else maxOf(v.paddingTop,dp(8)),
                     maxOf(v.paddingRight,clearance),maxOf(v.paddingBottom,dp(8)))
             }
             if(selected !in listOf(Page.CAPTURE,Page.LOADING)) {
@@ -176,7 +189,14 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         val titleRow=LinearLayout(activity).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
         val back=Button(activity).apply { text="‹";textSize=26f;minWidth=0;setPadding(0,0,0,0);contentDescription=copy("返回上一页","Go back");setOnClickListener { back() };tag="page_back" }
         navigationIcon(back,NavigationIcon.BACK)
-        titleRow.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)));heading.textSize=28f;heading.typeface=Typeface.DEFAULT_BOLD;heading.setTextColor(ink);titleRow.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
+        titleRow.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)))
+        heading.apply {
+            typeface=Typeface.DEFAULT_BOLD;setTextColor(ink)
+            maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+            gravity=android.view.Gravity.CENTER_VERTICAL
+            setAutoSizeTextTypeUniformWithConfiguration(14,28,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        titleRow.addView(heading,LinearLayout.LayoutParams(0,dp(48),1f))
         titleRow.addView(Button(activity).apply { text="?";tag="page_help";contentDescription=copy("查看本页帮助","Help for this page");setOnClickListener { openGuide() };styleButton(this) },LinearLayout.LayoutParams(dp(48),dp(48)));header.addView(titleRow)
         root.addView(header)
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
@@ -208,19 +228,18 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
                 }
             }.apply {
                 setBackgroundColor(Color.BLACK)
-                addView(cameraSurface,FrameLayout.LayoutParams(-1,-1).apply { setMargins(dp(108),dp(8),dp(120),dp(62)) })
-                addView(captureHud,FrameLayout.LayoutParams(dp(88),-1,android.view.Gravity.START).apply { setMargins(dp(8),dp(8),0,dp(8)) })
-                addView(captureLensControls,FrameLayout.LayoutParams(-1,dp(52),android.view.Gravity.BOTTOM).apply { setMargins(dp(108),0,dp(120),dp(6)) })
+                val leftRail=dp(80)
+                val rightRail=dp(100)
+                addView(FilmViewport(activity,cameraSurface),FrameLayout.LayoutParams(-1,-1).apply { setMargins(leftRail,dp(8),rightRail,dp(54)) })
+                addView(captureHud,FrameLayout.LayoutParams(dp(72),-1,android.view.Gravity.START).apply { setMargins(dp(4),dp(8),0,dp(8)) })
+                addView(captureLensControls,FrameLayout.LayoutParams(-1,dp(48),android.view.Gravity.BOTTOM).apply { setMargins(leftRail,0,rightRail,dp(2)) })
                 addView(captureQuickHost,FrameLayout.LayoutParams(-1,-1))
-                menuScroll.addView(captureMenu);menuScroll.visibility=View.GONE
+                captureMenu.addView(finderOptions,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(8),dp(8),dp(8),0) })
+                menuScroll.addView(captureMenu);menuScroll.visibility=View.INVISIBLE
                 menuScroll.background=rounded(0xF5121814.toInt(),16);menuScroll.elevation=dp(8).toFloat()
                 menuScroll.clipToOutline=true;menuScroll.isFillViewport=false
-                addView(menuScroll,FrameLayout.LayoutParams(dp(300),-2,android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(dp(8),dp(12),dp(120),dp(12)) })
-                addView(captureDock,FrameLayout.LayoutParams(dp(104),-1,android.view.Gravity.END).apply { rightMargin=dp(8) })
-                addView(Button(activity).apply {
-                    text="?";tag="camera_action";contentDescription=copy("取景器手势提示","Viewfinder gesture guide")
-                    styleButton(this);setOnClickListener { showFinderGuide() }
-                },FrameLayout.LayoutParams(dp(44),dp(44),android.view.Gravity.TOP or android.view.Gravity.END).apply { rightMargin=dp(128);topMargin=dp(8) })
+                addView(menuScroll,FrameLayout.LayoutParams(dp(300),-2,android.view.Gravity.TOP or android.view.Gravity.END).apply { setMargins(dp(8),dp(12),rightRail,dp(12)) })
+                addView(captureDock,FrameLayout.LayoutParams(dp(96),-1,android.view.Gravity.END))
                 finderCoach=FinderCoachOverlay(this@MobileShell).also { addView(it,FrameLayout.LayoutParams(-1,-1)) }
                 addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_->tryFinderGuide() }
             } else if(page == Page.LOADING) loadingSurface
@@ -245,7 +264,6 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
                     styleButton(button);scanActions.addView(button,LinearLayout.LayoutParams(dp(48),dp(48)));button.isEnabled=false
                 }
                 addView(scanActions,LinearLayout.LayoutParams(-1,-2))
-                addView(scanResultBar,LinearLayout.LayoutParams(-1,-2))
                 addView(LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(scanPreviewSurface, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -268,9 +286,17 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             else if(page==Page.DEVELOP) LinearLayout(activity).apply {
                 orientation=LinearLayout.VERTICAL
                 addView(developHeader,LinearLayout.LayoutParams(-1,-2))
-                addView(developResultBar,LinearLayout.LayoutParams(-1,-2))
                 addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled=false;addView(developSteps) },LinearLayout.LayoutParams(-1,-2))
-                addView(ScrollView(activity).apply { isFillViewport=true;clipToPadding=false;addView(content);developScroller=this },LinearLayout.LayoutParams(-1,0,1f))
+                addView(FrameLayout(activity).apply {
+                    addView(ScrollView(activity).apply {
+                        isFillViewport=true;clipToPadding=false;addView(content);developScroller=this
+                    },FrameLayout.LayoutParams(-1,-1))
+                    // Completion is a dismissible overlay. Keep the editor at the same scroll position.
+                    addView(ScrollView(activity).apply {
+                        addView(developResultBar)
+                        isFillViewport=false
+                    },FrameLayout.LayoutParams(-1,-2,android.view.Gravity.BOTTOM))
+                },LinearLayout.LayoutParams(-1,0,1f))
                 addView(developActions,LinearLayout.LayoutParams(-1,-2))
             }
             else if(page==Page.SETTINGS_GUIDE) LinearLayout(activity).apply {
@@ -284,29 +310,34 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
                 guideContent.addView(content)
                 addView(guideContent,LinearLayout.LayoutParams(-1,0,1f))
             }
+            else if(page==Page.START) CapturePages(activity,this,content).also { capturePages=it }
             else ScrollView(activity).apply { isFillViewport=true;clipToPadding=false;addView(content) }
             pages[page]=content;scrolls[page]=scroll;body.addView(scroll,FrameLayout.LayoutParams(-1,-1))
         }
         val exit=Button(activity).apply { text="‹";contentDescription=copy("返回装填页","Back to loading");tag="camera_action";setOnClickListener { back() } }
         navigationIcon(exit,NavigationIcon.BACK,true)
-        captureDock.addView(exit,FrameLayout.LayoutParams(-1,dp(48),android.view.Gravity.TOP))
-        menuArrow.text="▴";menuArrow.tag="camera_action";menuArrow.contentDescription=copy("展开相机菜单","Open camera menu")
-        navigationIcon(menuArrow,NavigationIcon.UP,true)
+        captureDock.addView(exit,FrameLayout.LayoutParams(dp(48),dp(48),android.view.Gravity.TOP or android.view.Gravity.START))
+        menuArrow.id=com.filmfoundry.mobile.R.id.finder_format
+        menuArrow.text="";menuArrow.tag="camera_action";menuArrow.contentDescription=copy("展开相机菜单","Open camera menu")
+        styleButton(menuArrow);menuArrow.sheetIcon(SheetIcon.OPTIONS)
         menuArrow.setOnClickListener { closeQuickControls();val open=menuScroll.visibility != View.VISIBLE;showCaptureMenu(open) }
-        captureDock.addView(menuArrow,FrameLayout.LayoutParams(-1,dp(48),android.view.Gravity.TOP).apply { topMargin=dp(48) })
-        captureDock.addView(captureTrigger,FrameLayout.LayoutParams(dp(80),dp(80),android.view.Gravity.CENTER))
+        captureDock.addView(menuArrow,FrameLayout.LayoutParams(dp(48),dp(48),android.view.Gravity.TOP or android.view.Gravity.END))
+        captureDock.addView(captureTrigger,FrameLayout.LayoutParams(dp(80),dp(80),android.view.Gravity.CENTER).apply { bottomMargin=dp(24) })
         captureDock.addView(captureAdvance,FrameLayout.LayoutParams(-1,dp(96),android.view.Gravity.BOTTOM))
-        task.apply { orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(8),dp(18),dp(8));setBackgroundColor(surface) }
-        progress.isIndeterminate=true;progress.visibility=View.GONE;progress.indeterminateTintList=ColorStateList.valueOf(accent)
-        task.addView(progress,LinearLayout.LayoutParams(-1,dp(3)))
+        task.apply { orientation=LinearLayout.VERTICAL;setPadding(dp(16),0,dp(12),0);setBackgroundColor(surface) }
+        progress.isIndeterminate=true;progress.visibility=View.INVISIBLE;progress.indeterminateTintList=ColorStateList.valueOf(accent)
+        task.addView(progress,LinearLayout.LayoutParams(-1,dp(2)))
         val taskRow=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL }
-        status.textSize=12f;status.maxLines=2;status.ellipsize=android.text.TextUtils.TruncateAt.END;status.setTextColor(muted);status.setPadding(0,dp(4),dp(10),dp(4));status.accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        status.textSize=12f;status.setSingleLine(true);status.reserveLines(1);status.setTextColor(muted);status.setPadding(0,0,dp(6),0);status.accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
         status.setOnClickListener { if(status.text.isNotBlank()) android.app.AlertDialog.Builder(activity).setTitle(copy("任务状态","Task status")).setMessage(status.text).setPositiveButton(copy("知道了","OK"),null).show() }
         status.tooltipText=copy("点按查看完整任务状态","Tap for full task details")
-        taskRow.addView(status,LinearLayout.LayoutParams(0,-2,1f))
-        pause.text=copy("暂停","Pause");pause.visibility=View.GONE;styleButton(pause);taskRow.addView(pause,LinearLayout.LayoutParams(-2,-2))
-        task.addView(taskRow);root.addView(task);root.addView(selectionDock)
-        val captureStatus=TextView(activity).apply { textSize=12f;setTextColor(0xFFABB6A8.toInt());setPadding(dp(12),dp(8),dp(12),dp(8)) }
+        taskRow.addView(status,LinearLayout.LayoutParams(0,-1,1f))
+        pause.text=copy("暂停","Pause");pause.visibility=View.GONE;styleButton(pause);pause.setSingleLine(true)
+        pause.setPadding(dp(5),0,dp(5),0)
+        pause.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        taskRow.addView(pause,LinearLayout.LayoutParams(dp(92),-1))
+        task.addView(taskRow,LinearLayout.LayoutParams(-1,dp(42)));root.addView(task);root.addView(selectionDock)
+        captureStatus.apply { textSize=12f;reserveLines(2,copy("任务状态","Task status"));setTextColor(0xFFABB6A8.toInt());setPadding(dp(12),dp(8),dp(12),dp(8)) }
         captureDetails.addView(captureStatus)
         status.addTextChangedListener(object: android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int)=Unit
@@ -339,14 +370,14 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         val capture=page == Page.CAPTURE || page == Page.LOADING
         root.setBackgroundColor(if(capture || page==Page.VIEWER) Color.BLACK else bg)
         root.requestApplyInsets()
-        header.visibility=if(capture || page in listOf(Page.VIEWER,Page.SCAN)) View.GONE else View.VISIBLE
+        header.visibility=if(capture || page in listOf(Page.START,Page.VIEWER,Page.SCAN)) View.GONE else View.VISIBLE
         navigation.visibility=if(capture || page in listOf(Page.VIEWER,Page.SCAN)) View.GONE else View.VISIBLE
         // Viewer keeps a fixed image viewport while a neighboring file loads.
-        task.visibility=if(capture || page==Page.VIEWER || (page==Page.SCAN && progress.visibility!=View.VISIBLE)) View.GONE else View.VISIBLE
+        task.visibility=if(capture || page==Page.VIEWER) View.GONE else View.VISIBLE
         if(page!=Page.CAPTURE) closeCaptureMenu()
         heading.text=copy(page.zh,page.en)
-        header.findViewWithTag<View>("page_help").visibility=if(page==Page.SETTINGS_GUIDE) View.GONE else View.VISIBLE
-        header.findViewWithTag<View>("page_back")?.visibility=if(page.parent == page) View.GONE else View.VISIBLE
+        header.findViewWithTag<View>("page_help").visibility=if(page==Page.SETTINGS_GUIDE) View.INVISIBLE else View.VISIBLE
+        header.findViewWithTag<View>("page_back")?.visibility=if(page.parent == page) View.INVISIBLE else View.VISIBLE
         for((key,scroll) in scrolls) scroll.visibility=if(key == page) View.VISIBLE else View.GONE
         for((key,item) in nav) {
             item.isSelected=key == page.parent;item.setTextColor(if(key == page.parent) accent else muted)
@@ -359,10 +390,10 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
     }
     fun back() { if(finderCoach?.dismiss()==true) return;if(closeCaptureMenu() || closeQuickControls() || onBeforeBack()) return;select(if(history.isNotEmpty()) history.removeAt(history.lastIndex) else if(selected.parent != selected) selected.parent else Page.START,false) }
     private fun showCaptureMenu(open: Boolean) {
-        menuScroll.visibility=if(open) View.VISIBLE else View.GONE
-        navigationIcon(menuArrow,if(open) NavigationIcon.DOWN else NavigationIcon.UP,true)
+        menuScroll.visibility=if(open) View.VISIBLE else View.INVISIBLE
+        menuArrow.isSelected=open
         menuArrow.contentDescription=if(open) copy("收起相机菜单","Close camera menu") else copy("展开相机菜单","Open camera menu")
-        if(!open) { captureDetails.visibility=View.GONE;menuScroll.scrollTo(0,0) }
+        if(!open) menuScroll.scrollTo(0,0)
     }
     fun closeCaptureMenu(): Boolean {
         if(menuScroll.visibility!=View.VISIBLE) return false
@@ -377,7 +408,6 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
 
     internal fun parameterRuler() = ParameterRuler(activity, muted, accent, copy("精调", "Fine"))
 
-    fun showScanTaskStatus() { if(selected==Page.SCAN) task.visibility=View.VISIBLE }
     fun pageTitle(title: String) { heading.text=title }
     fun selectionPanel(panel: View,show: Boolean) {
         if(show) {
@@ -386,6 +416,7 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         } else if(panel.parent===selectionDock) { selectionDock.removeView(panel);selectionDock.visibility=View.GONE }
     }
     /** Loading is transient; Back from the camera must never return to an expired loading draft. */
+    fun finderStatus(message: String) { captureStatus.text=message }
     fun enterLoadedCamera() { history.clear();select(Page.CAPTURE,false) }
     fun card(page: Page,zh: String,en: String,zhDetail: String="",enDetail: String=""): LinearLayout {
         val finder=page==Page.CAPTURE
@@ -419,7 +450,21 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         parent.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) });return row
     }
     /** Expanding only reveals controls; it never enables or resets a recipe override. */
-    fun disclosure(parent: LinearLayout,zh: String,en: String,zhDetail: String="",enDetail: String="",expanded: Boolean=false,onToggle: (Boolean)->Unit={}): LinearLayout {
+    fun settingsDisclosure(zh: String,en: String,onToggle: (Boolean)->Unit={})=
+        disclosure(pages.getValue(Page.SETTINGS),zh,en,onToggle=onToggle)
+
+    fun help(title: String,message: String)=Button(activity).apply {
+        text="?"
+        contentDescription=title+" · "+copy("帮助","Help")
+        tag="page_help"
+        styleButton(this)
+        setOnClickListener {
+            android.app.AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+                .setPositiveButton(copy("知道了","Got it"),null).show()
+        }
+    }
+
+    fun disclosure(parent: LinearLayout,zh: String,en: String,zhDetail: String="",enDetail: String="",expanded: Boolean=false,helpText: String?=null,onToggle: (Boolean)->Unit={}): LinearLayout {
         val content=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;visibility=if(expanded) View.VISIBLE else View.GONE }
         lateinit var row: LinearLayout
         fun update() {
@@ -430,6 +475,13 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         row=shortcut(parent,zh,en,zhDetail,enDetail) {
             val open=content.visibility!=View.VISIBLE;content.visibility=if(open) View.VISIBLE else View.GONE;update();onToggle(open)
         }
+        if(helpText!=null) {
+            parent.removeView(row)
+            val header=LinearLayout(activity).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
+            header.addView(row,LinearLayout.LayoutParams(0,-2,1f))
+            header.addView(help(copy(zh,en),helpText),LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginStart=dp(6) })
+            parent.addView(header,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) })
+        }
         parent.addView(content);update();return content
     }
     fun mountShutter(button: Button) { (button.parent as? ViewGroup)?.removeView(button);button.tag="shutter";captureTrigger.addView(button,FrameLayout.LayoutParams(dp(76),dp(76),android.view.Gravity.CENTER));styleButton(button) }
@@ -439,17 +491,20 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             it.tag="capture_rail";it.layoutParams=LinearLayout.LayoutParams(dp(44),dp(44));styleButton(it)
         }
     }
-    fun mountLensControls(row: View) { captureLensControls.removeAllViews();captureLensControls.addView(row,FrameLayout.LayoutParams(-1,-1)) }
-    fun mountQuickControls(view: View) { captureQuickHost.addView(view,FrameLayout.LayoutParams(-1,-1)) }
-    fun closeQuickControls(): Boolean { val opened=quick?.isOpen==true;quick?.dismiss();return opened }
-    fun refreshQuickControls() { quick?.refreshConfirmed() }
-    fun closeQuickControl(key: String) { quick?.dismissIf(key) }
+    override fun mountFinderBars(header: View?,controls: View,options: View,updateEv: ()->Unit) {
+        require(header==null)
+        finderOptions.removeAllViews();finderOptions.addView(options,FrameLayout.LayoutParams(-1,-2))
+        captureLensControls.removeAllViews();captureLensControls.addView(controls,FrameLayout.LayoutParams(-1,-1))
+    }
+    override fun finderHelp() { closeCaptureMenu();showFinderGuide() }
+    override fun applyFrame(style: String)=frameChange(style)
+    override fun mountQuickControls(view: View) { captureQuickHost.addView(view,FrameLayout.LayoutParams(-1,-1)) }
+    override fun closeQuickControls(): Boolean { val opened=quick?.isOpen==true;quick?.dismiss();return opened }
+    override fun refreshQuickControls() { quick?.refreshConfirmed() }
+    override fun closeQuickControl(key: String) { quick?.dismissIf(key) }
     fun mountCaptureDetails(view: View) {
         if(!captureDetailsMounted) {
             captureDetailsMounted=true
-            action(captureMenu,"拍摄状态","Capture status") { captureDetails.visibility=if(captureDetails.visibility==View.VISIBLE) View.GONE else View.VISIBLE }.apply {
-                tag="capture_option";styleButton(this)
-            }
             captureMenu.addView(captureDetails,LinearLayout.LayoutParams(-1,-2))
         }
         (view.parent as? ViewGroup)?.removeView(view)
@@ -546,7 +601,7 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
     fun navigationIcon(button: Button,icon: NavigationIcon,onImage: Boolean=false) {
         navigationIcons[button]=icon to onImage;styleButton(button)
     }
-    fun styleButton(button: Button,primary: Boolean=false) {
+    override fun styleButton(button: Button,primary: Boolean) {
         navigationIcons[button]?.let { (icon,onImage) ->
             button.text="";button.gravity=android.view.Gravity.CENTER;button.minWidth=0;button.minimumWidth=0;button.minHeight=dp(48)
             button.setPadding(0,0,0,0);button.backgroundTintList=null;button.stateListAnimator=null
@@ -563,6 +618,12 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         val key=primary to button.tag?.toString()
         if(styledButtons[button]==key) return
         styledButtons[button]=key
+        if(button.tag=="page_help" || button.tag=="parameter_nudge" || button.tag=="pager_arrow") {
+            button.setTextColor(ink);button.isAllCaps=false
+            button.outlined(ColorStateList.valueOf(surface),line,gap=2)
+            button.compactGlyph()
+            return
+        }
         if(button.tag=="parameter_value") {
             button.isAllCaps=false;button.textSize=14f;button.minHeight=dp(48);button.minWidth=dp(48)
             button.minimumWidth=dp(48)
@@ -588,10 +649,15 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             button.background=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(if(ivory) 0x22815C2E else 0x33D7B278),null,GradientDrawable().apply { shape=GradientDrawable.OVAL;setColor(Color.WHITE) })
             return
         }
-        if(button.tag=="editor_tab") {
+        if(button.tag=="editor_tab" || button.tag=="gallery_filter") {
             button.isAllCaps=false;button.textSize=14f;button.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
             button.minWidth=dp(64);button.minHeight=dp(48);button.setSingleLine(false);button.maxLines=2;button.ellipsize=null
             button.setPadding(dp(16),dp(8),dp(16),dp(8));button.includeFontPadding=true;button.stateListAnimator=null
+            if(button.tag=="gallery_filter") {
+                button.minWidth=0;button.minimumWidth=0
+                button.setPadding(dp(3),0,dp(3),0)
+                fitFinderText(button,14f)
+            }
             val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_selected),intArrayOf())
             val selectedInk=palette.inkOn(palette.selected)
             button.setTextColor(ColorStateList(states,intArrayOf(muted,selectedInk,muted)))
@@ -605,19 +671,11 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             button.foreground=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(if(ivory) 0x22815C2E else 0x33D7B278),null,chip(Color.WHITE,Color.WHITE))
             button.refreshDrawableState();return
         }
-        if(button.tag == "shutter") {
-            button.foreground=null;button.stateListAnimator=null
-            button.text="";button.minWidth=dp(72);button.minHeight=dp(72);button.setPadding(0,0,0,0)
-            button.background=android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(-android.R.attr.state_enabled),GradientDrawable().apply { shape=GradientDrawable.OVAL;setColor(0xFF292B27.toInt());setStroke(dp(4),0xFF62665A.toInt()) })
-                addState(intArrayOf(android.R.attr.state_pressed),GradientDrawable().apply { shape=GradientDrawable.OVAL;setColor(0xFFB89865.toInt());setStroke(dp(5),0xFFF8EBD3.toInt()) })
-                addState(intArrayOf(),GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(0xFFFFF7E8.toInt(),0xFFD9D6CB.toInt(),0xFFF1EBDE.toInt())).apply { shape=GradientDrawable.OVAL;setStroke(dp(4),0xFF7D8277.toInt()) })
-            };button.backgroundTintList=null;return
-        }
+        if(button.tag == "shutter") { shutterStyle(button);return }
         if(button.tag == "capture_advance") {
             button.isAllCaps=false;button.textSize=13f;button.minWidth=0;button.minimumWidth=0;button.minHeight=dp(44)
             button.gravity=android.view.Gravity.CENTER;button.setPadding(dp(4),0,dp(4),0);button.setSingleLine(true)
-            button.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            fitFinderText(button,13f)
             button.stateListAnimator=null;button.backgroundTintList=null
             val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_pressed),intArrayOf())
             button.setTextColor(ColorStateList(states,intArrayOf(0xFF8C9288.toInt(),Color.BLACK,0xFFF4D29B.toInt())))
@@ -633,13 +691,12 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             button.isAllCaps=false;button.textSize=if(button.tag=="capture_rail") 13f else 15f
             button.minWidth=0;button.minHeight=if(button.tag=="capture_rail") dp(40) else dp(48)
             if(button.tag=="capture_rail") { button.maxLines=1;button.setSingleLine(true);button.ellipsize=android.text.TextUtils.TruncateAt.END }
-            button.setPadding(0,0,0,0)
+            button.setPadding(dp(6),dp(3),dp(6),dp(3))
             fitFinderText(button,if(button.tag=="capture_rail") 13f else 15f)
             val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_selected),intArrayOf(android.R.attr.state_activated),intArrayOf(android.R.attr.state_pressed),intArrayOf())
             button.setTextColor(ColorStateList(states,intArrayOf(Color.GRAY,Color.BLACK,Color.BLACK,Color.BLACK,Color.WHITE)))
-            button.background=rounded(Color.WHITE,12)
-            button.backgroundTintList=ColorStateList(states,intArrayOf(Color.BLACK,accent,accent,accent,Color.BLACK))
-            button.foreground=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),null,rounded(Color.WHITE,12));return
+            button.outlined(ColorStateList(states,intArrayOf(0xFF151815.toInt(),accent,accent,accent,0xFF111511.toInt())),0xFF596254.toInt(),12,2)
+            return
         }
         if(button.tag=="capture_option") {
             button.isAllCaps=false;button.textSize=14f;button.minWidth=0;button.minimumWidth=0;button.minHeight=dp(44)
@@ -647,8 +704,8 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
             button.gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
             button.setPadding(dp(12),dp(8),dp(12),dp(8));button.stateListAnimator=null;button.backgroundTintList=null
             button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(0xFF7F897F.toInt(),Color.WHITE)))
-            button.background=GradientDrawable().apply { setColor(0xFF222C24.toInt());cornerRadius=dp(10).toFloat() }
-            button.foreground=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),null,rounded(Color.WHITE,10));return
+            button.outlined(ColorStateList.valueOf(0xFF222C24.toInt()),0xFF596254.toInt())
+            return
         }
         button.isAllCaps=false;button.textSize=15f;button.minHeight=dp(52)
         button.setSingleLine(false);button.maxLines=Int.MAX_VALUE;button.ellipsize=null;button.includeFontPadding=true
@@ -657,14 +714,12 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         val onAccent=palette.inkOn(accent)
         button.setTextColor(ColorStateList(states,intArrayOf(muted,onAccent,onAccent,onAccent,onAccent,if(primary) onAccent else ink)))
         val fill=if(primary) accent else palette.button
-        // Tint the background directly; keep ripple independent so every OEM
-        // receives the same enabled/selected/pressed state, including reuse.
-        button.stateListAnimator=null;button.background=rounded(Color.WHITE,6)
-        button.backgroundTintList=ColorStateList(states,intArrayOf(if(ivory) Color.parseColor("#E5E0D8") else Color.parseColor("#292826"),accent,accent,accent,accent,fill))
-        button.foreground=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),null,rounded(Color.WHITE,6))
+        button.outlined(ColorStateList(states,intArrayOf(if(ivory) Color.parseColor("#E5E0D8") else Color.parseColor("#292826"),
+            accent,accent,accent,accent,fill)),if(primary) accent else line)
         button.refreshDrawableState()
     }
     fun decorate(view: View=root) {
+        if(view===finderOptions || view===menuArrow || view===captureLensControls) return // Fixed finder bars own text fitting and icons.
         if(view is FilmLoadingView || view is FilmUnloadingView) return // Mechanical scene owns its fixed neutral palette.
         when(view) {
             is CompoundButton -> { view.setTextColor(ink);view.textSize=14f;view.minHeight=dp(48);view.buttonTintList=ColorStateList.valueOf(accent) }
@@ -675,7 +730,7 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         // Preserve the parent's actual LayoutParams type and every width/weight/margin.
         // Text in ordinary rows grows vertically instead of being cropped by a fixed dp height.
         if(view is TextView && view.text.isNotEmpty() && view.autoSizeTextType==TextView.AUTO_SIZE_TEXT_TYPE_NONE &&
-            view.tag !in listOf("parameter_reset","scan_toolbar")) {
+            view.tag !in listOf("parameter_reset","scan_toolbar","page_back","pager_arrow","page_help","parameter_nudge")) {
             val params=view.layoutParams as? LinearLayout.LayoutParams
             if(params!=null && params.height>0 && params.weight==0f) {
                 view.minimumHeight=maxOf(view.minimumHeight,params.height)
@@ -684,31 +739,69 @@ class MobileShell(private val activity: ComponentActivity, val palette: MobilePa
         }
         if(view is ViewGroup) for(i in 0 until view.childCount) decorate(view.getChildAt(i))
     }
-    fun appearance(parent: LinearLayout,theme: String,language: String,change: (String,String)->Unit) {
-        note(parent,"外观与语言仅影响界面；切换时保存当前配方草稿。","Appearance and language affect the interface; recipe drafts are saved when switching.")
+    fun appearance(parent: LinearLayout,theme: String,language: String,change: (String,String,Int)->Unit,
+                   importLanguage: ()->Unit) {
+        val percent=MobileLanguages.fontPercent(activity)
+        val choices=listOf("zh" to "中文","en" to "English")+MobileLanguages.choices(activity)
+        val selected=language.takeIf { key -> choices.any { it.first==key } } ?: "system"
+        val system=copy("跟随系统","System")
+        val options=listOf("system" to system)+choices
+        val index=options.indexOfFirst { it.first==selected }
+        val current=if(selected=="system") {
+            val resolved=MobileLanguages.resolve(activity.resources.configuration.locales[0],choices.map { it.first }.toSet())
+            system+" · "+choices.first { it.first==resolved }.second
+        } else options[index].second
+        val title=copy("界面语言","Display language")
+        val caption=title+"   "+current+"  ▾"
+        val selector=action(parent,caption,caption) {
+            android.app.AlertDialog.Builder(activity).setTitle(title)
+                .setSingleChoiceItems(options.map { it.second }.toTypedArray(),index) { dialog,i ->
+                    dialog.dismiss()
+                    if(i!=index) change(theme,options[i].first,percent)
+                }
+                .setNeutralButton(copy("导入语言包…","Import language pack…")) { _,_ -> importLanguage() }
+                .setNegativeButton(copy("取消","Cancel"),null).show()
+        }
+        selector.contentDescription=title+" · "+current
+        selector.layoutParams=LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) }
+        appearanceControls.add(selector)
+        val sizes=MobileLanguages.fontSizes
+        val labels=sizes.map { if(it==0) copy("跟随系统","Use system size") else "$it%" }
+        val sizeTitle=copy("界面字号","Text size")
+        val sizeIndex=sizes.indexOf(percent)
+        val sizeCaption=sizeTitle+"   "+labels[sizeIndex]+"  ▾"
+        val sizeButton=action(parent,sizeCaption,sizeCaption) {
+            android.app.AlertDialog.Builder(activity).setTitle(sizeTitle)
+                .setSingleChoiceItems(labels.toTypedArray(),sizeIndex) { dialog,i ->
+                    dialog.dismiss()
+                    if(i!=sizeIndex) change(theme,selected,sizes[i])
+                }
+                .setNegativeButton(copy("取消","Cancel"),null).show()
+        }
+        sizeButton.contentDescription=sizeTitle+" · "+labels[sizeIndex]
+        sizeButton.layoutParams=LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(8) }
+        appearanceControls.add(sizeButton)
         var themes=LinearLayout(activity)
         parent.addView(themes)
-        for((index,choice) in MobilePalette.entries.withIndex()) {
-            if(index==2) { themes=LinearLayout(activity);parent.addView(themes) }
-            val button=action(themes,choice.zh,choice.en,choice == palette) { change(choice.key,language) }
-            button.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=if(index%2==0) dp(8) else 0;bottomMargin=dp(8) }
+        for((i,choice) in MobilePalette.entries.withIndex()) {
+            if(i==2) { themes=LinearLayout(activity);parent.addView(themes) }
+            val button=action(themes,choice.zh,choice.en,choice == palette) {
+                if(choice!=palette) change(choice.key,selected,percent)
+            }
+            button.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=if(i%2==0) dp(8) else 0;bottomMargin=dp(8) }
             appearanceControls.add(button)
         }
-        val options=listOf("system" to copy("跟随系统","System"),"zh" to "中文","en" to "English")+MobileLanguages.choices(activity)
-        val selected=language.takeIf { key -> options.any { it.first==key } } ?: "system"
-        for(group in options.chunked(3)) {
-            val row=LinearLayout(activity);parent.addView(row)
-            group.forEachIndexed { index,(key,label) ->
-                val button=action(row,label,label,key==selected) { change(theme,key) }
-                button.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=if(index==group.lastIndex) 0 else dp(8);topMargin=if(group.first().first=="system") 0 else dp(8) }
-                appearanceControls.add(button)
-            }
-        }
+    }
+    fun settingsOffset()=scrolls[Page.SETTINGS]?.scrollY ?: 0
+    fun restoreSettingsOffset(y: Int) {
+        if(y<=0 || selected!=Page.SETTINGS) return
+        val view=scrolls[Page.SETTINGS] ?: return
+        view.post { if(selected==Page.SETTINGS) view.scrollTo(0,y) }
     }
     fun setBusy(active: Boolean) {
-        if(selected==Page.SCAN) task.visibility=if(active) View.VISIBLE else View.GONE
-        progress.visibility=if(active) View.VISIBLE else View.GONE
-        pause.visibility=if(active) View.VISIBLE else View.GONE;pause.isEnabled=active
+        progress.visibility=if(active) View.VISIBLE else View.INVISIBLE
+        pause.visibility=if(active) View.VISIBLE else View.GONE
+        pause.isEnabled=active
         appearanceControls.forEach { it.isEnabled=!active }
     }
     private fun rounded(color: String,radius: Int)=rounded(Color.parseColor(color),radius)

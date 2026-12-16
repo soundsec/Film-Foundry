@@ -8,10 +8,17 @@ import kotlin.math.roundToInt
 
 internal fun LinearLayout.addParameterReadout(shell: MobileShell, title: String): Button {
     val row = LinearLayout(context).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-    val label = TextView(context).apply { text = title; textSize = 14f; setTextColor(shell.ink) }
-    row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-    val readout = Button(context).apply { tag = "parameter_value"; shell.styleButton(this) }
-    row.addView(readout, LinearLayout.LayoutParams(-2, -2))
+    val label=TextView(context).apply {
+        text=title;textSize=14f;setTextColor(shell.ink)
+        reserveLines(2,shell.copy("参数","Parameter"))
+    }
+    row.addView(label,LinearLayout.LayoutParams(0,-2,1.35f).apply { marginEnd=shell.dp(6) })
+    val readout=Button(context).apply {
+        tag="parameter_value";shell.styleButton(this)
+        maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+        setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+    }
+    row.addView(readout,LinearLayout.LayoutParams(0,shell.dp(60),1f))
     addView(row, LinearLayout.LayoutParams(-1, -2))
     return readout
 }
@@ -47,10 +54,12 @@ class TouchParameterControl(
     private val onEditStarted: ()->Unit={},
     private val onEditFinished: ()->Unit={},
     private val temperature: Boolean=false,
+    private val angleControl: Boolean=false,
 ) {
     private val slider=shell.parameterRuler()
     private val value: Button
     private var fallback=range.start
+    private var pendingAngle: Int?=null
     init {
         val group=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;tag=title }
         group.addView(input)
@@ -60,18 +69,53 @@ class TouchParameterControl(
         slider.contentDescription=title
         slider.resetValue=::reset
         value=group.addParameterReadout(shell,title)
-        group.addView(slider,LinearLayout.LayoutParams(-1,shell.dp(48)))
+        if(angleControl) {
+            slider.bipolar=true
+            value.minHeight=shell.dp(48)
+            val line=LinearLayout(activity).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
+            fun nudge(direction: Int) {
+                val button=Button(activity).apply {
+                    text=if(direction<0) "−" else "+"
+                    tag="parameter_nudge"
+                    contentDescription=title+if(direction<0) " −1°" else " +1°"
+                    shell.styleButton(this)
+                    setOnClickListener {
+                        val current=if(active()) input.text.toString().toDoubleOrNull() ?: fallback else fallback
+                        commitAngle((current+direction*step).coerceIn(range))
+                    }
+                }
+                line.addView(button,LinearLayout.LayoutParams(shell.dp(48),shell.dp(48)))
+            }
+            nudge(-1)
+            line.addView(slider,LinearLayout.LayoutParams(0,shell.dp(56),1f))
+            nudge(1)
+            group.addView(line,LinearLayout.LayoutParams(-1,-2))
+        } else group.addView(slider,LinearLayout.LayoutParams(-1,shell.dp(48)))
         value.setOnClickListener { editNumber() }
         slider.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?,progress: Int,user: Boolean) {
                 if(user) {
+                    if(angleControl) {
+                        // Move the thumb and readout immediately. Publish one edit on release.
+                        pendingAngle=progress
+                        value.text=(range.start+progress*step).roundToInt().toString()+unit
+                        return
+                    }
                     if(!prepareEdit()) { refresh();return }
                     input.error=null
                     input.setText(number(if(temperature) TemperatureScale.kelvin(progress) else (range.start+progress*step).coerceIn(range)))
                 }
             }
-            override fun onStartTrackingTouch(bar: SeekBar?) { onEditStarted() }
-            override fun onStopTrackingTouch(bar: SeekBar?) { onEditFinished() }
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                if(angleControl) pendingAngle=null else onEditStarted()
+            }
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                if(!angleControl) { onEditFinished();return }
+                val pending=pendingAngle
+                pendingAngle=null
+                if(slider.cancelled || pending==null) refresh()
+                else commitAngle((range.start+pending*step).coerceIn(range))
+            }
         })
         input.addTextChangedListener(object: android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int)=Unit
@@ -82,11 +126,20 @@ class TouchParameterControl(
     }
     fun refresh(default: Double=fallback) {
         fallback=default.coerceIn(range)
+        if(pendingAngle!=null) return // A previous preview can complete during a drag.
         val explicit=if(active()) input.text.toString().toDoubleOrNull()?.takeIf { it.isFinite() && it in range } else null
         val shown=explicit ?: fallback
         slider.progress=if(temperature) TemperatureScale.progress(shown) else ((shown-range.start)/step).roundToInt().coerceIn(0,slider.max)
         value.text=number(shown)+unit+(if(explicit==null) " · "+inheritedLabel else "")
         value.contentDescription=title+": "+value.text+shell.copy("，点按输入数值",". Tap to enter a value")
+    }
+    private fun commitAngle(next: Double) {
+        onEditStarted()
+        try {
+            if(!prepareEdit()) { refresh();return }
+            input.error=null
+            input.setText(number(next))
+        } finally { onEditFinished() }
     }
     private fun editNumber() {
         val detail=shell.copy("范围：${range.start}–${range.endInclusive}$unit；留空沿用$inheritedLabel。","Range: ${range.start}–${range.endInclusive}$unit; blank inherits $inheritedLabel.")

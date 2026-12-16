@@ -10,12 +10,15 @@ from pathlib import Path
 
 from film_foundry.contracts.config_share import (
     decode_config_share, decode_share_document, encode_config_share, encode_share_document,
+    full_share_code, share_text, SOCIAL_LIMIT,
 )
 from film_foundry.contracts.data_kernel import CONFIG_SHARE_KIND
 from film_foundry.contracts.bath_solution import validate_solution
 from film_foundry.model.config import DarkroomConfig, DEVELOP_LOOK_FIELDS, SCAN_LOOK_FIELDS
 from film_foundry.core.atomic_io import atomic_write_json, strict_json_loads
-from film_foundry.app.preset_validation import checked_config, full_settings, migrate_look_fields, object_fields, text_file, version
+from film_foundry.app.preset_validation import (
+    checked_config, full_settings, legacy_fields, migrate_look_fields, object_fields, text_file, version,
+)
 from film_foundry.app.paths import preset_root
 from film_foundry.app.preset_catalog import is_listed_builtin
 from film_foundry.core.file_cache import FileRevisionCache
@@ -113,8 +116,9 @@ def solution_items(recipe):
         for index, row in enumerate(recipe.get(key) or ()):
             solution = row.get('solution')
             if solution and not any(item['payload'] == solution for item in result):
+                action = validate_solution(solution, row.get('action'))['action']
                 result.append(checked_item({'kind': 'solution',
-                    'name': str(row.get('label') or f"{solution['action']} {index+1}"), 'payload': solution}))
+                    'name': str(row.get('label') or f"{action} {index+1}"), 'payload': solution}))
     return result
 
 
@@ -163,27 +167,26 @@ def _read_items(code, repairs):
     return [checked_item(item) for item in items]
 
 
-SOCIAL_LIMIT = 400
 SOCIAL_STAGES = {'film': ('film', 'capture'), 'develop': ('develop', 'solution'), 'scanner': ('scanner',)}
 
 
 @dataclass(frozen=True)
 class SocialShare:
     stage: str
-    short: str
+    short: str | None
     full: str
 
     @property
     def fits(self):
-        return len(self.short) <= SOCIAL_LIMIT
+        return self.short is not None and len(self.short) <= SOCIAL_LIMIT
 
 
 def social_shares(code, *, stages_only=False):
-    """Each result can be imported on its own via the ordinary preset receiver."""
-    from film_foundry.contracts.config_share import offline_share_code
-    short = offline_share_code(code)
-    if not stages_only and len(short) <= SOCIAL_LIMIT:
-        return [SocialShare('all', short, code)]
+    """Keep the entire selection together unless the caller explicitly requests a stage."""
+    if not stages_only:
+        short = share_text(code)
+        full = code if code.startswith('FFC2:') else full_share_code(code)
+        return [SocialShare('all', short, full)]
     document = decode_share_document(code)
     if document.get('kind') == CONFIG_SHARE_KIND:
         payload = decode_config_share(code)
@@ -202,7 +205,7 @@ def social_shares(code, *, stages_only=False):
         selected = [item for item in entries if item['kind'] in kinds]
         if selected:
             full = encode_items(selected)
-            result.append(SocialShare(stage, offline_share_code(full), full))
+            result.append(SocialShare(stage, share_text(full), full))
     if not result:
         raise ValueError('没有可分享的工序 / No shareable stage.')
     return result
@@ -230,7 +233,7 @@ def _require_portable(payload):
 
 def _merge(target, source):
     for key, value in source.items():
-        if (key not in {'coating_stack', 'factory_composition', 'coating_program'}
+        if (key not in {'coating_stack', 'factory_composition', 'coating_program', 'relief_response'}
                 and isinstance(value, dict) and isinstance(target.get(key), dict)):
             _merge(target[key], value)
         else:target[key] = deepcopy(value)
@@ -245,6 +248,15 @@ def apply_items(config, items):
         if kind == 'solution':raise ValueError('Choose a bath in the process editor to apply a solution')
         if kind in kinds:raise ValueError('Only one preset per category can be applied at a time')
         kinds.add(kind)
+        if kind == 'film':
+            film = item['payload'].get('film', {})
+            if 'medium_process' in film and 'relief_response' not in film:
+                data['film'].pop('relief_response', None)
+            # A material can omit its implied exposure model on the wire.
+            # Let from_dict infer it just as for a standalone recipe. Sparse
+            # adjustments without a material declaration keep the local model.
+            if 'color_process' in film and 'monochrome_exposure_model' not in film:
+                data['film'].pop('monochrome_exposure_model', None)
         if kind == 'develop':
             chemistry = item['payload'].get('develop', {})
             if chemistry.get('coating_program') is not None:
@@ -305,7 +317,14 @@ def document_items(data, name, *, settings_file=False):
         entries = [checked_item(dict(kind=header['kind'], name=header['name'], payload=data))]
     else:
         if settings_file:
-            checked_config(data, complete='settings')
+            config = checked_config(data, complete='settings')
+            # Complete older banks must reset new controls on the recipient
+            # (e.g. fixed RGB endpoints). Keep sparse recipes sparse.
+            for bank, key in (('scanner', 'scanner'), ('develop', 'chemistry'), ('film_border', 'film_border')):
+                missing = legacy_fields(key, data[bank])
+                if missing:
+                    section = getattr(config, key)
+                    data[bank] = {**data[bank], **{k: getattr(section, k) for k in sorted(missing)}}
         entries = split_recipe(migrate_look_fields(data), name)
     if not entries:
         raise ValueError('文件没有可接收的预设 / No supported presets in file')
@@ -316,7 +335,7 @@ def document_items(data, name, *, settings_file=False):
 def import_file_items(path, *, repairs=None):
     content = text_file(path).strip()
     try:
-        if content.startswith(('FFC2:', 'FFS1:')):
+        if content.startswith(('FFC2:', 'FFS1:', 'FFS2:')):
             return read_items(content, repairs=repairs)
         source = Path(path)
         data = strict_json_loads(content)

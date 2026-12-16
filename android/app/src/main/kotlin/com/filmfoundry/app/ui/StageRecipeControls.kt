@@ -4,6 +4,7 @@ import android.text.InputType
 import android.widget.*
 import androidx.activity.ComponentActivity
 import com.filmfoundry.interchange.BuiltinRecipeCatalog
+import com.filmfoundry.interchange.PhoneScanModels
 import com.filmfoundry.workflow.frozenRecipe
 import com.filmfoundry.workflow.*
 import com.filmfoundry.platform.*
@@ -25,6 +26,13 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         return (if(value.format=="JPEG") "JPG" else value.format)+" · ${value.actualBits} bit"+(if(value.format=="JPEG") " · Q${value.jpegQuality}" else "")
     }
     private val prefs=activity.getSharedPreferences("stage_controls",0)
+    private val recovery = com.filmfoundry.app.session.RecipeRecovery()
+    private fun restoreOverlay(key: String, bank: String) =
+        recovery.read(key, prefs.getString(key, null), { emptyMap<String,Any?>() }) { raw ->
+            val recipe = RecipeShareCodec.decode(raw)
+            require(recipe.keys == setOf(bank))
+            section(recipe, bank)
+        }
     private var delivery=ScanOutputSettings(prefs.getString("output_format","PNG") ?: "PNG",
         prefs.getInt("output_bits",if(prefs.getInt("output_quality",1)==0) 8 else 16),
         ScanOutputSettings.jpegLevels.minBy { kotlin.math.abs(it-prefs.getInt("jpeg_quality",100)) })
@@ -41,7 +49,8 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     }
     var rotationDegrees=OutputOrientation.normalized(prefs.getInt("output_rotation_degrees",0));private set
     fun rotateOutput() { if(!scanBusy) scanEdit { rotationDegrees=OutputOrientation.normalized(rotationDegrees+90);updateOutputInformation() } }
-    private var preferLoadedRecipe=prefs.getBoolean("prefer_loaded_recipe",false)
+    private var preferLoadedProcess=prefs.getBoolean("prefer_loaded_recipe",false)
+    private var preferLoadedScanner=prefs.getBoolean("prefer_loaded_scanner",preferLoadedProcess)
     private val time=EditText(activity)
     private val cross=CheckBox(activity)
     private val chemistryOverride=CheckBox(activity)
@@ -102,17 +111,19 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     private var scanSessionKey: String?=null
     private var sharedScanDraft: ScanEditorDraft?=null
     private var scanBase: Map<String,Any?>?=null
+    private var scanSourceFilm: Map<String,Any?>?=null
     private var scanBaseLabel: String?=null
     private var scanBusy=false
     var onHistoryChanged: (Boolean,Boolean)->Unit={_,_->}
     private var activeFinishSelection=-1
-    private var processOverlay: Map<String,Any?> = runCatching { RecipeShareCodec.decode(prefs.getString("process_overlay","")).let { section(it,"develop") } }.getOrDefault(emptyMap())
+    private var processOverlay = restoreOverlay("process_overlay", "develop")
     private val processSummary=TextView(activity)
     private val processOutcome=TextView(activity)
     private var processAlternative: Button?=null
     private var alternativeId="phone_native_8"
     private var processMaterialLabel: String?=null
     private val maskBleach=CheckBox(activity)
+    private val saveGeometry = CheckBox(activity)
     private var maskBleachOverride=prefs.getBoolean("mask_bleach_override",prefs.getBoolean("mask_bleach_extra",false))
     private val maskCaption=TextView(activity)
     private val maskStrength=shell.parameterRuler()
@@ -143,7 +154,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         private set
     lateinit var scanOutput: LinearLayout
         private set
-    private var scannerOverlay: Map<String,Any?> = runCatching { RecipeShareCodec.decode(prefs.getString("scanner_overlay","")).let { section(it,"scanner") } }.getOrDefault(emptyMap())
+    private var scannerOverlay = restoreOverlay("scanner_overlay", "scanner")
     private var fallbackScanner: Map<String,Any?> = emptyMap()
     private var scanAdvancedOpen=false
     private val auto=CheckBox(activity)
@@ -152,7 +163,10 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     private val finish=Spinner(activity)
     private val brightness=shell.parameterRuler()
     private lateinit var gainReadout: Button
-    private val gainTitle get()=copy("扫描增益","Scan gain")
+    private val gainTitle get()=copy("成片曝光","Print exposure")
+    private val sensorInfo=TextView(activity)
+    private var refreshLightPath: (Map<String,Any?>)->Unit={}
+    private val rangeInfo=TextView(activity)
     private fun updateGainReadout() {
         if(!::gainReadout.isInitialized) return
         val ev="%+.2f EV".format(java.util.Locale.ROOT,(brightness.progress-40)/20.0)
@@ -160,9 +174,14 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         gainReadout.contentDescription=gainTitle+" · "+gainReadout.text+copy("，点按输入数值",". Tap to enter a value")
     }
     private var brightnessOverride=prefs.getBoolean("print_brightness_override",false)
-    private val incidents=if(prefs.contains("incident_overrides")) runCatching {
-        ProcessingIncidentDraft(section(RecipeShareCodec.decode(prefs.getString("incident_overrides","")),"develop"))
-    }.getOrElse { ProcessingIncidentDraft() } else ProcessingIncidentDraft.legacy(prefs.getInt("incident_style",0),prefs.getInt("incident_strength",35))
+    private val incidents=if(prefs.contains("incident_overrides"))
+        recovery.read("incident_overrides", prefs.getString("incident_overrides",null), { ProcessingIncidentDraft() }) {
+            val decoded=RecipeShareCodec.decode(it)
+            require(decoded.keys == setOf("develop"))
+            ProcessingIncidentDraft(section(decoded,"develop"))
+        } else ProcessingIncidentDraft.legacy(prefs.getInt("incident_style",0),prefs.getInt("incident_strength",35))
+    private val initialIncidents=incidents.snapshot()
+    val unreadableOverrides get()=recovery.protectedKeys
     private var incidentControls: ProcessIncidentControls?=null
     var onObservationChanged: ()->Unit={}
         set(value) { field={ if(!selectingScanPreset) { updateScanInformation();updateScannerCapabilities();scanHistory?.change(scanDraft());publishHistory();value() } } }
@@ -256,7 +275,9 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         } finally { selectingScanPreset=previous }
         publishHistory()
     }
-    fun beginScanSession(resultId: String,path: String,fallback: Map<String,Any?>,savedRecipe: Map<String,Any?>?=null,savedId: String?=null,resumeSession: Boolean=false,initialRotation: Int=0) {
+    fun beginScanSession(resultId: String,path: String,fallback: Map<String,Any?>,sourceFilm: Map<String,Any?>,
+                         savedRecipe: Map<String,Any?>?=null,savedId: String?=null,resumeSession: Boolean=false,initialRotation: Int=0) {
+        scanSourceFilm=sourceFilm
         val changed=sourceId!=resultId || sourcePath!=path
         if(sharedScanDraft==null) sharedScanDraft=scanDraft()
         scanHistory?.change(scanDraft())
@@ -266,7 +287,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             if(savedRecipe!=null) ScanEditorDraft.saved(savedRecipe,copy("照片保存时配置","Saved photo settings"),auto.isChecked)
             else {
                 val base=current()
-                val resolved=if(preferLoadedRecipe || !base.containsKey("scanner")) base+("scanner" to fallbackScanner) else base
+                val resolved=if(preferLoadedScanner || !base.containsKey("scanner")) base+("scanner" to fallbackScanner) else base
                 sharedScanDraft!!.copy(base=frozenRecipe(resolved),label=null,baseMode=0,inversionMode=0,curveDraft=null,rotationDegrees=initialRotation)
             }
         }
@@ -280,6 +301,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         // Restore while its history still guards save() from publishing temporary photo edits.
         sharedScanDraft?.let(::restoreScanDraft)
         scanSessions.clear();scanHistory=null;scanSessionKey=null;sharedScanDraft=null;scanBase=null;scanBaseLabel=null
+        scanSourceFilm=null
         publishHistory()
     }
     fun editingObservation(base: Map<String,Any?>,fallback: Map<String,Any?>,reference: Map<String,Any?>?=null,
@@ -287,6 +309,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     fun currentScanObservation(fallback: Map<String,Any?>,reference: Map<String,Any?>?=null)=editingObservation(scanBase ?: current(),fallback,reference)
     init {
         val develop=shell.card(MobileShell.Page.DEVELOP,"冲洗工艺","Processing")
+        processCapability.reserveLines(1,copy("工艺说明","Process details"))
         develop.addView(processCapability)
         fun developSection()=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;develop.addView(this) }
         val route=developSection();val common=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL };val processDetails=developSection();val incidentPanel=developSection();val bleachPanel=developSection();val after=developSection()
@@ -309,14 +332,28 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             }
         }
         route.addView(common)
-        processSummary.setPadding(0,shell.dp(8),0,shell.dp(8));route.addView(processSummary)
-        processSequence.textSize=12f;processSequence.maxLines=3;processSequence.ellipsize=android.text.TextUtils.TruncateAt.END;route.addView(processSequence);processAdjustments.textSize=12f;route.addView(processAdjustments)
-        route.addView(processOutcome)
+        processSummary.setPadding(0,shell.dp(8),0,shell.dp(8))
+        processSummary.reserveLines(2,copy("药浴摘要","Bath summary"))
+        route.addView(processSummary)
+        processSequence.textSize=12f;processSequence.reserveLines(3,copy("药浴步骤","Bath sequence"))
+        route.addView(processSequence)
+        processAdjustments.textSize=12f;processAdjustments.reserveLines(1,copy("调整","Adjustments"))
+        route.addView(processAdjustments)
+        val outcomeRow=LinearLayout(activity).apply { gravity=android.view.Gravity.CENTER_VERTICAL }
+        processOutcome.reserveLines(3,copy("成像提示","Image outcome"))
+        outcomeRow.addView(processOutcome,LinearLayout.LayoutParams(0,-2,1.65f))
+        route.addView(outcomeRow,LinearLayout.LayoutParams(-1,-2))
+        processAlternative=shell.action(outcomeRow,"推荐工艺","Recommended") {
+            processes.firstOrNull { it.id==alternativeId }?.let { selectProcess(it.id) }
+        }.apply {
+            visibility=android.view.View.INVISIBLE
+            layoutParams=LinearLayout.LayoutParams(0,shell.dp(56),1f).apply { marginStart=shell.dp(6) }
+            setPadding(shell.dp(8),shell.dp(4),shell.dp(8),shell.dp(4))
+            maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
         developmentQuickOptions=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;route.addView(this) }
         shell.styleButton(automaticOutput);developmentQuickOptions.addView(automaticOutput)
-        processAlternative=shell.action(route,"按胶卷推荐冲洗","Use the recommended process") {
-            processes.firstOrNull { it.id==alternativeId }?.let { selectProcess(it.id) }
-        }.apply { visibility=android.view.View.GONE }
         fun openWorkbench() {
             runCatching { ProcessProgramEditor(activity,shell).apply { samplePanel=this@StageRecipeControls.samplePanel;onPreviewRecipe=this@StageRecipeControls.onPreviewRecipe;applyToDevelopment=true }.open(section(development(current()),"develop"),processMaterial.ifEmpty { section(current(),"film") },processFormationProfile) { value ->
                 clearProcessOverrides();processOverlay=value;updateProcessSummary();save()
@@ -324,7 +361,6 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         }
         shell.shortcut(route,"自由冲洗台","Free processing","查看药浴顺序，逐浴调配或组合新流程","Review the sequence, adjust baths or compose a new process",::openWorkbench)
         shell.shortcut(processDetails,"逐浴调配","Adjust individual baths","温度、时间、浓度、摇晃与反应比例","Temperature, duration, concentration, agitation and reaction fractions",::openWorkbench)
-        shell.note(processDetails,"下面的时长是所有未单独设定药浴的共用值。单浴设置在自由冲洗台中覆盖。","The duration below is shared by baths without their own setting. Override an individual bath in Free processing.")
         maskBleach.text=copy("追加片基漂白（实验）","Add base-mask bleaching (experimental)")
         maskBleach.isChecked=prefs.getBoolean("mask_bleach_extra",false);bleachPanel.addView(maskBleach)
         bleachPanel.addView(maskCaption)
@@ -346,6 +382,14 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         time.inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         time.setText(prefs.getString("time",""));timeTouch=TouchParameterControl(activity,shell,common,time,copy("共用药浴时长 · 分钟","Shared bath duration · minutes"),.1..120.0,.1,
             onReset={ time.error=null;time.setText("");updateProcessSummary();save() })
+        saveGeometry.text = copy("保存乳剂干层几何 · 浮雕观片（未压缩增加 8 字节/像素）",
+            "Save dry emulsion geometry for relief viewing (+8 bytes/pixel before compression)")
+        saveGeometry.setOnClickListener {
+            processOverlay = processOverlay + ("form_emulsion_geometry" to saveGeometry.isChecked)
+            updateProcessSummary()
+            save()
+        }
+        common.addView(saveGeometry)
         time.addTextChangedListener(object: android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int)=Unit
             override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { updateProcessSummary() }
@@ -378,13 +422,12 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             shell.editorTab(shell.developSteps,zh,en) { selectDevelopment(index) }
         }
         fun selectDevelop(index: Int) {
+            if(developTabs[index].isSelected) return
             developmentSection=index
             developPanels.forEachIndexed { i,panel->panel.visibility=if(i==index) android.view.View.VISIBLE else android.view.View.GONE }
             val title=copy(developTitles[index].first,developTitles[index].second)
             (develop.getChildAt(0) as TextView).text=title
-            developTabs.forEachIndexed { i,tab -> tab.isSelected=i==index }
-            val tab=developTabs[index]
-            tab.post { tab.requestRectangleOnScreen(android.graphics.Rect(0,0,tab.width,tab.height),true) }
+            shell.selectEditorTab(developTabs,index)
             shell.scrollToTop(MobileShell.Page.DEVELOP)
         }
         selectDevelopment=::selectDevelop;selectDevelop(0)
@@ -393,6 +436,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         scan.setPadding(shell.dp(12),shell.dp(4),shell.dp(12),shell.dp(8));scan.background=null
         (scan.layoutParams as LinearLayout.LayoutParams).bottomMargin=0
         finishCard=scan
+        scannerCapability.reserveLines(1,copy("扫描说明","Scanner details"))
         scan.addView(scannerCapability)
         styleSummary.textSize=12f;styleSummary.maxLines=1;styleSummary.ellipsize=android.text.TextUtils.TruncateAt.END;styleSummary.setTextColor(if(shell.ivory) 0xFF686257.toInt() else 0xFFB5AEA1.toInt())
         styleSummary.visibility=android.view.View.GONE;scan.addView(styleSummary)
@@ -416,19 +460,19 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             if("tone_curve" in keys || "color_curve_rgb" in keys) restoreCurves()
             save();onObservationChanged()
         }
-        shell.action(shell.scanPresetBar,"↺","↺") {
+        shell.scanPresetBar.addView(shell.resetButton(copy("当前风格参数","current style parameters")) {
             android.app.AlertDialog.Builder(activity).setTitle(copy("恢复当前预设参数？","Reset this preset's parameters?"))
                 .setMessage(copy("去片基、反相与输出设置保留。","Base correction, inversion and output settings are retained."))
                 .setNegativeButton(copy("取消","Cancel"),null).setPositiveButton(copy("恢复","Reset")) { _,_->
                     resetScan(scannerOverlay.keys+numbers.keys+setOf("scan_normalize"),lightness=true)
                 }.show()
-        }.apply { layoutParams=LinearLayout.LayoutParams(shell.dp(48),shell.dp(48));contentDescription=copy("恢复当前风格参数","Reset current style parameters") }
+        },LinearLayout.LayoutParams(shell.dp(48),shell.dp(48)))
         brightness.resetValue = {
             if (!scanBusy && brightnessOverride) resetScan(emptySet(), lightness=true)
         }
         shell.resetSection(base,copy("片基与极性","Base & polarity")) { resetScan(setOf("remove_base_mask","invert_transmission"),polarity=true) }
-        shell.resetSection(levels,copy("预设影调","Preset tone")) { resetScan(setOf("scan_normalize","scan_normalize_strength","scan_black_percentile","scan_white_percentile")) }
-        shell.resetSection(advanced,copy("设备响应","Device response")) { resetScan(setOf("scanner_response_matrix","device_response_rgb","scanner_light_color")) }
+        shell.resetSection(levels,copy("预设影调","Preset tone")) { resetScan(setOf("scan_fixed_range","scan_normalize","scan_normalize_strength","scan_black_percentile","scan_white_percentile")) }
+        shell.resetSection(advanced,copy("设备响应","Device response")) { resetScan(setOf("dark_signal","readout_bits","stray_light_fraction","stray_light_radius_px","scanner_response_matrix","device_response_rgb","scanner_light_color")) }
         finish.adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,listOf(copy("经典成片","Classic finish"),copy("柔和","Soft"),copy("浓郁","Rich"),copy("原配方","Original recipe"),copy("自动成片","Automatic finish")))
         val preserve=prefs.getBoolean("manual",false) || scannerOverlay.isNotEmpty() || prefs.getInt("scanner",0)>0 || runCatching { current().containsKey("scanner") }.getOrDefault(false)
         finish.setSelection(PhoneFinishRecipes.styles.indexOf(prefs.getString("finish_style",if(preserve) "custom" else PhoneFinishRecipes.AUTO)).coerceAtLeast(0));activeFinishSelection=finish.selectedItemPosition;finish.visibility=android.view.View.GONE;advanced.addView(finish)
@@ -458,6 +502,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
                     val reference=runCatching(onStyleReference).getOrNull()
                     val recipes=items.mapNotNull { item -> runCatching {
                         item.id to observation(scanBase ?: current(),fallbackScanner,reference,includeOutput=true,editor=true,draftOverride=candidate(item.id).copy(grid="160"))
+                            .also { requirePhoneStage(shell,it,PhoneRecipeCapabilities.Stage.SCAN) }
                     }.getOrNull() }
                     val ready=recipes.map { it.first }.toSet()
                     items.filter { it.id !in ready }.forEach { deliver(it.id,null) }
@@ -574,22 +619,155 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             if(manual.isChecked) return
             val values=editingObservation(scanBase ?: current(),fallbackScanner,includeOutput=false);val effective=section(values,"scanner")
             // Touching a new adjustment must not reactivate unrelated drafts that were switched off.
-            numbers.values.forEach { it.first.setText("") }
-            normalize.isChecked=(effective["scan_normalize"] ?: values["scan_normalize"]) as? Boolean ?: true
-            manual.isChecked=true
+            // Clear inherited draft fields silently. The edited field publishes the change.
+            val previous=selectingScanPreset
+            selectingScanPreset=true
+            try {
+                numbers.values.forEach { if(it.first.text.isNotEmpty()) it.first.setText("") }
+                normalize.isChecked=(effective["scan_normalize"] ?: values["scan_normalize"]) as? Boolean ?: true
+                manual.isChecked=true
+            } finally { selectingScanPreset=previous }
         }
         fun numeric(parent: LinearLayout,key: String,zh: String,en: String,range: ClosedFloatingPointRange<Double>) {
-            val field=EditText(activity).apply { hint=copy(zh,en);inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED;setText(prefs.getString(key,"")) }
+            val field=EditText(activity).apply {
+                hint=copy(zh,en)
+                inputType=if(key=="readout_bits" || key=="stray_light_radius_px") InputType.TYPE_CLASS_NUMBER
+                    else InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setText(prefs.getString(key,""))
+            }
             numbers[key]=field to range
-            val step=when(key) { "transmission_light_temperature_k"->100.0;"scan_black_percentile","scan_white_percentile"->0.1;"scan_normalize_strength","scan_saturation"->0.01;else->0.05 }
+            val temperature=key=="transmission_light_temperature_k" || key=="reflection_light_temperature_k"
+            val angle=key=="reflection_light_angle" || key=="reflection_view_angle"
+                || key=="transmission_cone_deg"
+            val step=when(key) {
+                "transmission_light_temperature_k","reflection_light_temperature_k"->100.0
+                "reflection_light_angle","reflection_view_angle","transmission_cone_deg"->1.0
+                "readout_bits","stray_light_radius_px"->1.0
+                "dark_signal"->.0001
+                "stray_light_fraction"->.001
+                "scan_black_percentile","scan_white_percentile"->0.1
+                "scan_normalize_strength","scan_saturation","slab_refractive_index","slab_backing_reflectance"->0.01
+                else->0.05
+            }
             touchNumbers[key]=TouchParameterControl(activity,shell,parent,field,copy(zh,en),range,step,
-                unit=if(key=="transmission_light_temperature_k") " K" else "",active={ manual.isChecked },beforeEdit=::activateScanner,
-                onReset={ resetScan(setOf(key)) },onEditStarted=::beginScanEdit,onEditFinished=::finishScanEdit,temperature=key=="transmission_light_temperature_k")
+                unit=when { temperature->" K";angle->"°";else->"" },active={ manual.isChecked },beforeEdit=::activateScanner,
+                onReset={ resetScan(setOf(key)) },onEditStarted=::beginScanEdit,onEditFinished=::finishScanEdit,temperature=temperature,
+                angleControl=key=="reflection_light_angle" || key=="reflection_view_angle")
         }
-        numeric(light,"transmission_light_ev","光源曝光 · EV","Light exposure · EV",-8.0..8.0)
-        numeric(light,"transmission_light_temperature_k","灯台光源色温","Scan lamp temperature",1000.0..20000.0)
+        fun panel(parent: LinearLayout)=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;parent.addView(this) }
+        fun choices(parent: LinearLayout)=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL;parent.addView(this,LinearLayout.LayoutParams(-1,-2)) }
+        fun choice(row: LinearLayout,zh: String,en: String,key: String,setting: String)=
+            shell.editorTab(row,zh,en) {
+                if(!scanBusy) scanEdit {
+                    scannerOverlay=scannerOverlay+(key to setting)
+                    if(key=="film_optics" && setting=="effective") scannerOverlay=scannerOverlay+("emulsion_relief" to false)
+                }
+            }.apply {
+                minHeight=shell.dp(48)
+                layoutParams=LinearLayout.LayoutParams(0,-1,1f).apply { if(row.childCount>1) marginStart=shell.dp(4) }
+            }
+        val geometry=choices(light)
+        val transmit=choice(geometry,"透射","Transmission","capture_geometry","transmission")
+        val reflect=choice(geometry,"背板反射","Backed reflection","capture_geometry","reflection")
+        val optics=choices(light)
+        val effective=choice(optics,"等效光路","Effective","film_optics","effective")
+        val slab=choice(optics,"平行片","Parallel slab","film_optics",PhoneScanModels.SLAB_FAST)
+        val sheet=panel(light)
+        numeric(sheet,"slab_refractive_index","相对折射率","Relative refractive index",1.0..3.0)
+        val cone=panel(sheet)
+        numeric(cone,"transmission_cone_deg","透射光锥半角","Transmission half-angle",0.0..90.0)
+        val card=panel(sheet)
+        numeric(card,"slab_backing_reflectance","背板反射率","Backing reflectance",0.0..1.0)
+        val back=panel(light)
+        numeric(back,"transmission_light_ev","透射光曝光 · EV","Backlight · EV",-8.0..8.0)
+        numeric(back,"transmission_light_temperature_k","透射光色温","Backlight temperature",1000.0..20000.0)
+        val front=panel(light)
+        val illumination=choices(front)
+        val direct=choice(illumination,"定向光","Directional","reflection_lighting","directional")
+        val diffuse=choice(illumination,"无影均匀光","Diffuse","reflection_lighting","diffuse")
+        val sourceAngle=panel(front)
+        numeric(sourceAngle,"reflection_light_angle","入射角","Light angle",-80.0..80.0)
+        numeric(front,"reflection_view_angle","接收角","Viewing angle",-80.0..80.0)
+        val custom=shell.action(front,"自由布光…","Light layout…") {
+            if(scanBusy) return@action
+            runCatching {
+                val recipe=editingObservation(scanBase ?: current(),fallbackScanner,includeOutput=false)
+                editReflectionLights(activity,shell,scanSourceFilm ?: section(recipe,"film"),section(recipe,"scanner")) { changes ->
+                    if(!scanBusy) scanEdit { scannerOverlay=scannerOverlay+changes }
+                }
+            }.onFailure { Toast.makeText(activity,it.message,Toast.LENGTH_LONG).show() }
+        }.apply { minHeight=shell.dp(48) }
+        val reliefRow=choices(front)
+        fun reliefOption(zh: String,en: String,height: Double?)=shell.editorTab(reliefRow,zh,en) {
+            if(!scanBusy) scanEdit {
+                val change=if(height==null) mapOf("emulsion_relief" to false)
+                    else mapOf("emulsion_relief" to true,"relief_height_um" to height)
+                scannerOverlay=scannerOverlay+change
+            }
+        }.apply {
+            minHeight=shell.dp(48)
+            layoutParams=LinearLayout.LayoutParams(0,-1,1f).apply { if(reliefRow.childCount>1) marginStart=shell.dp(4) }
+        }
+        val flat=reliefOption("浮雕关","No relief",null)
+        val natural=reliefOption("原高","Native",3.0)
+        val emphasized=reliefOption("增强","Boost",12.0)
+        val reliefNote=shell.note(front,"","").apply { visibility=android.view.View.GONE }
+        numeric(front,"reflection_light_ev","反射光曝光 · EV","Front light · EV",-8.0..8.0)
+        numeric(front,"reflection_light_temperature_k","反射光色温","Front light temperature",1000.0..20000.0)
+        refreshLightPath={ settings ->
+            val paper=com.filmfoundry.interchange.SpecialStockPairs.paper(scanSourceFilm ?: section(current(),"film"))
+            transmit.isEnabled=!paper
+            slab.isEnabled=!paper
+            reflect.text=if(paper) copy("相纸反射","Paper reflection") else copy("背板反射","Backed reflection")
+            val reflected=PhoneScanModels.reflected(settings)
+            val lighting=settings["reflection_lighting"] ?: "directional"
+            val useSlab=PhoneScanModels.slab(settings)
+            effective.isSelected=!useSlab && (settings["film_optics"] ?: "effective")=="effective"
+            slab.isSelected=useSlab
+            sheet.visibility=if(useSlab) android.view.View.VISIBLE else android.view.View.GONE
+            cone.visibility=if(reflected) android.view.View.GONE else android.view.View.VISIBLE
+            card.visibility=if(reflected) android.view.View.VISIBLE else android.view.View.GONE
+            transmit.isSelected=!reflected
+            reflect.isSelected=reflected
+            direct.isSelected=lighting=="directional"
+            diffuse.isSelected=lighting=="diffuse"
+            custom.isSelected=lighting=="free"
+            val relief=settings["emulsion_relief"]==true
+            val height=(settings["relief_height_um"] as? Number)?.toDouble() ?: 3.0
+            val allowed=useSlab && !custom.isSelected
+            reliefRow.visibility=if(allowed || relief) android.view.View.VISIBLE else android.view.View.GONE
+            natural.isEnabled=allowed;emphasized.isEnabled=allowed
+            flat.isSelected=!relief;natural.isSelected=relief && height==3.0
+            emphasized.isSelected=relief && height==12.0
+            custom.isEnabled=!relief && !paper
+            reliefNote.visibility=if(relief && !allowed) android.view.View.VISIBLE else android.view.View.GONE
+            reliefNote.text=if(relief && !allowed) copy("请关闭浮雕，或选平行片和定向或均匀光。","Disable relief or choose a slab with directional or diffuse light.") else ""
+            val count=(settings["reflection_lights"] as? List<*>)?.count { (it as? Map<*,*>)?.get("enabled")!=false } ?: 0
+            custom.text=if(lighting=="free") copy("自由布光 · ${count} 盏 · 编辑…","Custom · ${count} lamps · Edit…")
+                else copy("自由布光…","Light layout…")
+            back.visibility=if(reflected) android.view.View.GONE else android.view.View.VISIBLE
+            front.visibility=if(reflected) android.view.View.VISIBLE else android.view.View.GONE
+            sourceAngle.visibility=if(direct.isSelected) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        shell.resetSection(light,copy("光路与灯光","Light path and lamp")) {
+            resetScan(setOf("capture_geometry","reflection_lighting","reflection_lights","reflection_light_angle","reflection_view_angle",
+                "film_optics","slab_refractive_index","transmission_cone_deg","slab_backing_reflectance",
+                "emulsion_relief","relief_height_um","relief_roughness","relief_azimuth_deg",
+                "reflection_light_ev","reflection_light_temperature_k","transmission_light_ev","transmission_light_temperature_k"))
+        }
+        numeric(light,"sensor_gain_ev","传感器增益 · EV","Sensor gain · EV",-16.0..16.0)
+        light.addView(sensorInfo)
+        numeric(advanced,"dark_signal","暗信号 · 满量程比例","Dark offset · fraction of full scale",0.0..1.0)
+        numeric(advanced,"readout_bits","读出位深 · 0 为连续","Readout bits · 0 for continuous",0.0..24.0)
+        numeric(advanced,"stray_light_fraction","杂散光比例","Stray light fraction",0.0..1.0)
+        numeric(advanced,"stray_light_radius_px","杂散光半径 · px","Stray light radius · px",1.0..512.0)
         numeric(exposure,"print_contrast","对比度 · 倍率","Contrast · multiplier",0.25..2.0)
         numeric(colors,"scan_saturation","饱和度 · 倍率","Saturation · multiplier",0.0..3.0)
+        levels.addView(rangeInfo)
+        shell.action(levels,"设置固定黑白位…","Set fixed black and white…") { editFixedLevels() }
+        shell.action(levels,"改用逐帧百分位","Use per-frame percentiles") {
+            scanEdit { scannerOverlay=scannerOverlay+("scan_fixed_range" to null) }
+        }
         numeric(levels,"scan_normalize_strength","影调归一化强度","Tone normalization strength",0.0..1.0)
         numeric(levels,"scan_black_percentile","黑点百分位","Black percentile",0.0..100.0)
         numeric(levels,"scan_white_percentile","白点百分位","White percentile",0.0..100.0)
@@ -613,7 +791,6 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         shell.action(base,"恢复自动匹配","Restore automatic matching") { scanEdit {
             baseMode.setSelection(0);inversionMode.setSelection(0);save();onObservationChanged()
         } }
-        shell.note(base,"系统按最终底片选择初始开关；可手动更改，切换风格不会影响它们。去片基只影响扫描，不是冲洗漂白。","The final film determines the initial switches. Override either one manually; style changes keep both. Base correction changes scanning, not chemical bleaching.")
         fun enabled() { refreshTouchNumbers() }
         manual.setOnCheckedChangeListener { _,_->enabled() };enabled()
         shell.action(advanced,"共享扫描定义 JSON…","Scanner definition JSON…") {
@@ -640,7 +817,6 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         }
         editDevice("scanner_response_matrix","扫描设备响应矩阵…","Scanner device response matrix…",List(3) { y -> List(3) { x -> if(x==y) 1.0 else 0.0 } })
         editDevice("device_response_rgb","扫描设备 RGB 响应曲线…","Scanner device RGB response curves…",List(3) { listOf(listOf(0.0,0.0),listOf(1.0,1.0)) })
-        shell.note(advanced,"设备响应先作用于透射采样和片基参考，再去色罩与反相；它独立于成片 RGB／影调曲线，不改变底片或观片光源。","Device response processes transmission samples and base reference before mask removal and inversion. It is separate from output RGB/tone curves and does not alter film or viewing light.")
         reloadCatalog()
         finish.onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?)=Unit
@@ -666,11 +842,12 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         auto.setOnCheckedChangeListener { _,_->onObservationChanged() }
         manual.setOnCheckedChangeListener { _,_->enabled();save();onObservationChanged() }
         val panels=listOf(base,light,exposure,levels,colors,curves,scanDetails,advanced)
-        shell.resetSection(exposure,copy("增益与对比度","Gain & contrast"),atEnd=true) { resetScan(setOf("print_contrast"),lightness=true) }
+        shell.resetSection(exposure,copy("成片曝光与对比度","Print exposure & contrast"),atEnd=true) { resetScan(setOf("print_contrast"),lightness=true) }
         base.addView(shell.scanPresetBar,0)
         val toolKeys=listOf("base","light","brightness","levels","color","curves","output","more")
         val tabs=mutableListOf<Button>()
         fun selectTool(index: Int) {
+            if(tabs[index].isSelected) return
             shell.showScanTool(tabs[index].text, panels[index] === curves)
             panels.forEachIndexed { i,panel -> panel.visibility=if(i==index) android.view.View.VISIBLE else android.view.View.GONE }
             if (panels[index] === colors) {
@@ -707,8 +884,12 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         selectedProcessKey=key;clearProcessOverrides()
         updateProcessSummary();save()
     }
-    fun development(base: Map<String,Any?>,fallback: Map<String,Any?> = fallbackProcess): Map<String,Any?> {
-        val develop=((selectedProcess()?.recipe ?: if(!preferLoadedRecipe && base.containsKey("develop")) section(base,"develop") else fallback)+processOverlay).toMutableMap()
+    fun development(base: Map<String,Any?>,fallback: Map<String,Any?> = fallbackProcess,forSharing: Boolean=false): Map<String,Any?> {
+        val fromRoll = preferLoadedProcess || fallback["coating_program"] != null ||
+            (fallback["coating_program"] == null && section(base,"develop")["coating_program"] != null &&
+                !com.filmfoundry.interchange.SpecialStockPairs.external(section(base,"film")))
+        val develop=((selectedProcess()?.recipe ?: if (!fromRoll && base.containsKey("develop"))
+            section(base,"develop") else fallback)+processOverlay).toMutableMap()
         develop.putAll(StageOverrideValues.bleach(develop,if(maskBleachOverride) maskBleach.isChecked else null,maskStrength.progress/100.0))
         if(chemistryOverride.isChecked) develop["chemistry"]=if(cross.isChecked) "cross" else "native"
         val text=time.text.toString().trim()
@@ -721,12 +902,20 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             }
             develop["time_min"]=minutes
         }
-        return base + ("develop" to RecipeDrafts.process(incidents.applyTo(develop)))
+        val effective=incidents.applyTo(develop)
+        if (com.filmfoundry.interchange.ProcessSteps.requiresDesktop(effective)) {
+            com.filmfoundry.interchange.ProcessSteps.validateShared(effective)
+            val portable=mapOf("develop" to effective)
+            if (!forSharing) requirePhoneStage(shell,base + portable,PhoneRecipeCapabilities.Stage.DEVELOP)
+            return base + frozenRecipe(portable)
+        }
+        return base + ("develop" to RecipeDrafts.process(effective))
     }
     private fun updateProcessSummary() {
         developmentSample?.refresh()
-        val prepared=runCatching { section(development(current()),"develop") }
+        val prepared=runCatching { section(development(current(),forSharing=true),"develop") }
         val values=prepared.getOrDefault(processOverlay)
+        saveGeometry.isChecked = values["form_emulsion_geometry"] == true
         incidentControls?.bind(values)
         val bleaching=(values["mask_bleach_completion"] as? Number)?.toDouble() ?: 0.0
         maskBleach.isChecked=bleaching>0;maskStrength.isEnabled=maskBleach.isChecked
@@ -736,14 +925,15 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         val material=processMaterial.ifEmpty { section(current(),"film") }
         val outcome=if(material.isEmpty() || prepared.isFailure) null else runCatching { RecipeDrafts.inspectProcess(material,values,processFormationProfile) }.getOrNull()
         val count=(values["process_steps"] as? List<*>)?.size
-        val automatic=count==null && values["program_key"] in listOf(null,"auto")
+        val automatic=values["coating_program"]==null && count==null && values["program_key"] in listOf(null,"auto")
         chemistryOverride.visibility=if(automatic) android.view.View.VISIBLE else android.view.View.GONE
         cross.visibility=chemistryOverride.visibility
         chemistryGroup.visibility=chemistryOverride.visibility
-        val program=ProcessPresentation.program(outcome?.program ?: values["program_key"] as? String,copy("zh","en")=="en")
-        val routeName=if(count==null) program else copy("自定义药浴 · $count 步","Custom baths · $count steps")
+        val program=ProcessPresentation.program(outcome?.program ?: values["program_key"] as? String,::copy)
+        val routeName=if(values["coating_program"]!=null) (values["developer_name"] ?: "Coating").toString() + copy(" · 手机简化"," · reduced")
+            else if(count==null) program else copy("自定义药浴 · $count 步","Custom baths · $count steps")
         val stock=processMaterialLabel ?: MaterialSelection.displayName(material,material["name"]?.toString().orEmpty(),copy("zh","en")=="en")
-        val result=outcome?.let { ProcessPresentation.result(it,copy("zh","en")=="en") }
+        val result=outcome?.let { ProcessPresentation.result(it,::copy) }
         val selected=selectedProcess()?.label ?: currentProcessLabel()
         processChoice.text=if(count!=null) copy("自由药浴 · $count 步","Custom baths · $count steps") else selected
         processChoice.contentDescription=copy("当前冲洗方案：","Current process: ")+processChoice.text+copy("，点按选择",", tap to choose")
@@ -751,7 +941,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             copy("材料：","Material: ")+stock+"\n"+copy("工艺：","Process: ")+routeName+
             (result?.let { "\n"+copy("预期底片：","Expected film: ")+it } ?: "")
         processSequence.text=outcome?.steps?.mapIndexed { index,step ->
-            "${index+1} "+ProcessPresentation.action(step["action"],copy("zh","en")=="en")+
+            "${index+1} "+ProcessPresentation.action(step["action"],::copy)+
                 if((step["strength"] as? Number)?.toDouble()==0.0) copy("（关闭）"," (off)") else ""
         }?.joinToString(" → ").orEmpty()
         processSequence.contentDescription=processSequence.text
@@ -763,26 +953,29 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             if(adjustedBaths>0) copy("单独设置 $adjustedBaths 浴","$adjustedBaths bath overrides") else null,
             if(activeIncidents>0) copy("开启 $activeIncidents 项事故","$activeIncidents incidents enabled") else null,
             if(bleaching>0) copy("追加片基漂白","Additional base bleaching") else null).joinToString(" · ")
-        processAdjustments.visibility=if(processAdjustments.text.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        processAdjustments.visibility=if(processAdjustments.text.isEmpty()) android.view.View.INVISIBLE else android.view.View.VISIBLE
         val noImage=outcome?.variableImage==false
-        processOutcome.visibility=if(noImage) android.view.View.VISIBLE else android.view.View.GONE
+        processOutcome.visibility=if(noImage) android.view.View.VISIBLE else android.view.View.INVISIBLE
         processOutcome.text=if(noImage && outcome?.colorMaterial==false) copy("这套工艺会清除银像，或只留下均匀底色。此黑白材料没有染料层，不能形成彩色影像。","These baths clear the silver image or leave a uniform density. This B&W stock has no dye-forming layers.")
             else if(noImage) copy("这套药浴可能清除影像或只留下均匀底色。可改用推荐工艺，也可继续实验。","These baths may clear the image or leave uniform density. Use the recommended process or continue experimenting.") else ""
         alternativeId=if(outcome?.colorMaterial==false && outcome.program=="color_negative") "phone_silver_bypass" else "phone_native_8"
         processAlternative?.apply {
-            visibility=if(noImage) android.view.View.VISIBLE else android.view.View.GONE
-            text=if(alternativeId=="phone_silver_bypass") copy("改用彩色负片工艺 · 留银","Use color negative · retain silver") else copy("改用胶卷推荐工艺","Use the recommended process")
+            visibility=if(noImage) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            val silver=alternativeId=="phone_silver_bypass"
+            text=if(silver) copy("改用留银","Retain silver") else copy("推荐工艺","Recommended")
+            contentDescription=if(silver) copy("改用彩色负片工艺 · 留银","Use color negative · retain silver") else copy("改用胶卷推荐工艺","Use the recommended process")
+            tooltipText=contentDescription
         }
         runCatching { PhoneRecipeCapabilities.inspect(mapOf("film" to processMaterial.ifEmpty { section(current(),"film") },"develop" to values),PhoneRecipeCapabilities.Stage.DEVELOP,processFormationProfile) }
             .onSuccess { report ->
                 processCapability.text=capabilityText(shell,report)
-                processCapability.visibility=if(report.warnings.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+                processCapability.visibility=if(report.warnings.isEmpty()) android.view.View.INVISIBLE else android.view.View.VISIBLE
             }
     }
     fun observation(sourceBase: Map<String,Any?>,fallback: Map<String,Any?>,reference: Map<String,Any?>?=null,includeOutput: Boolean=true,includeAdjustments: Boolean=true,editor: Boolean=false,draftOverride: ScanEditorDraft?=null): Map<String,Any?> {
         val draft=draftOverride ?: if(!editor && scanHistory!=null) sharedScanDraft!! else scanDraft()
         val base=draft.base ?: sourceBase
-        val inherited=preferLoadedRecipe && draft.base==null
+        val inherited=preferLoadedScanner && draft.base==null
         val keys=listOf("current")+visibleScanners.map { "builtin:"+it.id }+userScanners.map { "saved:"+it.id }
         val position=keys.indexOf(draft.scannerKey)
         val custom=when {
@@ -801,10 +994,14 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
                     pair.first.error=copy("允许范围：${pair.second}","Allowed range: ${pair.second}")
                     throw IllegalArgumentException("${shell.fieldLabel(pair.first)}: ${pair.first.error}")
                 }
-                if(key!="print_contrast") value[key]=number
+                if(key=="readout_bits" || key=="stray_light_radius_px") {
+                    require(number==number.toInt().toDouble()) { copy("位深和半径须为整数","Use whole numbers for bit depth and radius") }
+                    value[key]=number.toInt()
+                } else if(key!="print_contrast") value[key]=number
             }
             value["scan_normalize"]=draft.normalize
         }
+        value.putAll(PhoneScanModels.lightDefaults(base+("scanner" to value)))
         val interpreted=StageOverrideValues.interpretation(value,draft.baseMode,draft.inversionMode)
         value.clear();value.putAll(interpreted)
         value.remove(OutputOrientation.KEY);ScanDelivery.keys.forEach(value::remove)
@@ -828,7 +1025,55 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         val manualColor=includeAdjustments && draft.manual && draft.numbers["scan_saturation"]?.isNotBlank()==true
         val adjusted=if(style=="ready" && reference!=null) RollDirectReference.recommend(value,look,reference,includeAdjustments && draft.gain!=null,includeAdjustments && ("scan_saturation" in draft.overlay || manualColor)) else value to look
         val payload=(base-StageOverrideValues.interpretationKeys)-(if(includeOutput) setOf("scan_grid_long_edge") else emptySet())
-        return frozenRecipe(payload + ("scanner" to adjusted.first)+("look" to adjusted.second))
+        // A deliberate path change starts a new reading. Undo restores the
+        // original saved implementation from draft.base without mutating it.
+        val changedPath="capture_geometry" in draft.overlay || "film_optics" in draft.overlay ||
+            "reflection_lighting" in draft.overlay || "reflection_lights" in draft.overlay
+                || "emulsion_relief" in draft.overlay || "relief_height_um" in draft.overlay
+        val runtime=if(includeAdjustments && changedPath) payload-PhoneScanModels.OPTION else payload
+        val stock=if(editor) scanSourceFilm ?: section(base,"film") else section(sourceBase,"film")
+        if (com.filmfoundry.interchange.SpecialStockPairs.paper(stock)) {
+            val paper = adjusted.first + mapOf("capture_geometry" to "reflection","film_optics" to "effective",
+                "reflection_lighting" to if(adjusted.first["reflection_lighting"]=="diffuse") "diffuse" else "directional",
+                "emulsion_relief" to false,"invert_transmission" to false,"remove_base_mask" to false)
+            return frozenRecipe((runtime-PhoneScanModels.OPTION) + ("scanner" to paper) + ("look" to adjusted.second))
+        }
+        return frozenRecipe(runtime + ("scanner" to adjusted.first)+("look" to adjusted.second))
+    }
+    private fun editFixedLevels() {
+        runCatching {
+            val scanner=section(editingObservation(scanBase ?: current(),fallbackScanner),"scanner")
+            val range=scanner["scan_fixed_range"] as? List<*>
+            val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL }
+            shell.note(panel,"输入 0 到 1 的亮度，或按 R、G、B 顺序输入三个数，用逗号分隔。白位须高于黑位。",
+                "Enter one luminance value or three comma-separated RGB values from 0 to 1. White must exceed black.")
+            fun entry(index: Int,label: String)=EditText(activity).apply {
+                setSingleLine()
+                val v=range?.getOrNull(index) ?: index
+                setText(if(v is List<*>) v.joinToString(", ") else v.toString())
+                shell.field(panel,this,label)
+            }
+            val black=entry(0,copy("黑位","Black"));val white=entry(1,copy("白位","White"))
+            fun parse(field: EditText): Any {
+                val items=field.text.toString().trim().split(Regex("[,，\\s]+")).map { it.toDouble() }
+                return items.singleOrNull() ?: items
+            }
+            val dialog=android.app.AlertDialog.Builder(activity).setTitle(copy("固定黑白位","Fixed levels"))
+                .setView(ScrollView(activity).apply { addView(panel) })
+                .setNegativeButton(copy("取消","Cancel"),null).setPositiveButton(copy("应用","Apply"),null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    runCatching {
+                        val rangeValue=listOf(parse(black),parse(white))
+                        RecipeDrafts.scanner(mapOf("scan_fixed_range" to rangeValue))
+                        scanEdit { scannerOverlay=scannerOverlay+("scan_fixed_range" to rangeValue) }
+                        dialog.dismiss()
+                    }.onFailure { white.error=copy("两行须同时为一个数或三个数，逐项满足 0 ≤ 黑位 < 白位 ≤ 1",
+                        "Enter one or three values on each line with 0 ≤ black < white ≤ 1") }
+                }
+            }
+            shell.decorate(panel);dialog.show()
+        }.onFailure { Toast.makeText(activity,it.message,Toast.LENGTH_LONG).show() }
     }
     private fun refreshSimple() {
         scannerStyle.text=if(finish.selectedItemPosition==3 && scanner.adapter!=null)
@@ -845,6 +1090,21 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         updateScanInformation()
     }
     fun reflectInterpretation(metadata: Map<String,Any?>) {
+        fun rgb(value: Any?)=(value as? List<*>)?.joinToString("  ") { "%.4f".format(java.util.Locale.ROOT,(it as Number).toDouble()) }
+        val blank=rgb(metadata["same_exposure_blank_rgb"])
+        val anchor=rgb(metadata["base_anchor_rgb"])
+        sensorInfo.text=if(blank==null) "" else buildString {
+            append(copy("同曝光空白 RGB　","Same-exposure blank RGB  "));append(blank)
+            if(anchor!=null) { append(copy("\n校色片底 RGB　","\nBalance reference RGB  "));append(anchor) }
+            val high=(metadata["scanner_saturation_fraction"] as? Number)?.toDouble() ?: 0.0
+            val low=(metadata["scanner_floor_fraction"] as? Number)?.toDouble() ?: 0.0
+            append(copy("\n预览削顶 ","\nPreview clipping "));append("%.2f%%".format(high*100))
+            append(copy("　触底 ","  Floor "));append("%.2f%%".format(low*100))
+            when((metadata["emulsion_relief"] as? Map<*,*>)?.get("height_source")) {
+                "developed_geometry" -> append(copy("\n浮雕来源 · 冲洗干层","\nRelief · Recorded dry layer"))
+                "net_density_proxy" -> append(copy("\n浮雕来源 · 材料与净密度估算","\nRelief · Stock and net density estimate"))
+            }
+        }
         lastInterpretation=(metadata["remove_base_mask"]==true) to (metadata["invert_transmission"]==true)
         val defaults=metadata["interpretation_defaults"] as? Map<*,*>
         interpretationDefaults=if(defaults?.get("remove_base_mask") is Boolean && defaults["invert_transmission"] is Boolean)
@@ -862,7 +1122,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             if(baseMode.selectedItemPosition==0 && inversionMode.selectedItemPosition==0) copy("已按最终底片自动匹配","Matched to the final film") else copy("手动调整 · 恢复自动可重新匹配底片","Manual override · restore automatic matching to follow the film")
     }
     fun bindScanSource(resultId: String,opticalPath: String,width: Int?=null,height: Int?=null) {
-        if(sourceId!=resultId || sourcePath!=opticalPath) { sourceId=resultId;sourcePath=opticalPath;sourceSize=null;lastInterpretation=null;interpretationDefaults=null;baseMode.setSelection(0);inversionMode.setSelection(0);showScanHistogram(null,false);histogramNeedsRefresh() }
+        if(sourceId!=resultId || sourcePath!=opticalPath) { sensorInfo.text="";sourceId=resultId;sourcePath=opticalPath;sourceSize=null;lastInterpretation=null;interpretationDefaults=null;baseMode.setSelection(0);inversionMode.setSelection(0);showScanHistogram(null,false);histogramNeedsRefresh() }
         if(width!=null && height!=null) sourceSize=width to height
         updateScanInformation()
     }
@@ -886,7 +1146,7 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
             val baseline=editingObservation(recipe,fallbackScanner,includeOutput=false,includeAdjustments=false)
             val changes=ScanStyleChanges.between(baseline,effective)
             val names=changes.map { when(it) {
-                ScanStyleChanges.Kind.BRIGHTNESS->copy("增益","gain")
+                ScanStyleChanges.Kind.BRIGHTNESS->copy("成片曝光","print exposure")
                 ScanStyleChanges.Kind.CONTRAST->copy("对比度","contrast")
                 ScanStyleChanges.Kind.COLOR->copy("色彩","color")
                 ScanStyleChanges.Kind.CURVES->copy("曲线","curves")
@@ -907,7 +1167,31 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     private fun refreshTouchNumbers(recipe: Map<String,Any?>?=null) {
         val values=recipe ?: runCatching { editingObservation(scanBase ?: current(),fallbackScanner,includeOutput=false) }.getOrDefault(emptyMap())
         val effective=section(values,"scanner")
-        val defaults=LightTableSettings().toRecipe()+ScannerInterpretation().toRecipe()+mapOf("scan_saturation" to 1.0,"print_contrast" to 1.0)
+        refreshLightPath(values+effective)
+        val lamp=LightTableSettings().toRecipe()
+        fun inherited(key: String)=effective[key] ?: values[key] ?: lamp.getValue(key)
+        val paper=com.filmfoundry.interchange.SpecialStockPairs.paper(scanSourceFilm ?: section(values,"film"))
+        val frontEv=when {
+            paper -> 0.0
+            PhoneScanModels.relief(values) && !PhoneScanModels.free(values) ->
+                runCatching { ObservationImplementation.reliefLampEv(values) }
+                    .getOrNull() ?: inherited("transmission_light_ev")
+            else -> inherited("transmission_light_ev")
+        }
+        val defaults=lamp+ScannerInterpretation().toRecipe()+mapOf(
+            "reflection_light_ev" to frontEv,
+            "reflection_light_temperature_k" to if(paper) 6500.0 else inherited("transmission_light_temperature_k"),
+            "reflection_light_angle" to 0.0,"reflection_view_angle" to 0.0,
+            "slab_refractive_index" to 1.5,"transmission_cone_deg" to 0.0,"slab_backing_reflectance" to 1.0,
+            "scan_saturation" to 1.0,"print_contrast" to 1.0,"sensor_gain_ev" to 0.0,"dark_signal" to 0.0,
+            "stray_light_fraction" to 0.0,"stray_light_radius_px" to 8,"readout_bits" to 0)
+        val fixed=effective["scan_fixed_range"] as? List<*>
+        rangeInfo.text=when {
+            fixed==null -> copy("逐帧百分位","Per-frame percentiles")
+            effective["scan_normalize"]==false || (effective["scan_normalize_strength"] as? Number)?.toDouble()==0.0 ->
+                copy("固定黑白位已保存，归一化未生效","Fixed levels saved, normalization inactive")
+            else -> copy("固定黑白位 · 百分位暂停　","Fixed levels · percentiles inactive  ")+fixed.joinToString(" → ")
+        }
         touchNumbers.forEach { (key,control)->
             val actual=if(key=="print_contrast") section(values,"look")[key] else effective[key] ?: values[key]
             val number=(actual as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: (defaults.getValue(key) as Number).toDouble()
@@ -918,16 +1202,18 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         }
     }
     private fun updateScannerCapabilities() {
+        sensorInfo.text=""
         runCatching { editingObservation(scanBase ?: current(),fallbackScanner).let { it to PhoneRecipeCapabilities.inspect(it,PhoneRecipeCapabilities.Stage.SCAN) } }.onSuccess { (values,report) ->
             scannerCapability.text=capabilityText(shell,report)
-            scannerCapability.visibility=if(report.warnings.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+            scannerCapability.visibility=if(report.warnings.isEmpty()) android.view.View.INVISIBLE else android.view.View.VISIBLE
             refreshTouchNumbers(values)
         }
     }
     fun bindScanner(fallback: Map<String,Any?>) { fallbackScanner=fallback;refreshSimple();updateScannerCapabilities() }
     fun useLoadedPairing() {
         clearScanSessions()
-        preferLoadedRecipe=true
+        preferLoadedProcess=true
+        preferLoadedScanner=true
         baseMode.setSelection(0);inversionMode.setSelection(0)
         scannerOverlay=emptyMap();manual.isChecked=false;finish.setSelection(3);scanner.setSelection(0)
         selectedProcessKey="current";clearProcessOverrides()
@@ -967,14 +1253,33 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
         if(savedDraft!=null) restoreScanDraft(savedDraft) else refreshSimple()
         } finally { reloadingCatalog=false }
     }
+    fun choosePhoneScanner() {
+        if (scanBusy) return
+        val choices = visibleScanners.filter { item ->
+            unsupportedSettings(item.recipe, PhoneRecipeCapabilities.Stage.SCAN).isEmpty()
+        }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(copy("更换扫描预设，保留原码", "Change scanner and keep the original code"))
+            .setItems(choices.map { copy(it.labelZh, it.labelEn) }.toTypedArray()) { _, index ->
+                if (!scanBusy) {
+                    clearScanSessions()
+                    restoreScanDraft(scanDraft().copy(style=3, scannerKey="builtin:"+choices[index].id,
+                        overlay=emptyMap(), gain=null, manual=false, numbers=emptyMap(), curveDraft=null,
+                        baseMode=0, inversionMode=0))
+                    save()
+                    onObservationChanged()
+                }
+            }.setNegativeButton(copy("取消", "Cancel"), null).show()
+    }
     fun useSharedRecipe(base: Map<String,Any?>, process: Boolean = true, scan: Boolean = true) {
         if (process) {
-            preferLoadedRecipe=false
+            preferLoadedProcess=false
             clearProcessOverrides();maskBleach.isChecked=false;incidents.reset()
             selectedProcessKey="current"
         }
         if (scan) {
             clearScanSessions()
+            preferLoadedScanner=false
             val imported = section(base, "scanner")
             fun choice(key: String) = when (imported[key]) { true -> 1; false -> 2; else -> 0 }
             inversionMode.setSelection(choice("invert_transmission"))
@@ -988,21 +1293,26 @@ class StageRecipeControls(private val activity: ComponentActivity,private val sh
     }
     fun save() {
         prefs.edit().putBoolean("mask_bleach_extra",maskBleach.isChecked).putBoolean("mask_bleach_override",maskBleachOverride).putInt("mask_bleach_strength",maskStrength.progress).apply()
-        prefs.edit().putString("process_overlay",if(processOverlay.isEmpty()) "" else RecipeShareCodec.encode(mapOf("develop" to processOverlay))).apply()
-        val processEdit=prefs.edit().putBoolean("prefer_loaded_recipe",preferLoadedRecipe).putString("time",time.text.toString()).putBoolean("cross",cross.isChecked).putBoolean("chemistry_override",chemistryOverride.isChecked)
-            .putString("incident_overrides",RecipeShareCodec.encode(mapOf("develop" to incidents.snapshot())))
+        val processEdit=prefs.edit().putBoolean("prefer_loaded_recipe",preferLoadedProcess).putBoolean("prefer_loaded_scanner",preferLoadedScanner)
+            .putString("time",time.text.toString()).putBoolean("cross",cross.isChecked).putBoolean("chemistry_override",chemistryOverride.isChecked)
             .putString("process_key",selectedProcessKey)
+        recovery.write("process_overlay",if(processOverlay.isEmpty()) "" else RecipeShareCodec.encode(mapOf("develop" to processOverlay)),
+            processOverlay.isNotEmpty()) { k,v -> processEdit.putString(k,v) }
+        val snapshot=incidents.snapshot()
+        recovery.write("incident_overrides", RecipeShareCodec.encode(mapOf("develop" to snapshot)),
+            snapshot != initialIncidents) { k,v -> processEdit.putString(k,v) }
         // A photo's scratch edits never become the default for another photo or an automatic development scan.
         if(scanHistory!=null) { processEdit.apply();return }
         val edit=processEdit.putString("grid",grid.text.toString())
             .putString("finish_style",PhoneFinishRecipes.styles.getOrElse(finish.selectedItemPosition) { "ready" }).putInt("print_brightness",brightness.progress-40)
             .putBoolean("print_brightness_override",brightnessOverride)
-            .putString("incident_overrides",RecipeShareCodec.encode(mapOf("develop" to incidents.snapshot())))
-            .putString("scanner_overlay",RecipeShareCodec.encode(mapOf("scanner" to scannerOverlay))).putString("scanner_key",scannerKey())
+            .putString("scanner_key",scannerKey())
             .putString("process_key",selectedProcessKey).putBoolean("expert",scanAdvancedOpen).putBoolean("auto_preview",auto.isChecked)
             .putString("output_format",delivery.format).putInt("output_bits",delivery.bits).putInt("jpeg_quality",delivery.jpegQuality)
             .putInt("scanner",scanner.selectedItemPosition).putInt("output_rotation_degrees",rotationDegrees)
             .putBoolean("manual",manual.isChecked).putInt("inversion_mode",inversionMode.selectedItemPosition).putInt("base_mode",baseMode.selectedItemPosition).putBoolean("normalize",normalize.isChecked)
+        recovery.write("scanner_overlay",RecipeShareCodec.encode(mapOf("scanner" to scannerOverlay)),
+            scannerOverlay.isNotEmpty()) { k,v -> edit.putString(k,v) }
         numbers.forEach { (key,value)->edit.putString(key,value.first.text.toString()) };edit.apply()
     }
 }

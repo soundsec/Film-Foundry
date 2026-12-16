@@ -37,10 +37,11 @@ def _rgb1024(long_edge):
 
 @lru_cache(maxsize=12)
 def _target(kind, long_edge):
-    if kind == 'astronaut':
+    # Older workspaces can refer to the previous sample by its original key.
+    if kind in ('fruit', 'astronaut'):
         from pathlib import Path
         from PIL import Image
-        with Image.open(Path(__file__).resolve().parents[1]/'assets'/'astronaut.png') as photo:
+        with Image.open(Path(__file__).resolve().parents[1]/'assets'/'selection_fruit.jpg') as photo:
             photo.thumbnail((long_edge,long_edge),Image.Resampling.LANCZOS)
             return np.asarray(photo.convert('RGB'), dtype=np.float32) / 255.
     if kind not in TARGETS:
@@ -88,4 +89,5 @@ def diagnostic_target(kind='color24', *, long_edge=480):
 
 
 def target_identity(kind, long_edge):
-    return ('diagnostic_target', TARGET_VERSION, kind, int(long_edge))
+    photo = kind in ('fruit', 'astronaut')
+    return ('diagnostic_target', TARGET_VERSION, 'fruit' if photo else kind, int(long_edge))

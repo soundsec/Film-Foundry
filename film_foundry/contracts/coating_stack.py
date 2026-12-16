@@ -1,6 +1,7 @@
 """Front-to-support coating order and quantities in units of one stock record."""
 from copy import deepcopy
 from math import isfinite
+import re
 
 MODEL = "ordered_coatings_v1"
 RECORDS = ("R", "G", "B")
@@ -20,10 +21,15 @@ def _rgb(value, name):
 
 def validate_non_imaging(spec):
     vectors = ("silver_density_rgb", "salt_density_rgb", "permanent_density_rgb")
-    if not isinstance(spec, dict) or set(spec) != {"initial_silver", *vectors}:
+    if not isinstance(spec, dict) or set(spec) - {"deposition_pore"} != {"initial_silver", *vectors}:
         raise ValueError("Non-imaging layer needs initial silver and the three optical coefficients")
-    return {"initial_silver": _number(spec["initial_silver"], "initial_silver", 0., 32.),
-            **{key: _rgb(spec[key], key) for key in vectors}}
+    result = {"initial_silver": _number(spec["initial_silver"], "initial_silver", 0., 32.),
+              **{key: _rgb(spec[key], key) for key in vectors}}
+    if "deposition_pore" in spec:
+        if not isinstance(spec["deposition_pore"], str) or not spec["deposition_pore"].strip():
+            raise ValueError("A deposition surface needs an adjacent emulsion ID")
+        result["deposition_pore"] = spec["deposition_pore"]
+    return result
 
 
 def validate_stack(stack):
@@ -40,6 +46,7 @@ def validate_stack(stack):
         raise ValueError("Unknown exposure basis for film coatings")
     rows = []
     ids = set()
+    dye_absorption = {}
     for raw in stack["layers"]:
         if not isinstance(raw, dict):
             raise ValueError("Invalid coating row")
@@ -49,6 +56,18 @@ def validate_stack(stack):
         ids.add(key)
         kind = raw.get("kind")
         row = dict(id=key, kind=kind, density_rgb=_rgb(raw.get("density_rgb", [0., 0., 0.]), "density_rgb"))
+        if "bleach_donor_to" in raw or "bleach_transmission" in raw:
+            if basis != "physical" or stack.get("mode", "ordered") != "ordered":
+                raise ValueError("Interlayer dye bleaching requires ordered physical coatings")
+        if "bleach_donor_to" in raw:
+            if (kind != "emulsion" and not (kind == "filter" and "non_imaging" in raw)
+                    or raw["bleach_donor_to"] not in ("next", "previous")):
+                raise ValueError("A silver-bearing donor must point to the next or previous emulsion")
+            row["bleach_donor_to"] = raw["bleach_donor_to"]
+        if "bleach_transmission" in raw:
+            if kind != "filter":
+                raise ValueError("Bleach transmission requires a filter or spacer layer")
+            row["bleach_transmission"] = _number(raw["bleach_transmission"], "bleach_transmission", 0., 1.)
         if "non_imaging" in raw:
             spec = raw["non_imaging"]
             if kind != "filter" or basis != "physical" or not isinstance(spec, dict):
@@ -70,6 +89,22 @@ def validate_stack(stack):
                 row["sensitivity_rgb"] = _rgb(raw["sensitivity_rgb"], "sensitivity_rgb")
             if "iodide_mole_fraction" in raw:
                 row["iodide_mole_fraction"] = _number(raw["iodide_mole_fraction"], "iodide_mole_fraction", 0., 1.)
+            if "dissolution_factor" in raw:
+                row["dissolution_factor"] = _number(raw["dissolution_factor"], "dissolution_factor", 0., 1.)
+            if "preloaded_dyes" in raw:
+                dyes = raw["preloaded_dyes"]
+                if basis != "physical" or not isinstance(dyes, dict) or not dyes:
+                    raise ValueError("Preloaded dyes require a physical emulsion and named dye supplies")
+                row["preloaded_dyes"] = {}
+                for name, supply in dyes.items():
+                    if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name)
+                            or not isinstance(supply, dict) or set(supply) != {"equivalents_per_unit", "density_rgb"}):
+                        raise ValueError("A preloaded dye needs an ID, a coating concentration and unit RGB absorption")
+                    rgb = _rgb(supply["density_rgb"], "preloaded dye absorption")
+                    if dye_absorption.setdefault(name, rgb) != rgb:
+                        raise ValueError("Conflicting absorption for one preloaded dye")
+                    concentration = _number(supply["equivalents_per_unit"], "dye equivalents per coating unit", 0., 32.)
+                    row["preloaded_dyes"][name] = dict(equivalents_per_unit=concentration, density_rgb=rgb)
             if "masking_coupler" in raw:
                 spec = raw["masking_coupler"]
                 if basis != "physical" or not isinstance(spec, dict) or set(spec) != {"fraction", "density_rgb"}:
@@ -90,6 +125,11 @@ def validate_stack(stack):
         elif kind == "support":
             if basis != "physical" or any(row["density_rgb"]) or any(r["kind"] == "support" for r in rows):
                 raise ValueError("Place one stock support in the physical path; its density comes from the material")
+            if "reflectance_rgb" in raw:
+                rgb = _rgb(raw["reflectance_rgb"], "support reflectance")
+                if max(rgb) > 1.:
+                    raise ValueError("Support reflectance must be between zero and one")
+                row["reflectance_rgb"] = rgb
         elif kind != "filter":
             raise ValueError("Unknown coating kind")
         if "spectrum" in raw:
@@ -110,9 +150,20 @@ def validate_stack(stack):
     if not any(row["kind"] == "emulsion" for row in rows):
         raise ValueError("The stack needs at least one photosensitive coating")
     last_receptor = max(i for i, row in enumerate(rows) if row["kind"] == "emulsion")
+    if any("reflectance_rgb" in row for row in rows[:-1]):
+        raise ValueError("The opaque reflector must terminate the coating stack")
     if any(row.get("rear_return_absorber") for row in rows[:last_receptor]):
         raise ValueError("Place rear-return filters behind all photosensitive coatings")
     result = dict(model=MODEL, layers=rows)
+    for pos, row in enumerate(rows):
+        pore = row.get("non_imaging", {}).get("deposition_pore")
+        if pore is not None and (stack.get("mode", "ordered") != "ordered" or not any(
+                rows[i]["kind"] == "emulsion" and rows[i]["id"] == pore
+                for i in (pos-1, pos+1) if 0 <= i < len(rows))):
+            raise ValueError("A deposition pore must belong to an immediately adjacent ordered emulsion")
+    if any("dissolution_factor" in row for row in rows) and (basis != "physical" or stack.get("mode", "ordered") != "ordered"):
+        raise ValueError("Layer dissolution requires ordered physical emulsions")
+    bleach_transfer_paths(result)
     if "mode" in stack:
         result["mode"] = stack["mode"]
     if stack.get("independent_grain"):
@@ -138,12 +189,48 @@ def validate_curve(points):
     return curve
 
 
+def bleach_transfer_paths(stack):
+    """Directed contact with the nearest emulsion. Unspecified spacers break direct contact."""
+    layers = (stack or {}).get("layers", ())
+    if not any("bleach_donor_to" in row for row in layers):
+        return ()
+    emulsion = {}
+    passive = {}
+    for pos, row in enumerate(layers):
+        if row["kind"] == "emulsion":
+            emulsion[pos] = len(emulsion)
+        elif "non_imaging" in row:
+            passive[pos] = len(passive)
+    paths = []
+    for pos, row in enumerate(layers):
+        direction = row.get("bleach_donor_to")
+        if direction is None:
+            continue
+        stride = 1 if direction == "next" else -1
+        transmission = 1.
+        for target in range(pos + stride, len(layers) if stride > 0 else -1, stride):
+            if target in emulsion:
+                break
+            spacer = layers[target]
+            if spacer["kind"] == "support":
+                raise ValueError("An interlayer bleach contact cannot cross the support")
+            transmission *= spacer.get("bleach_transmission", 0.)
+        else:
+            raise ValueError("Bleach donor has no receiving emulsion on the selected side")
+        is_passive = pos in passive
+        donor = passive[pos] if is_passive else emulsion[pos]
+        paths.append((is_passive, donor, emulsion[target], transmission))
+    return paths
+
+
 def has_layer_separation(stack, *, silver_only=False):
     """Inspect validated rows, independent of the selected execution mode."""
     if not stack:
         return False
     layers = stack["layers"]
-    if has_masking_couplers(stack) or any("non_imaging" in row for row in layers):
+    if support_reflectance(stack) is not None:
+        return True
+    if has_masking_couplers(stack) or any("non_imaging" in row or "preloaded_dyes" in row or "bleach_donor_to" in row or "dissolution_factor" in row for row in layers):
         return True
     if any(row["kind"] == "filter" and (any(row.get("density_rgb", ())) or
            any(v < 1 for _, v in row.get("spectrum", ()))) for row in layers):
@@ -163,8 +250,26 @@ def has_layer_separation(stack, *, silver_only=False):
     return len(responses) > 1
 
 
+def support_reflectance(stack):
+    if stack and stack["layers"]:
+        return stack["layers"][-1].get("reflectance_rgb")
+    return None
+
+
 def has_masking_couplers(stack):
     return bool(stack and any("masking_coupler" in row for row in stack["layers"]))
+
+
+def preloaded_dye_inventory(stack):
+    """Unit absorption and initial equivalents per pixel in physical emulsion order."""
+    rows = [row for row in (stack or {}).get("layers", ()) if row["kind"] == "emulsion"]
+    inventory = {}
+    for i, row in enumerate(rows):
+        for key, supply in row.get("preloaded_dyes", {}).items():
+            if key not in inventory:
+                inventory[key] = (tuple(supply["density_rgb"]), [0.] * len(rows))
+            inventory[key][1][i] = row.get("amount", 1.) * supply["equivalents_per_unit"]
+    return inventory
 
 
 def split_emulsion(layers, index):

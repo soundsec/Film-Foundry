@@ -1,6 +1,7 @@
 """Coupling, optical readout and removal of externally supplied image dyes."""
 import numpy as np
 from .substances import ProfileDye
+from .layer_math import sum_layers
 
 
 def couple_from_bath(state, converted_silver, step, compatibility, changes, *, oxidation_balance=False):
@@ -10,7 +11,7 @@ def couple_from_bath(state, converted_silver, step, compatibility, changes, *, o
     if step.dye_coupling_ratio is not None or compatibility.dye_coupling != 1.:
         ratio = np.asarray(step.dye_coupling_ratio or 1., np.float32) * max(compatibility.dye_coupling, 0.)
         demand_by_layer = converted_silver * ratio
-    demand = demand_by_layer.sum(axis=-1, keepdims=True, dtype=np.float64)
+    demand = sum_layers(demand_by_layer, keepdims=True, dtype=np.float64)
     capacity = source.equivalents_per_pixel
     fraction = np.minimum(demand, capacity)
     # Zero-demand sites already contain zero. Reuse the aliquot buffer.
@@ -48,7 +49,7 @@ def product_density(pools, absorption):
         return None
     density = None
     for key, layers in pools.items():
-        contribution = layers.sum(axis=-1, keepdims=True) * np.asarray(absorption[key], np.float32)
+        contribution = sum_layers(layers, dtype=layers.dtype, keepdims=True) * np.asarray(absorption[key], np.float32)
         if density is None:
             density = contribution
         else:

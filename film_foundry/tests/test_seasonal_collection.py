@@ -63,6 +63,29 @@ def test_hidden_in_all_catalogs_then_official_and_direct_sharing_always_works(tm
     assert scans.isdisjoint(scan_editor.scanner_preset_names())
 
 
+def test_seasonal_stocks_use_common_processing_and_observation(tmp_path, monkeypatch):
+    from film_foundry.app.preset_pairing import recommended_scanner
+    from film_foundry.app.selection_preview import SelectionPreviewSession
+    monkeypatch.setenv("FILM_FOUNDRY_SEASONAL_STATE", str(tmp_path/"unlock.json"))
+    session = SelectionPreviewSession(bank="film")
+    baseline = {}
+    relief = {}
+    for entry in seasons.definition()["entries"]:
+        key = entry["material_id"]
+        polarity = entry["polarity"]
+        cfg = session.film_config({"key": key})
+        target = "neutral_scan" if polarity == "negative" else "positive_transparency_scan"
+        assert recommended_scanner(key, cfg) == target
+        common = (asdict(cfg.chemistry), asdict(cfg.scanner), asdict(cfg.look))
+        assert baseline.setdefault(polarity, common) == common
+        assert cfg.film.relief_response is not None
+        relief.setdefault(entry["season"], {})[polarity] = cfg.film.relief_response["retention"]
+    assert set(baseline) == {"negative", "positive"}
+    assert len(relief) == 4
+    assert all(pair["negative"] < pair["positive"] for pair in relief.values())
+    assert not seasons.is_unlocked()
+
+
 def test_desktop_unlock_and_material_selection_preserve_scan_style(tmp_path,monkeypatch):
     monkeypatch.setenv("FILM_FOUNDRY_SEASONAL_STATE",str(tmp_path/"unlock.json"))
     monkeypatch.setenv("FILM_FOUNDRY_CAMERA_SETTINGS",str(tmp_path/"camera.json"))

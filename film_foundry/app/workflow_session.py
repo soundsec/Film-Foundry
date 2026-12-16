@@ -114,7 +114,8 @@ class WorkflowSession:
             state, metadata = load_exposed_latent(path)
             shape = state.halide.shape
         else:
-            state = workflow.load_developed_medium(path)
+            # A retained handle can subsequently be observed with a different lamp.
+            state = workflow.load_developed_medium(path, include_relief=True)
             metadata, shape = state.metadata, state.frame_shape
         if file_revision(path) != revision:
             raise OSError(f"Source changed while reading: {path}")

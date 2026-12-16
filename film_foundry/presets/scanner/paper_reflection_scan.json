@@ -1,0 +1,23 @@
+{
+  "scanner": {
+    "interpretation_mode": "positive",
+    "interpreter_key": "reflective_scan",
+    "input_polarity": "positive",
+    "output_polarity": "positive",
+    "target_medium_process": "positive",
+    "scan_method": "reflection",
+    "remove_base_mask": false,
+    "invert_transmission": false,
+    "scanner_light_color": [1, 1, 1],
+    "positive_scan_color_control_strength": 1,
+    "print_gamma": 1,
+    "scan_saturation": 1,
+    "projection_white_softness": 0,
+    "projection_black_adaptation": 0,
+    "scan_normalize": false
+  },
+  "look": {
+    "print_contrast": 1,
+    "print_exposure_ev": 0
+  }
+}

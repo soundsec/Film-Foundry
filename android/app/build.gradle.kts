@@ -14,6 +14,8 @@ require(releaseCredentials.all { it == null } || releaseCredentials.all { !it.is
     "Set all four FILM_RELEASE_* signing variables, or leave all unset."
 }
 
+val noticeAssets = rootProject.file("../third_party_licenses/android/assets")
+
 android {
     namespace = "com.filmfoundry.mobile"
     compileSdk = 37
@@ -22,8 +24,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Keep a monotonically increasing build code; signature identity also governs upgrades.
-        versionCode = 38
-        versionName = "0.2.1"
+        versionCode = 39
+        versionName = "0.2.2"
         testInstrumentationRunner = "com.filmfoundry.automation.DeviceTestRunner"
     }
     compileOptions {
@@ -62,7 +64,19 @@ android {
         }
     }
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
-    sourceSets.getByName("main").assets.srcDir("../../third_party_licenses/android/assets")
+    sourceSets.getByName("main").assets.srcDir(noticeAssets)
+}
+
+val verifyAndroidNotices = tasks.register("verifyAndroidNotices") {
+    val notices = noticeAssets.resolve("third_party_notices.txt")
+    doLast {
+        check(notices.isFile && notices.length() > 0) {
+            "Missing or empty Android notices. Restore the full source tree or run tools/collect_runtime_notices.py.\n$notices"
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(verifyAndroidNotices)
 }
 
 tasks.register("requireReleaseSigning") {

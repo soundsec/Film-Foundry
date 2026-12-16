@@ -116,6 +116,14 @@ def _validate_numeric_config_group(group: str, values: dict[str, object]) -> Non
             from film_foundry.contracts.optical_evidence import validate_evidence
             validate_evidence(value)
             continue
+        if group == "scanner" and key == "reflection_lights":
+            # Structured lamp fields are checked by validate_reflection_angles.
+            continue
+        if group == "develop" and key == "form_emulsion_geometry" and type(value) is not bool:
+            raise ValueError("form_emulsion_geometry must be boolean")
+        if group == "develop" and key == "emulsion_dry_s":
+            if type(value) not in (float, int) or not 0 <= value <= 86400:
+                raise ValueError("emulsion_dry_s must be in 0–86400")
         if group == 'develop' and key == 'formation_history_model':
             from film_foundry.contracts.formation_history import validate_model
             validate_model(value); continue
@@ -724,10 +732,25 @@ def _validate_developed_medium_state(medium: DevelopedNegative) -> None:
 
 def _validate_scan_runtime(config: DarkroomConfig) -> None:
     """Reject malformed scan settings before they can create silent NaN output."""
+    if config.scanner.capture_geometry not in ("auto", "transmission", "reflection"):
+        raise ValueError("Unknown scan capture geometry")
+    from .scanner import validate_reflection_angles
+    from .scan_sensor import validate_sensor
+    from .scan_slab import validate_film_optics
+    from film_foundry.model.config import normalize_display_range
+    normalize_display_range(config.scanner.scan_fixed_range)
+    validate_reflection_angles(config.scanner)
+    validate_sensor(config.scanner)
+    validate_film_optics(config.scanner)
+    role = config.scanner.material_role
+    if role is not None and (not isinstance(role, str) or not role.strip()):
+        raise ValueError("A material scan role must be a nonempty string")
     from film_foundry.contracts.scan_framing import rectangle, straighten_angle, base_reference_rgb
     rectangle(config.scanner.crop_rect)
     rectangle(config.scanner.base_sample_rect)
     base_reference_rgb(config.scanner.base_reference_rgb)
+    if config.scanner.base_reference_space not in ("recorded_rgb", "linear_sensor"):
+        raise ValueError("Unknown scanner base reference space")
     straighten_angle(config.scanner.straighten_degrees)
     normalize_color_mixer(config.scanner.color_mixer)
     if config.scanner.spectral_observation_profile is not None:
@@ -771,6 +794,7 @@ def _validate_scan_runtime(config: DarkroomConfig) -> None:
             {
                 "negative_inversion",
                 "positive_transparency",
+                "reflection",
                 "direct_transmission",
                 "legacy_density_mapping",
             },

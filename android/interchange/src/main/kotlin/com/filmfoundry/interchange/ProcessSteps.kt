@@ -2,6 +2,18 @@ package com.filmfoundry.interchange
 
 /** Shared process vocabulary; formulas and runtime stay independent on desktop and phone. */
 object ProcessSteps {
+    internal val desktopActions = setOf("silver_dye_bleach", "rehalogenate_and_bleach_dye", "condition_silver")
+
+    /** The transfer vocabulary can be wider than the actions implemented by the phone kernel. */
+    fun requiresDesktop(recipe: Map<*, *>): Boolean = recipe["coating_program"] != null ||
+        listOf("process_steps", "bath_overrides").any { field ->
+            (recipe[field] as? List<*>)?.any { row ->
+                val step = row as? Map<*, *>
+                val solution = step?.get("solution") as? Map<*, *>
+                step?.get("action") in desktopActions || solution?.get("action") in desktopActions ||
+                    solution?.get("reagent") == "iodizing_dye_bleach"
+            } == true
+        }
     val actions=listOf("develop_silver","develop_color","activate_remaining_halide","bleach_silver","fix_halide","remove_silver","destroy_dye","bleach_mask_dye","remove_auxiliary")
     val programs=listOf("auto","bw_negative","color_negative","color_negative_bleach_bypass","bw_reversal","color_reversal","custom")
     val developers=listOf("standard","fine_grain","compensating","high_acutance","high_contrast","push","exhausted","monobath")
@@ -23,24 +35,31 @@ object ProcessSteps {
         val minutes=(value["time_min"] as? Number)?.toDouble()
         require(seconds==null || minutes==null || seconds<=minutes*60.0) { "agitation time exceeds bath duration" }
     }
-    fun read(raw: Any?): List<Map<String,Any?>>? {
+    fun read(raw: Any?): List<Map<String,Any?>>? = readSteps(raw, shared = false)
+    private fun readSteps(raw: Any?, shared: Boolean): List<Map<String,Any?>>? {
         if(raw==null) return null
         val rows=raw as? List<*> ?: error("process_steps must be a list")
         require(rows.size in 1..32) { "use 1–32 process steps" }
         return rows.map { row ->
             val map=(row as? Map<*,*>)?.entries?.associate { it.key.toString() to it.value } ?: error("process step must be an object")
             require(map.keys.all { it in ranges || it in listOf("action","label","developer_type","fixer_type","solution","dye_destruction_basis") }) { "unknown process step field" }
-            require(map["action"] in actions) { "unknown process action" }
-            map["solution"]?.let { BathSolutionShare.read(it, map["action"]) }
+            val solution = map["solution"]?.let { BathSolutionShare.read(it, map["action"]) }
+            val action = if ("action" !in map && solution?.get("model") == "bath_solution_v4") solution["action"] else map["action"]
+            require(action in actions || shared && action in desktopActions) { "unknown process action" }
             if ("dye_destruction_basis" in map) require(map["action"] == "destroy_dye" && map["dye_destruction_basis"] in listOf("explicit", "compatibility"))
             map["label"]?.let { require(it is String && it.length<=80 && it.none(Char::isISOControl)) }
-            validateConditions(map);map
+            validateConditions(map)
+            if (solution != null) map + mapOf("action" to action, "solution" to solution) else map
         }
     }
     fun validate(recipe: Map<String,Any?>) {
+        require(!requiresDesktop(recipe)) { "此工艺需要在桌面冲洗 / This process requires desktop development" }
+        validateShared(recipe)
+    }
+    fun validateShared(recipe: Map<String,Any?>) {
         validateConditions(recipe)
         recipe["program_key"]?.let { require(it in programs) { "unknown program_key" } }
-        val steps=read(recipe["process_steps"])
+        val steps=readSteps(recipe["process_steps"], shared = true)
         require(recipe["program_key"]!="custom" || steps!=null) { "custom program needs process_steps" }
         steps?.forEach { validateConditions(recipe+it) }
         recipe["bath_overrides"]?.let { overrides ->

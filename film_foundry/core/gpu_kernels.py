@@ -58,7 +58,7 @@ KERNEL void smits_exposure(GLOBAL const float* src, GLOBAL const float* basis,
 
 LATENT_CURVE = r'''
 INLINE float latent_softplus(float x, float width) {
-    return log1pf(expf(fminf(fmaxf(x / width, -60.f), 60.f))) * width;
+    return log1pf(expf(fminf(x / width, 60.f))) * width;
 }
 KERNEL void latent_curve(GLOBAL const float* dose, GLOBAL const float* table,
  int layers, int channels, int count, GLOBAL float* dst) {
@@ -66,7 +66,7 @@ KERNEL void latent_curve(GLOBAL const float* dose, GLOBAL const float* table,
     if (p >= count) return;
     for (int c = 0; c < layers; ++c) {
         GLOBAL const float* t = table + 6*c;
-        float e = log10f(fmaxf(dose[p*channels+c], 1.e-6f));
+        float e = log10f(dose[p*channels+c]);
         float toe = latent_softplus(e-t[0], t[4]);
         float shoulder = latent_softplus(e-t[1], t[5]);
         dst[p*channels+c] = fminf(fmaxf((toe-shoulder)*t[2]/t[3], 0.f), 1.f);

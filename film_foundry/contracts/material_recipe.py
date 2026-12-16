@@ -18,15 +18,17 @@ def validate_recipe_status(value):
     return dict(value)
 
 
-def _json_value(value,depth=0):
-    if depth>8:raise ValueError('Recipe nesting is too deep')
+def _json_value(value,depth=0,limit=8):
+    if depth>limit:raise ValueError('Recipe nesting is too deep')
     if value is None or type(value) in (bool,str):return value
     if type(value) in (int,float):
         if not math.isfinite(value):raise ValueError('Recipe numbers must be finite')
         return value
-    if isinstance(value,(list,tuple)):return [_json_value(item,depth+1) for item in value]
+    if isinstance(value,(list,tuple)):return [_json_value(item,depth+1,limit) for item in value]
     if isinstance(value,dict) and all(isinstance(k,str) for k in value):
-        return {key:_json_value(item,depth+1) for key,item in value.items()}
+        # The stock artwork includes lamp footprints with nested polygon points.
+        return {key:_json_value(item,depth+1,10 if depth==1 and key=="artwork" else limit)
+                for key,item in value.items()}
     raise ValueError('Recipe parameters must be JSON values, not live arrays or objects')
 
 

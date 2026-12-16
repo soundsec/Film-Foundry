@@ -67,11 +67,12 @@ SCANNER_EDITOR_EN = {
     "外部 raw 片基估计 percentile（兜底）": "External Raw Base Estimate Percentile (fallback)",
     "负片通道重建矩阵": "Negative Channel Reconstruction Matrix",
     "负片通道曲线 RGB": "Negative Channel Gamma RGB",
-    "输出影调 / 滤色": "Output Tone / Filtration",
+    "扫描输出影调 / 调色": "Scan Output Tone / Color",
     "参考密度 RGB": "Reference Density RGB",
-    "打印反差倍率": "Print Contrast",
-    "打印曝光 EV": "Print Exposure EV",
-    "映射曲线": "Mapping Curve",
+    "扫描输出反差": "Scan Output Contrast",
+    "扫描输出曝光 EV": "Scan Output Exposure EV",
+    "输出伽马": "Output Gamma",
+    "输出影调曲线": "Output Tone Curve",
     "log 域滤色 shift RGB": "Log-Domain Color Shift RGB",
     "RGB 增益 bias": "RGB Gain Bias",
     "高光 / 饱和 / 黑白点": "Highlights / Saturation / Black and White Points",
@@ -334,31 +335,23 @@ class ScannerRenderEditor:
         row = self._section(controls, "透射解释 / 通道重建", row)
         compensation_check = ui.Toggle(
             controls,
-            text="启用反相后的蓝绿 / 扫描通道补偿",
+            text=local_text("沿用旧配方的通道补偿", "Use legacy channel compensation"),
             variable=self.negative_channel_compensation,
             command=self._refresh_curve,
         )
         compensation_check.grid(row=row, column=0, columnspan=4, sticky="w", pady=4)
         row += 1
-        row = self._slider(
-            controls,
-            "反相通道补偿强度",
-            "negative_channel_compensation_strength",
-            0.0,
-            1.0,
-            row,
-        )
         row = self._slider(controls, "外部 raw 片基估计 percentile（兜底）", "scan_base_percentile", 90.0, 100.0, row)
         row = self._matrix(controls, "negative_channel_matrix", "反相通道重建矩阵", -0.35, 1.50, row)
         row = self._vector(controls, "negative_channel_gamma", "反相通道曲线 RGB", 0.65, 1.45, row)
         row = self._slider(controls, "直接透射色彩控制强度", "positive_scan_color_control_strength", 0.0, 1.0, row)
 
-        row = self._section(controls, "输出影调 / 滤色", row)
+        row = self._section(controls, "扫描输出影调 / 调色", row)
         row = self._vector(controls, "print_reference_density", "反相参考密度 RGB", 0.60, 2.40, row)
-        row = self._slider(controls, "print gamma", "print_gamma", 0.45, 1.60, row)
-        row = self._slider(controls, "打印反差倍率", "print_contrast", 0.60, 1.80, row)
-        row = self._slider(controls, "打印曝光 EV", "print_exposure_ev", -2.0, 2.0, row)
-        row = self._combo(controls, "映射曲线", self.print_mapping_mode, ("printlike", "sigmoid"), row)
+        row = self._slider(controls, "输出伽马", "print_gamma", 0.45, 1.60, row)
+        row = self._slider(controls, "扫描输出反差", "print_contrast", 0.60, 1.80, row)
+        row = self._slider(controls, "扫描输出曝光 EV", "print_exposure_ev", -2.0, 2.0, row)
+        row = self._combo(controls, "输出影调曲线", self.print_mapping_mode, ("printlike", "sigmoid"), row)
         row = self._vector(controls, "print_color_shift", "log 域滤色 shift RGB", -0.18, 0.18, row)
         row = self._vector(controls, "print_color_bias", "RGB 增益 bias", 0.75, 1.25, row)
 
@@ -398,7 +391,7 @@ class ScannerRenderEditor:
         preview_layout = QtWidgets.QVBoxLayout(preview.qt)
         preview_layout.setContentsMargins(0,0,0,0);preview_layout.addWidget(self.preview_tabs)
 
-        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), wraplength=960).pack(fill="x", side="bottom")
+        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), status_lines=2).pack(fill="x", side="bottom")
         self.controls_scroller.bind_mousewheel()
         localize_widget_tree(self.root, SCANNER_EDITOR_EN)
 

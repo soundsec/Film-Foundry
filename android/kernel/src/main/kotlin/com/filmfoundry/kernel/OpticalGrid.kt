@@ -7,7 +7,7 @@ import kotlin.math.floor
 internal object OpticalGrid {
     data class Sized(val master: OpticalMaster, val sampler: String?)
 
-    fun resize(source: OpticalMaster, width: Int, height: Int): Sized {
+    fun resize(source: OpticalMaster, width: Int, height: Int,includeGeometry: Boolean=false): Sized {
         val density = source.opticalDensityRgb
         val sourceHeight = density.shape[0]
         val sourceWidth = density.shape[1]
@@ -22,6 +22,17 @@ internal object OpticalGrid {
             },
             source.spectralPostProcessDensityRgb?.let {
                 FloatNd(intArrayOf(height, width, 3), resample(it.values, sourceWidth, sourceHeight, 3, width, height))
+            },
+            emulsionGeometry=if(!includeGeometry) null else source.emulsionGeometry?.let {
+                FloatNd(intArrayOf(height,width,2),resample(it.values,sourceWidth,sourceHeight,2,width,height))
+            },
+            spectralArea = source.spectralArea?.let { area ->
+                val fraction = resample(area.coverage.values, sourceWidth, sourceHeight, 1, width, height)
+                for (i in fraction.indices) fraction[i] = fraction[i].coerceIn(0f, 1f)
+                com.filmfoundry.interchange.SpectralArea(FloatNd(intArrayOf(height, width), fraction),
+                    area.coveredDensityRgb?.let {
+                        FloatNd(intArrayOf(height, width, 3), resample(it.values, sourceWidth, sourceHeight, 3, width, height))
+                    })
             },
         ), sampler)
     }

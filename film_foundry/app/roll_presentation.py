@@ -10,12 +10,19 @@ def roll_segments(data,length=6):
 
 class RollLightTable:
     """Single-worker owner of one reduced viewing copy, never a forming state."""
-    def __init__(self):self.path=None;self.medium=None
+    def __init__(self):self.path=None;self.medium=None;self.has_relief=False
 
-    def observe(self,path,ev=0.,temperature=5500.,*,mode='transmission',light_angle=30.,view_angle=0.,background=.02):
-        from film_foundry.app.film_observation import FilmViewingSettings,load_observable_medium,observe
+    def observe(self,path,ev=0.,temperature=5500.,*,mode='auto',light_angle=30.,view_angle=0.,background=.02):
+        from film_foundry.app.film_observation import FilmViewingSettings
         settings=FilmViewingSettings(mode,ev,temperature,light_angle,view_angle,background)
-        if path!=self.path:
+        return self.observe_settings(path, settings)
+
+    def observe_settings(self, path, settings):
+        from film_foundry.app.film_observation import load_observable_medium, observe
+        relief = settings.mode == "reflection"
+        if path!=self.path or (relief and not self.has_relief):
             self.medium=None;self.path=None
-            self.medium=load_observable_medium(path,preview_long_edge=1600);self.path=path
+            self.medium=load_observable_medium(path,preview_long_edge=1600,include_relief=relief)
+            self.path=path
+            self.has_relief=relief
         return observe(self.medium,settings)

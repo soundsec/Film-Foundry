@@ -43,6 +43,10 @@ def validate_pools(pools, shape, specs):
         for i, spec in enumerate(specs):
             for start in range(0, pools.shape[0], 128):
                 v = pools[start:start+128, :, i]
+                if "deposition_pore" in spec:
+                    if np.any((v[..., 2] == 0.) & ((v[..., 0] > 0.) | (v[..., 1] > 0.))):
+                        raise ValueError("Deposited silver requires surviving coating")
+                    continue  # This open inventory can receive silver from the emulsion.
                 limit = v[..., 2] * spec["initial_silver"]
                 if np.any(v[..., 0] + v[..., 1] > limit + 2e-6 * np.maximum(1., limit)):
                     raise ValueError("Non-imaging silver exceeds initial stock")
@@ -83,3 +87,21 @@ def transfer(state, action, rate, changes):
         if fixing or action == "bleach_silver":
             changes["non_imaging_salt"] = -amount if fixing else amount
     return amount
+
+
+def iodize_silver(state, rate, changes):
+    """Keep converted passive silver at its original coating until fixing."""
+    if np.size(rate) > 1:
+        expand_pools(state)
+    pools = state.non_imaging_pools
+    moved = pools[..., 0] * rate
+    pools[..., 0] -= moved
+    pools[..., 1] += moved
+    copies = state.halide.shape[0] * state.halide.shape[1] // (moved.shape[0] * moved.shape[1])
+    totals = moved.sum(axis=(0, 1), dtype=np.float64) * copies
+    amount = float(totals.sum())
+    if changes is not None:
+        changes.update(non_imaging_silver=-amount, non_imaging_salt=amount)
+        for i, value in enumerate(totals):
+            changes[f"non_imaging_silver_to_salt_layer_{i}"] = float(value)
+    return moved, amount

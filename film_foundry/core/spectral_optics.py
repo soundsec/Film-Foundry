@@ -120,9 +120,11 @@ def _spectral_setup(material, observer):
     return weights, absorbance
 
 
-def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=False):
+def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=False, passes=1, slab=None, aperture=None):
     """Relative open-gate RGB throughput; no pixel-by-wavelength volume."""
     observer = SpectralObservationProfile.from_value(observer)
+    if slab is not None and passes != 1:
+        raise ValueError("Slab optics already account for all paths")
     if medium is None:
         raise ValueError("spectral observation requires archived final component amounts")
     if observer.wavelengths_nm != medium.profile.wavelengths_nm:
@@ -138,8 +140,9 @@ def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=Fals
         coverage=medium.emulsion_coverage if row_slice is None else medium.emulsion_coverage[row_slice]
         covered=medium.covered_density_rgb
         if covered is not None and row_slice is not None:covered=covered[row_slice]
-        return capture_coverage(values,coverage,covered,overlay,weights,absorbance,observer.wavelengths_nm)
-    if not reference_execution_enabled() and not clear_base:
+        return capture_coverage(values,coverage,covered,overlay,weights,absorbance,observer.wavelengths_nm,
+                                passes=passes, slab=slab, aperture=aperture)
+    if slab is None and passes == 1 and not reference_execution_enabled() and not clear_base:
         from .desktop_compute import try_spectral, reject
         from .execution_topology import execution_topology
         basis = np.asarray([post_process_rgb_weights(w) for w in observer.wavelengths_nm], dtype=np.float64)
@@ -157,10 +160,11 @@ def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=Fals
                 return accelerated
             reject('Spectral kernel exceeded CPU tolerance')
     result = np.zeros(values.shape[:2] + (3,), dtype=np.float32)
-    for start in range(0, values.shape[0], 128):
-        stop = min(start + 128, values.shape[0])
+    rows = 128 if slab is None else max(1, min(128, 65536 // values.shape[1], getattr(slab, "row_limit", 128)))
+    for start in range(0, values.shape[0], rows):
+        stop = min(start + rows, values.shape[0])
         accum = np.zeros((stop-start, values.shape[1], 3), dtype=np.float64)
-        reference = reference_execution_enabled()
+        reference = slab is not None or reference_execution_enabled()
         if not reference:
             density = np.empty(accum.shape[:2], dtype=np.float64)
             work = np.empty_like(density)
@@ -172,7 +176,12 @@ def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=Fals
                     density += np.einsum("...c,c->...", overlay[start:stop],
                                          post_process_rgb_weights(observer.wavelengths_nm[n]))
                     np.maximum(density, 0.0, out=density)
-                transmittance = np.power(10., -np.minimum(density, 80.))
+                if passes != 1: density *= passes
+                if slab is not None:
+                    holes = None if aperture is None else aperture[start:stop]
+                    transmittance = slab.through_apertures(density, holes, spectral=True, start=start)
+                else:
+                    transmittance = np.power(10., -np.minimum(density, 80.))
                 accum += transmittance[..., None] * weights[:, n]
             else:
                 with np.errstate(over="ignore"):
@@ -182,6 +191,7 @@ def capture_spectral_medium(medium, observer, *, row_slice=None, clear_base=Fals
                               post_process_rgb_weights(observer.wavelengths_nm[n]), out=work)
                     np.add(density, work, out=density)
                     np.maximum(density, 0.0, out=density)
+                if passes != 1: density *= passes
                 np.minimum(density, 80., out=density)
                 np.negative(density, out=density)
                 np.power(10., density, out=density)

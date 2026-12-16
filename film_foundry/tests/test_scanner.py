@@ -419,17 +419,16 @@ def test_observation_curve_does_not_change_scanner_raw():
     assert observed.metadata["scanner_color_response"]["device"] == "none"
 
 
-def test_output_only_auto_applies_caller_device_response():
+def test_output_only_negative_records_device_response_and_uses_linear_density():
     image = np.linspace(0.1, 0.9, 6 * 8 * 3, dtype=np.float32).reshape(6, 8, 3)
     config = DarkroomConfig()
     config.enable_grain = False
     config.scanner.scan_normalize = False
     medium = develop_negative(image, config)
     before = np.array(medium.density_cmy, copy=True)
-    baseline = scan_negative(medium).output_srgb
-
     request = DarkroomConfig()
     request.scanner.scan_normalize = False
+    baseline = scan_medium_output(medium, request, "auto")
     request.scanner.device_response_rgb = (
         ((0.0, 0.0), (1.0, 0.75)),
         ((0.0, 0.0), (1.0, 0.75)),
@@ -438,6 +437,31 @@ def test_output_only_auto_applies_caller_device_response():
     observed = scan_medium_output(medium, request, "auto")
 
     np.testing.assert_array_equal(medium.density_cmy, before)
-    assert not np.array_equal(baseline, observed.output_srgb)
+    np.testing.assert_array_equal(baseline.output_srgb, observed.output_srgb)
+    assert observed.metadata["capture_measurement"] == baseline.metadata["capture_measurement"]
     assert observed.metadata["requested_interpretation"] == "auto"
     assert observed.metadata["scanner_color_response"]["device"] == "piecewise_rgb_v1"
+
+
+def test_same_lamp_wedge_measures_before_device_encoding():
+    from film_foundry.core.scan_runtime import scan_medium_direct
+    from film_foundry.core.scan_measurement import net_density
+
+    config = DarkroomConfig()
+    config.scanner.include_clear_base_border = False
+    config.scanner.device_response_rgb = (((0., .05), (.25, .5), (.5, .75), (1., .9)),) * 3
+    levels = np.tile(np.array([1., .5, .25, 1e-8], np.float32)[None, :, None], (4, 1, 3))
+    medium = develop_negative(levels, config)
+    medium.optical_density_rgb = -np.log10(levels)
+    medium.clear_base_optical_density_rgb = (-np.log10(.5),) * 3
+    for ev in (0., -1.):
+        config.scanner.transmission_light_ev = ev
+        scan = scan_medium_direct(medium, config, "negative")
+        reading = scan.metadata["capture_measurement"]
+        np.testing.assert_allclose(net_density(scan.negative_linear[0, 2], reading["reference_rgb"]),
+                                   [np.log10(2.)] * 3, atol=1e-6)
+        assert reading["at_floor_rgb"] == [4, 4, 4]
+        assert reading["at_ceiling_rgb"][0] == (4 if ev == 0 else 0)
+        if ev == 0:
+            np.testing.assert_allclose(scan.scanner_raw[0, 1:3, 0], [.75, .5], atol=1e-6)
+            np.testing.assert_allclose(scan.positive_raw[0, 2], [np.log10(2.)] * 3, atol=1e-6)

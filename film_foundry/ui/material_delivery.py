@@ -1,7 +1,7 @@
 """Shared material definition, diagnostic and print actions for family pages."""
 from dataclasses import asdict
 from pathlib import Path
-from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets, literal_caption
 from film_foundry.ui.curve_editor import text
 
 
@@ -120,6 +120,7 @@ class MaterialDeliveryMixin:
         definition=self.session.material_type(**values)
         # Validate before touching any controls, including categorical values.
         for key,control in self.material_controls.items():
+            if key == "artwork":continue  # Validated by the material constructor.
             value=getattr(definition,key)
             if isinstance(control,QtWidgets.QComboBox):
                 if control.findData(value)<0:raise ValueError('Unsupported material value: '+key)
@@ -149,8 +150,8 @@ class MaterialDeliveryMixin:
         menu.addAction(text('保存材料定义…', 'Save material definition…'), self.save_definition)
         menu.addSeparator()
         menu.addAction(text('标靶预览', 'Diagnostic preview'), self.open_target_preview)
-        menu.addAction(text('扫描与成片…','Scan & output…'),self.open_scan_controls)
-        self.print_action = menu.addAction(text('送往印刷与制版', 'Send to print & plate studio'), self.send_to_print)
+        menu.addAction(literal_caption(text('扫描与成片…','Scan & output…')),self.open_scan_controls)
+        self.print_action = menu.addAction(literal_caption(text('送往印刷与制版', 'Send to print & plate studio')), self.send_to_print)
         self.print_action.setToolTip(text('将当前片体按当前观看条件输出到独立制版页；使用实际工作尺寸，原介质不变。', 'Send the selected body at working resolution and current viewing conditions. The medium remains unchanged.'))
 
     def _standalone_print_source(self,payload):

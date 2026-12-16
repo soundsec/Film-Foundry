@@ -16,7 +16,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
     var onPreviewRecipe: (Map<String,Any?>)->Unit={}
     var applyToDevelopment=false
     private fun c(zh: String,en: String)=shell.copy(zh,en)
-    private val actionNames get()=ProcessSteps.actions.map { ProcessPresentation.action(it,c("zh","en")=="en") }
+    private val actionNames get()=ProcessSteps.actions.map { ProcessPresentation.action(it,::c) }
     private data class Parameter(val key: String,val zh: String,val en: String,val range: ClosedFloatingPointRange<Double>,val step: Double,val initial: Double?)
     private val parameters=listOf(
         Parameter("time_min","时间 · 分钟","Duration · minutes",.1..120.0,.1,8.0),
@@ -43,6 +43,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
         val panels=labels.map { column().apply { setPadding(shell.dp(16),shell.dp(8),shell.dp(16),shell.dp(12));content.addView(this) } }
         val tabs=mutableListOf<Button>()
         fun select(index: Int) {
+            if(tabs[index].isSelected) return
             panels.forEachIndexed { i,panel->panel.visibility=if(i==index) View.VISIBLE else View.GONE }
             tabs.forEachIndexed { i,tab->tab.isSelected=i==index }
             scroll.scrollTo(0,0)
@@ -134,7 +135,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
         val draft=ProcessProgramDraft(source,suggested)
         val root=column().apply { setPadding(shell.dp(12),shell.dp(12),shell.dp(12),shell.dp(8)) }
         shell.note(root,"自由冲洗台 · 调整药浴顺序与条件","Free processing · arrange baths and conditions")
-        val draftStatus=shell.note(root,"草稿尚无修改","Draft unchanged")
+        val draftStatus=shell.note(root,"草稿尚无修改","Draft unchanged").apply { reserveLines(2,c("草稿","Draft")) }
         var refreshDraftStatus: ()->Unit={}
         lateinit var dialog: AlertDialog
         var editingBath=false
@@ -203,7 +204,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
             else {
                 val title=step["label"] ?: actionNames[ProcessSteps.actions.indexOf(step["action"])]
                 shell.note(detail,"第 ${index+1}/${draft.steps.size} 浴 · $title","Bath ${index+1}/${draft.steps.size} · $title")
-                val summary=shell.note(detail,"","")
+                val summary=shell.note(detail,"","").apply { reserveLines(3,c("药浴摘要","Bath summary")) }
                 refreshBathSummary={
                     val shared=fields.mapValues { (_,input)->input.text.toString().ifBlank { c("标准条件","Standard") } }+
                         mapOf("developer_type" to chemical(chemicals.first),"fixer_type" to chemical(chemicals.second))
@@ -253,7 +254,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
                 draft.add(ProcessSteps.actions[index]);render()
             }.show()
         }
-        val error=TextView(activity).apply { setTextColor(0xFFDD6860.toInt());maxLines=3 }
+        val error=TextView(activity).apply { setTextColor(0xFFDD6860.toInt());reserveLines(2,c("检查参数","Check settings")) }
         fun refreshNative() {
             if(!draft.free) {
                 val values=draft.build(mapOf("chemistry" to if(chemistry.selectedItemPosition==1) "cross" else "native"))
@@ -287,10 +288,10 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
             prompt.show()
             prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { applyDraft();prompt.dismiss() }
         }
-        val footer=LinearLayout(activity);root.addView(footer)
-        shell.action(footer,"返回","Back") { leave() }.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=shell.dp(6) }
-        shell.action(footer,"样张","Sample") { runCatching { onPreviewRecipe(mapOf("film" to material,"develop" to processValues())) }.onFailure { error.text=errorText(it) } }.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=shell.dp(6) }
-        shell.action(footer,if(applyToDevelopment) "应用到本次冲洗" else "应用配置",if(applyToDevelopment) "Apply to this development" else "Apply draft",true) { applyDraft() }.layoutParams=LinearLayout.LayoutParams(0,-2,1.5f)
+        val footer=LinearLayout(activity);root.addView(footer,LinearLayout.LayoutParams(-1,-2))
+        shell.action(footer,"返回","Back") { leave() }.layoutParams=LinearLayout.LayoutParams(0,-1,1f).apply { marginEnd=shell.dp(6) }
+        shell.action(footer,"样张","Sample") { runCatching { onPreviewRecipe(mapOf("film" to material,"develop" to processValues())) }.onFailure { error.text=errorText(it) } }.layoutParams=LinearLayout.LayoutParams(0,-1,1f).apply { marginEnd=shell.dp(6) }
+        shell.action(footer,if(applyToDevelopment) "应用到本次冲洗" else "应用配置",if(applyToDevelopment) "Apply to this development" else "Apply draft",true) { applyDraft() }.layoutParams=LinearLayout.LayoutParams(0,-1,1.5f)
         dialog=show(root)
         handleBack(dialog) { if(editingBath) returnToSequence() else leave() }
     }
@@ -320,31 +321,33 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
                 showSolution()
             }
         }
-        shell.action(pages[1], "粘贴药液 FFC2", "Paste bath FFC2") {
+        fun readBath(code: String) {
             runCatching {
-                val code = clipboard.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
                 val entry = PresetShareCodec.readCollection(code)?.filter { it.kind == "solution" && it.payload["action"] == bathAction() }?.singleOrNull()
-                    ?: error(c("请复制一份适用于当前步骤的药液码。", "Copy one bath code matching the current action."))
+                    ?: error(c("请选择与当前步骤匹配的单份药液。", "Choose one bath matching the current action."))
                 solution = BathSolutionShare.read(entry.payload, bathAction())
                 showSolution()
             }.onFailure { solutionNote.text = it.message }
         }
-        shell.action(pages[1], "复制药液 FFC2", "Copy bath FFC2") {
+        shell.action(pages[1], "粘贴药液码", "Paste bath code") {
+            readBath(clipboard.primaryClip?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty())
+        }
+        shell.action(pages[1], "打开药液文件…", "Open bath file…") { shell.openBathFile(::readBath) }
+        shell.action(pages[1], "分享药液", "Share bath") {
             runCatching {
                 val value = BathSolutionShare.read(solution, bathAction())
                 val name = label.text.toString().ifBlank { bathAction() }
                 val code = PresetShareCodec.encode(listOf(PresetShareCodec.Entry("solution", name, value)))
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2", code))
-                solutionNote.text = c("药液码已复制。", "Bath code copied.")
+                shell.shareRecipe(code)
             }.onFailure { solutionNote.text = it.message }
         }
         val chemicals=baths(pages[1],source,true);val fields=linkedMapOf<String,EditText>()
         numericTools(pages[0],parameters.take(3),source,inherit,fields)
         numericTools(pages[2],parameters.slice(3..4),source,inherit,fields);agitation(pages[2],fields,(inherit["time_min"] as? Number)?.toDouble() ?: 8.0)
         numericTools(pages[3],listOf(Parameter("strength","作用比例","Reaction fraction",0.0..1.0,.01,1.0))+parameters.drop(5),source,inherit,fields)
-        val error=TextView(activity).apply { setTextColor(0xFFDD6860.toInt());maxLines=3 };root.addView(error)
-        val footer=LinearLayout(activity);root.addView(footer)
-        shell.action(footer,"取消","Cancel") { back() }.layoutParams=LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=shell.dp(6) }
+        val error=TextView(activity).apply { setTextColor(0xFFDD6860.toInt());reserveLines(2,c("检查参数","Check settings")) };root.addView(error)
+        val footer=LinearLayout(activity);root.addView(footer,LinearLayout.LayoutParams(-1,-2))
+        shell.action(footer,"取消","Cancel") { back() }.layoutParams=LinearLayout.LayoutParams(0,-1,1f).apply { marginEnd=shell.dp(6) }
         candidate={
                 val value=source.toMutableMap();value.putAll(collect(fields).filterValues { it!=null });fields.keys.filter { fields.getValue(it).text.isBlank() }.forEach(value::remove)
                 value["action"]=ProcessSteps.actions[action.selectedItemPosition]
@@ -369,7 +372,7 @@ class ProcessProgramEditor(private val activity: ComponentActivity,private val s
         }
         shell.action(footer,"完成","Done",true) {
             runCatching(candidate).onSuccess { apply(it);back() }.onFailure { error.text=errorText(it) }
-        }.layoutParams=LinearLayout.LayoutParams(0,-2,1.5f)
+        }.layoutParams=LinearLayout.LayoutParams(0,-1,1.5f)
         shell.decorate(root)
         dialog.setContentView(root)
     }

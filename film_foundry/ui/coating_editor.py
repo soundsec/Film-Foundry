@@ -1,4 +1,6 @@
 """Edit a material's physical coating order from the lens-facing emulsion to the support."""
+from dataclasses import replace
+from film_foundry.contracts.roll_coating import has_layer_stock
 from film_foundry.contracts.coating_stack import MODEL, RECORDS, has_layer_separation, split_emulsion, validate_stack
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.qt import QtCore, QtWidgets
@@ -63,6 +65,7 @@ class CoatingEditor(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle(text("感光涂层", "Film coatings")+" · "+film.name)
         self.mono = film.effective_record_count == 1
+        self.film = film
         stack = film.editable_coatings()
         outer = QtWidgets.QVBoxLayout(self)
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -189,7 +192,6 @@ class CoatingEditor(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
         if preview_config is not None:
-            from dataclasses import replace
             from film_foundry.ui.material_preview import MaterialPreview
             def draft_config():
                 return replace(preview_config, film=replace(film, coating_stack=self.read_stack()))
@@ -197,7 +199,7 @@ class CoatingEditor(QtWidgets.QDialog):
             split.addWidget(self.draft_preview)
             split.setSizes([740, 360])
             split.setChildrenCollapsible(False)
-            if not preview_config.processing.layered_response:
+            if not preview_config.processing.layered_response and not has_layer_stock(film.halide_pattern):
                 notice.setText(text("当前任务使用整片等效响应。可在胶片工作台开启逐层响应。", "This job uses effective stock records. Enable layered response at the film workbench.")+"  "+hint)
         self.stock_basis.toggled.connect(self.update_actions)
         self.table.itemChanged.connect(self.update_actions)
@@ -579,6 +581,9 @@ class CoatingEditor(QtWidgets.QDialog):
     def apply(self):
         try:
             self.result_stack = self.read_stack()
+            if has_layer_stock(self.film.halide_pattern):
+                # Deleting or renaming a layer must not orphan an artwork mask.
+                replace(self.film, coating_stack=self.result_stack)
             self.accept()
         except ValueError as exc:
             self.status.setText(str(exc))

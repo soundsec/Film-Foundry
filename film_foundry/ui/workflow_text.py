@@ -195,12 +195,18 @@ def scanner_preset_catalog(polarity: str | None = None, *, include_variants: boo
 
 def scanner_capture_summary(metadata: dict) -> str:
     """Return a compact, localized scanner-raw headroom diagnostic."""
+    if "scanner_saturation_fraction" not in metadata or "scanner_floor_fraction" not in metadata:
+        return tr("scan.diagnostic.unavailable")
     saturation = float(metadata.get("scanner_saturation_fraction", 0.0)) * 100.0
     floor = float(metadata.get("scanner_floor_fraction", 0.0)) * 100.0
     parts = [
         f"{tr('scan.diagnostic.saturation')} {saturation:.1f}%",
         f"{tr('scan.diagnostic.floor')} {floor:.1f}%",
     ]
+    if metadata.get("endpoint_scope") == "original_picture_before_encoding":
+        parts.insert(0, tr("scan.diagnostic.original"))
+    elif metadata.get("endpoint_scope") == "decoded_tiff":
+        parts.insert(0, tr("scan.diagnostic.decoded"))
     base_channels = metadata.get("base_saturated_channels")
     if isinstance(base_channels, (list, tuple)) and any(bool(value) for value in base_channels):
         clipped = "".join(

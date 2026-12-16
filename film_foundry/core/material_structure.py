@@ -1,5 +1,5 @@
 """Versioned material-space sampling, independent of working pixel dimensions."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from film_foundry.contracts.numeric_range import NumericRangeError
 import math
 import cv2
@@ -13,14 +13,39 @@ GRID_EDGE=768
 PARAMETERS=('structure_model','material_long_edge_mm','texture_scale_mm','process_scale_mm')
 
 
+class _Artwork(dict):
+    """Read-only portable mapping, including nested lamp and polygon coordinates."""
+    def _locked(self, *args, **kwargs):
+        raise TypeError("Frozen material artwork")
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _locked
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):
+        return _Artwork, (dict(self),)
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        return _Artwork((k, _freeze(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
 @dataclass(frozen=True,kw_only=True)
 class StructureMaterial:
     structure_model: str=CURRENT
     material_long_edge_mm: float=100.
     texture_scale_mm: float=.7
     process_scale_mm: float=8.
+    artwork: dict | None = field(default=None, hash=False)
 
     def __post_init__(self):
+        if self.artwork is not None:
+            from film_foundry.contracts.roll_coating import sheet_artwork
+            object.__setattr__(self, "artwork", _freeze(sheet_artwork(self.artwork)))
         if self.structure_model not in (LEGACY,CURRENT):raise ValueError('Unknown material structure model')
         for key,low,high in (('material_long_edge_mm',10,1000),('texture_scale_mm',.05,100),('process_scale_mm',.1,200)):
             value=getattr(self,key)

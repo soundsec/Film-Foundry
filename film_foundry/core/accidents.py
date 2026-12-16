@@ -1133,6 +1133,22 @@ def apply_density_accident_components(
     )
 
 
+def add_layer_deposits(result, maps, *, chemical_stain_layer_scale,
+                       surface_silver_layer_scale, reticulation_layer_scale, rows=None):
+    """Add the three compatibility proxies in formation order to a frame or row tile."""
+    scalar_work = np.empty(result.shape[:2], dtype=np.float32)
+    for key, scales in (("chemical_stain", chemical_stain_layer_scale),
+                        ("silver_plating", surface_silver_layer_scale),
+                        ("reticulation", reticulation_layer_scale)):
+        field = maps.get(key)
+        if field is not None and scales is not None:
+            if rows is not None:
+                field = field[rows]
+            for channel, scale_value in enumerate(scales):
+                np.multiply(field, float(scale_value), out=scalar_work)
+                result[..., channel] += scalar_work
+
+
 def compose_density_accident_master(
     density_cmy: np.ndarray,
     maps: dict[str, np.ndarray],
@@ -1150,22 +1166,11 @@ def compose_density_accident_master(
     """
     source = np.asarray(density_cmy, dtype=np.float32)
     result = source.copy()
-    scalar_work = np.empty(source.shape[:2], dtype=np.float32)
-    stain_map = maps.get("chemical_stain")
-    if stain_map is not None and chemical_stain_layer_scale is not None:
-        for channel, scale_value in enumerate(chemical_stain_layer_scale):
-            np.multiply(stain_map, float(scale_value), out=scalar_work)
-            result[..., channel] += scalar_work
-    plating_map = maps.get("silver_plating")
-    if plating_map is not None and surface_silver_layer_scale is not None:
-        for channel, scale_value in enumerate(surface_silver_layer_scale):
-            np.multiply(plating_map, float(scale_value), out=scalar_work)
-            result[..., channel] += scalar_work
-    reticulation_map = maps.get("reticulation")
-    if reticulation_map is not None and reticulation_layer_scale is not None:
-        for channel, scale_value in enumerate(reticulation_layer_scale):
-            np.multiply(reticulation_map, float(scale_value), out=scalar_work)
-            result[..., channel] += scalar_work
+    add_layer_deposits(
+        result, maps, chemical_stain_layer_scale=chemical_stain_layer_scale,
+        surface_silver_layer_scale=surface_silver_layer_scale,
+        reticulation_layer_scale=reticulation_layer_scale,
+    )
     return np.maximum(result, 0.0, out=result).astype(np.float32, copy=False)
 
 

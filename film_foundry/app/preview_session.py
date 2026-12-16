@@ -133,11 +133,14 @@ class PreviewSession:
                                   lambda p: load_exposed_latent(p)[0], preview_latent)
             return latent.copy()
 
-    def scan_medium(self, path, long_edge, *, alternate_edge=None):
+    def scan_medium(self, path, long_edge, *, alternate_edge=None, include_relief=False):
         """Retain the current reduced optical master for read-only scanner adjustments."""
         from film_foundry.app.workflow import load_developed_medium
         from film_foundry.app.preview_inputs import preview_medium
         with self._lock:
+            if include_relief:
+                return self._frozen('relief_npz', path, long_edge, alternate_edge,
+                                    lambda p: load_developed_medium(p, include_relief=True), preview_medium)
             return self._frozen('scan_npz', path, long_edge, alternate_edge, load_developed_medium, preview_medium)
 
     def scan_sidecar(self, path):
@@ -211,11 +214,12 @@ class PreviewSession:
             self._photo(path,config.input_icc_policy,long_edge)
             return self._develop(path,config,path_seed_offset)
 
-    def render(self, path: Path, config, *, long_edge: int, path_seed_offset=None, include_source=True, alternate_edge=None):
+    def render(self, path: Path, config, *, long_edge: int, path_seed_offset=None, include_source=True, alternate_edge=None,
+               display_readings=None):
         with self._lock:
             path = Path(path).resolve()
             self._photo(path, config.input_icc_policy, long_edge, alternate_edge)
-            return self._render(path, config, path_seed_offset, include_source)
+            return self._render(path, config, path_seed_offset, include_source, display_readings)
 
     def render_target(self, kind, config, *, long_edge=480, comparison_seed=13579, include_source=True):
         """Same film pipeline, synthetic source and stable comparison identity."""
@@ -236,12 +240,14 @@ class PreviewSession:
                 self._source_key = key
             return self._render(Path('diagnostic_' + kind), config, None, include_source)
 
-    def _render(self, path, config, path_seed_offset, include_source):
+    def _render(self, path, config, path_seed_offset, include_source, display_readings=None):
         from film_foundry.core.formation_observer import observer
         probe = observer.get()
         rendered_key = (self._source_key, asdict(config), path_seed_offset, probe is not None)
         reusable = config.seed_strategy in {'fixed', 'path'}
         if reusable and rendered_key == self._rendered_key:
+            if display_readings is not None:
+                display_readings["levels"] = copy.deepcopy(self._rendered[2])
             if probe is not None:
                 probe.scan_geometry = self._scan_geometry
                 probe.use_profile(self._profile)
@@ -291,6 +297,9 @@ class PreviewSession:
             probe.medium(medium)
             probe.expected_pixels = self._image.shape[0]*self._image.shape[1]
         scanned = scan_medium_output(medium, config, config.scanner.interpretation_mode)
+        levels = scanned.metadata.get("display_levels")
+        if display_readings is not None:
+            display_readings["levels"] = copy.deepcopy(levels)
         result = scanned.output_srgb
         if not include_source:
             # Catalog thumbnails own the finished image. Keep the medium for scanner changes.
@@ -299,5 +308,5 @@ class PreviewSession:
         if reusable:
             self._scan_geometry = probe.scan_geometry if probe is not None else None
             self._rendered_key = rendered_key
-            self._rendered = (source.copy(), result.copy())
+            self._rendered = (source.copy(), result.copy(), levels)
         return source, result, hit

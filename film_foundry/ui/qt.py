@@ -23,6 +23,12 @@ if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtCore, QtGui, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
+
+
+def literal_caption(value: str) -> str:
+    """Escape translated plain text only for Qt controls that parse mnemonics."""
+    return value.replace("&", "&&")
 
 
 def _application() -> QtWidgets.QApplication:
@@ -588,14 +594,14 @@ class Frame(Widget):
 
 class GroupBox(Widget):
     def __init__(self, parent: Widget, text: str = "", **kwargs: Any) -> None:
-        self.group = QtWidgets.QGroupBox(str(text), parent._content_widget())
+        self.group = QtWidgets.QGroupBox(literal_caption(str(text)), parent._content_widget())
         super().__init__(parent, self.group, text=text, **kwargs)
 
     def configure(self, **kwargs: Any) -> None:
         super().configure(**kwargs)
         if "text" in kwargs:
             self._text = str(kwargs["text"])
-            self.group.setTitle(self._text)
+            self.group.setTitle(literal_caption(self._text))
 
 
 def _apply_font(widget: QtWidgets.QWidget, font: Any) -> None:
@@ -658,9 +664,11 @@ class _FormLabel(QtWidgets.QLabel):
 
 class Label(Widget):
     def __init__(self, parent: Widget, text: str = "", textvariable: ObservableValue | None = None, **kwargs: Any) -> None:
-        label = _FormLabel(str(text), parent._content_widget())
+        lines = kwargs.pop("status_lines", 0)
+        label = (StatusLabel(str(text), parent._content_widget(), lines=lines) if lines
+                 else _FormLabel(str(text), parent._content_widget()))
         label.setAlignment(_alignment(kwargs.get("anchor", "w")))
-        if kwargs.get("wraplength"):
+        if not lines and kwargs.get("wraplength"):
             label.setWordWrap(True)
         if kwargs.get("font"):
             _apply_font(label, kwargs["font"])
@@ -683,7 +691,7 @@ class Label(Widget):
 
 class Button(Widget):
     def __init__(self, parent: Widget, text: str = "", command: Callable[[], Any] | None = None, **kwargs: Any) -> None:
-        button = QtWidgets.QPushButton(str(text), parent._content_widget())
+        button = QtWidgets.QPushButton(literal_caption(str(text)), parent._content_widget())
         if command is not None:
             button.clicked.connect(lambda _checked=False: command())
         super().__init__(parent, button, text=text, **kwargs)
@@ -692,7 +700,7 @@ class Button(Widget):
         super().configure(**kwargs)
         if "text" in kwargs:
             self._text = str(kwargs["text"])
-            self.qt.setText(self._text)
+            self.qt.setText(literal_caption(self._text))
 
 
 class TextInput(Widget):
@@ -794,7 +802,7 @@ class Toggle(Widget):
         command: Callable[[], Any] | None = None,
         **kwargs: Any,
     ) -> None:
-        checkbox = QtWidgets.QCheckBox(str(text), parent._content_widget())
+        checkbox = QtWidgets.QCheckBox(literal_caption(str(text)), parent._content_widget())
         super().__init__(parent, checkbox, text=text, **kwargs)
         self.variable = variable
         if variable is not None:
@@ -812,7 +820,7 @@ class Toggle(Widget):
         super().configure(**kwargs)
         if "text" in kwargs:
             self._text = str(kwargs["text"])
-            self.qt.setText(self._text)
+            self.qt.setText(literal_caption(self._text))
 
 
 class Radio(Widget):

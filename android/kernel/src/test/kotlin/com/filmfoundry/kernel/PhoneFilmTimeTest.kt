@@ -17,6 +17,18 @@ class PhoneFilmTimeTest {
         "film" to (mapOf("time_response" to response,"grain_strength" to 0.0)+film),
         "develop" to mapOf("program_key" to "custom","process_steps" to listOf(mapOf("action" to "develop_silver","strength" to .5))))
     private val rgb=RgbVolume(3,2,linearRgb=FloatArray(18) {if(it<3)0f else .8f})
+    @Test fun storageFogCanHaveItsOwnTemperatureResponse() {
+        val segment = mapOf("duration_days" to 365.0, "temperature_c" to 30.0, "relative_humidity" to .5)
+        val storage = mapOf("model" to "film_storage_history_v1", "segments" to listOf(segment))
+        fun time(profile: Map<String,Any?>) = PhoneFilmTime(mapOf("time_response" to profile,
+            "storage_history" to storage),emptyMap(),emptyMap(),3)
+        val old = time(response)
+        val independent = time(mapOf("model" to "film_time_response_v3", "surface_salt_printout" to true,
+            "storage_fog_environment" to mapOf("temperature_q10" to 1.0, "humidity_sensitivity" to 0.0)))
+        assertArrayEquals(old.speed, independent.speed, 0f)
+        assertEquals((-kotlin.math.expm1(-.025)).toFloat(), independent.storageFog[0], 1e-7f)
+        assertTrue(independent.storageFog[0] < old.storageFog[0])
+    }
     @Test fun storageAndReciprocityApplyBeforeCurveAndFreezeOnCapture() {
         val r=recipe(mapOf("storage_history" to history("storage_history"),"reciprocity_response" to mapOf("model" to "film_reciprocity_response_v1")))+
             ("exposure" to mapOf("duration_seconds" to 32.0))

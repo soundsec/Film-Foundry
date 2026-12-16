@@ -13,14 +13,14 @@ def rgb_exposure_to_layer_exposure(image: np.ndarray, film: FilmStockConfig) -> 
     """把近似线性 RGB 曝光代理映射到 C/M/Y 三层乳剂的相对曝光量 E。"""
     image = np.asarray(image, dtype=np.float32)
     exposure = map_layer_exposure(image, film)
-    np.maximum(exposure, 1e-6, out=exposure)
+    np.maximum(exposure, 0.0, out=exposure)
     return exposure.astype(np.float32, copy=False)
 
 
 def _softplus(x: np.ndarray, width: float) -> np.ndarray:
     """稳定的 softplus(x / width) * width，用于连续趾部/肩部过渡。"""
     width = max(float(width), 1e-6)
-    z = np.clip(x / width, -60.0, 60.0)
+    z = np.minimum(x / width, 60.0)
     return (np.log1p(np.exp(z)) * width).astype(np.float32)
 
 
@@ -34,8 +34,10 @@ def hd_density_curve(
     中间直线区满足 D = gamma * log10(E) + 常量。趾部和肩部通过两个
     softplus 差分项形成渐近线，使斜率从 0 -> gamma -> 0 连续变化。
     """
-    exposure = np.clip(np.asarray(exposure, dtype=np.float32), 1e-6, None)
-    log_e = np.log10(exposure)
+    exposure = np.maximum(np.asarray(exposure, dtype=np.float32), 0.)
+    # At zero dose both softplus terms vanish in the log-exposure limit.
+    with np.errstate(divide="ignore"):
+        log_e = np.log10(exposure)
 
     development = build_effective_development(chemistry)
 

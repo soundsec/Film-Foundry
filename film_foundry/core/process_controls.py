@@ -5,7 +5,7 @@ from film_foundry.contracts.process_steps import validate_process_steps,validate
 
 RAW_CONDITIONS=('time_min','temperature_c','concentration','agitation','agitation_time_s','developer_exhaustion','fixer_exhaustion','bath_transfer_s')
 RAW_CHEMISTRY=('developer_type','fixer_type')
-BATH_ACTIONS=('develop_silver','develop_color','activate_remaining_halide','bleach_silver','fix_halide','remove_silver','remove_auxiliary','bleach_mask_dye','condition_silver','rehalogenate_and_bleach_dye')
+BATH_ACTIONS=('develop_silver','develop_color','activate_remaining_halide','bleach_silver','fix_halide','remove_silver','remove_auxiliary','bleach_mask_dye','condition_silver','rehalogenate_and_bleach_dye','silver_dye_bleach')
 
 
 def condition_driven_config(config):

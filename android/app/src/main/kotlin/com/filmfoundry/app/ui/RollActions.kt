@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.widget.*
 import androidx.activity.ComponentActivity
+import com.filmfoundry.app.session.AppliedRecipe
 import com.filmfoundry.app.session.RollDevelopmentSession
 import com.filmfoundry.app.session.DevelopmentPhotoPlan
 import com.filmfoundry.app.session.DeferredShootSession
@@ -18,6 +19,7 @@ import com.filmfoundry.app.session.ScanTask
 import com.filmfoundry.app.session.RollLibraryContents
 import com.filmfoundry.app.session.ViewerFrameRows
 import com.filmfoundry.app.session.ViewerRowScratch
+import com.filmfoundry.app.session.ViewerDisplayBuffers
 import com.filmfoundry.app.session.LibraryExportSession
 import com.filmfoundry.app.session.LibraryExportPlanner
 import com.filmfoundry.app.session.LibraryExportRequest
@@ -40,11 +42,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private val camera: () -> CameraAdapter?, private val requestCamera: () -> Unit,
     private val canRun: () -> Boolean, private val busy: (Boolean) -> Unit, private val statusChanged: (String) -> Unit,
     private val baffles: (Boolean)->Unit={},private val stopCamera: ()->Unit={},private val syncCamera: ()->Unit={},
-    private val streamScene: ((ViewerPreviewFrame)->Unit,(Throwable)->Unit,()->Boolean)->(()->Unit) = { _,failed,_ -> failed(IllegalStateException("camera viewing is not connected"));({}) },
+    private val streamScene: ((ViewerStreamFrame)->Unit,(Throwable)->Unit,()->Boolean)->(()->Unit) = { _,failed,_ -> failed(IllegalStateException("camera viewing is not connected"));({}) },
     private val nativeLens: ()->NativeCameraCatalog.Lens?={ null },private val nativeCameraSettings: ()->Unit={},
     private val nativeFormat: ()->String={ "jpeg" },private val frameFormat: (String,String)->Unit={_,_->},
     private val onFilmExposure: ()->Unit={},private val onFinderStyle: (String)->Unit={},private val expert: FinderExpertPort?=null) {
-    var onExperimentalMaterialsUnlocked: ()->Unit = {}
     private val sounds by lazy { com.filmfoundry.app.session.CameraSounds.get(activity) }
     private val taskOwner=Any()
     private val openedRevision=com.filmfoundry.app.session.ProcessingWork.snapshot.revision
@@ -59,14 +60,22 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         com.filmfoundry.app.session.ProcessingWork.progress(taskOwner,message)
         activity.runOnUiThread { if(!activity.isDestroyed) statusChanged(message) }
     }
-    fun needsProcessingReload()=com.filmfoundry.app.session.ProcessingWork.needsReload(taskOwner,openedRevision)
+    private var seenSheetRevision=-1L
+    private var seenSheetCount=0L
+    fun needsProcessingReload()=com.filmfoundry.app.session.ProcessingWork.snapshot.owner!==com.filmfoundry.app.session.SheetProcessing &&
+        com.filmfoundry.app.session.ProcessingWork.needsReload(taskOwner,openedRevision)
     fun showProcessingState() {
         if(activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
             val pending=pendingCompletion;pendingCompletion=null;pending?.invoke()
         }
         val task=com.filmfoundry.app.session.ProcessingWork.snapshot
-        if(task.active && task.owner!==taskOwner) statusChanged(task.message)
+        val sheet=com.filmfoundry.app.session.SheetProcessing
+        val completedSheet=task.owner===sheet && !task.active && task.revision>seenSheetRevision
+        if(completedSheet) { seenSheetRevision=task.revision;listsDirty=true }
+        if(sheet.published!=seenSheetCount) { seenSheetCount=sheet.published;listsDirty=true }
         refresh()
+        if(task.active && task.owner!==taskOwner) statusChanged(task.message)
+        if(completedSheet && sheet.message.isNotEmpty()) statusChanged(sheet.message)
     }
     private val storage = AndroidStorageAdapter(activity.applicationContext)
     private val seasonal=com.filmfoundry.app.session.SeasonalUnlock(activity)
@@ -121,11 +130,19 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private var current = library.shootingRolls().firstOrNull { it.rollId == preferences.getString("current_roll",null) }?.rollId
         ?: library.shootingRolls().lastOrNull()?.rollId
     private val recipe = EditText(activity)
-    private val recipeInput=com.filmfoundry.workflow.RecipeInput()
-    private var lastValidRecipeText=""
+    private val recipeRecovery = com.filmfoundry.app.session.RecipeRecovery()
+    private var appliedRecipe = recipeRecovery.read("recipe_applied",
+        preferences.getString("recipe_applied", null) ?: preferences.getString("recipe_draft", null),
+        { AppliedRecipe.read("") }, AppliedRecipe::read)
+    private var appliedByUser = false
     private val counter = TextView(activity)
     private val frameCount = TextView(activity)
     private val readout=CaptureReadout(shell)
+    private lateinit var proButton: Button
+    private lateinit var exposureDefaults: LinearLayout
+    private fun togglePro() {
+        if(!running && !captureInProgress()) expert?.setProfessional(expert.professional.not())
+    }
     private val image = TouchPhotoView(activity)
     private val scanImage=ImageView(activity)
     private lateinit var scanComparison: ScanComparison
@@ -146,7 +163,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private val advanceMode: Button
     private val startSummary=TextView(activity)
     private lateinit var startHeading: TextView
-    private val nextRollScope=TextView(activity)
     private lateinit var startShooting: Button
     private val references=com.filmfoundry.app.session.RollDirectReferenceStore(activity.filesDir)
     private val rollMarkCache=linkedMapOf<String,Pair<Bitmap,Long>>()
@@ -203,6 +219,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private var scanBatchFrames=emptyList<DevelopedResult>()
     private val scanPreview=ScanPreviewState()
     private val viewerCaption=TextView(activity)
+    private val viewerNotice=TextView(activity)
+    private fun viewerMessage(message: String="",failure: Throwable?=null) {
+        viewerNotice.text=message
+        viewerNotice.contentDescription=failure?.message?.let { "$message\n$it" }
+    }
     private val viewerHint=TextView(activity)
     private val galleryGuide=TextView(activity)
     private val viewerTitle=TextView(activity)
@@ -211,6 +232,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private val viewerMore=Button(activity)
     private val viewerMode=Button(activity)
     private val viewerLight=Button(activity)
+    private val liveRelief=CheckBox(activity)
+    private val liveReliefWork=LatestViewWork(viewerWorker) { activity.runOnUiThread(it) }
+    private var sceneSensor: PlatePoseSensor?=null
+    private var recenterScene: (() -> Unit)?=null
+    private var liveSession: LiveSceneSession?=null
     private var viewerDisplayMode="viewer_light_table"
     private var viewerSceneLight=false
     @Volatile private var sceneEpoch=0L
@@ -228,6 +254,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private var negativesSelected=preferences.getBoolean("gallery_negatives",false)
     private lateinit var photoTab: Button
     private lateinit var negativeTab: Button
+    private enum class MaterialFilter(val zh: String,val en: String) {
+        ALL("全部","All"), FILM("胶片","Film"), SHEETS("单张材料","Sheets"), RECOVERED("回收负片","Recovered")
+    }
+    private var materialFilter=MaterialFilter.ALL
+    private lateinit var materialTabs: HorizontalScrollView
     private val thumbnails=DisplayThumbnailCache()
     private val galleryDisplay=GalleryPreferences(shell)
     private lateinit var galleryDisplayButton: ImageButton
@@ -251,7 +282,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
     }
     private var scanPage=0
-    private data class PhotoQuery(val serial: Int,val roll: String?,val page: Int,val continuous: Boolean,val scrollY: Int,val settings: GalleryQuery)
+    private data class PhotoQuery(val serial: Int,val roll: String?,val page: Int,val continuous: Boolean,val settings: GalleryQuery)
     private val catalogSerial=java.util.concurrent.atomic.AtomicInteger()
     private val pendingCatalog=java.util.concurrent.atomic.AtomicReference<PhotoQuery?>()
     private var catalogLoading=false
@@ -271,32 +302,41 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         preferences.edit().remove("pending_stage_share").apply()
         if (uri != null && full != null) runCatching {
             checkNotNull(activity.contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { it.write(full) }
-        }.onSuccess { status(copy("已保存工序配方", "Stage recipe saved")) }.onFailure { status(it.message.orEmpty()) }
+        }.onSuccess { status(copy("已保存配方文件", "Recipe file saved")) }.onFailure { status(it.message.orEmpty()) }
     }
 
+    private var pendingBathImport: ((String) -> Unit)? = null
     private val importRecipe = activity.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val readBath = pendingBathImport
+        pendingBathImport = null
         if (uri != null) runCatching {
-            val text = checkNotNull(activity.contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { reader ->
-                val output = StringBuilder()
-                val buffer = CharArray(4096)
-                while (true) {
-                    val n = reader.read(buffer)
-                    if (n < 0) break
-                    require(output.length + n <= 524288) { "Recipe file too large" }
-                    output.append(buffer, 0, n)
-                }
-                output.toString().trim()
+            val text = checkNotNull(activity.contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { AppliedRecipe.file(it) }
+            if (readBath != null) readBath(text) else {
+                recipe.setText(text)
+                status(copy("已读入文件，点应用时检查工序。", "File loaded. Tap Apply to check the stages."))
             }
-            PresetShareCodec.readCollection(text)
-            recipe.setText(text)
-            status(copy("文件已读入，点应用分享码选择工序。", "File loaded. Tap Apply share code to select the stage."))
         }.onFailure { status(it.message.orEmpty()) }
     }
 
-    private fun shareSocial(full: String) = shareSocialRecipe(activity, shell, full, { part ->
-        preferences.edit().putString("pending_stage_share", part.full).apply()
-        exportRecipe.launch("${part.stage}.ffc2")
-    }, status)
+    private fun saveRecipeFile(full: String) {
+        preferences.edit().putString("pending_stage_share", full).apply()
+        exportRecipe.launch("recipe.ffc2")
+    }
+
+    private val recipeSharing = RecipeSharing(activity, shell, ::saveRecipeFile, status)
+
+    init {
+        shell.shareRecipe = { recipeSharing.share(it) }
+        shell.openBathFile = { receive ->
+            pendingBathImport = receive
+            try {
+                importRecipe.launch(arrayOf("*/*"))
+            } catch (error: Exception) {
+                pendingBathImport = null
+                status(error.message.orEmpty())
+            }
+        }
+    }
 
     private val selectedRoll=TextView(activity)
     private var developmentRoll: String?=null
@@ -350,6 +390,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         fun menuButton(zh: String,en: String,action: ()->Unit)=button(column,zh,en) {
             shell.closeCaptureMenu();action()
         }.apply { tag="capture_option";shell.styleButton(this) }
+        proButton=menuButton("专业控制","Pro controls",::togglePro)
         menuButton("镜头与相机","Lens & camera",nativeCameraSettings)
         menuButton("文字打印","Text imprint",::imprintDialog)
         val processing=shell.card(MobileShell.Page.SETTINGS_PROCESS,"计算与加速","Compute & acceleration")
@@ -364,27 +405,24 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         shell.captureHud.orientation=LinearLayout.VERTICAL
         shell.captureHud.addView(readout,LinearLayout.LayoutParams(-1,-1))
-        readout.onControl("iso") { showExpertReadout(it,FinderExpertPort.Control.ISO) }
+        readout.onControl("iso") { if(finderCanAdjust()) expert?.openEditor(FinderExpertPort.Control.ISO) }
+        readout.onControl("focus") { if(finderCanAdjust()) expert?.openFocus(it) }
+        readout.onReset("focus") { expert?.resetFocus() }
+        readout.onControl("meter") { if(finderCanAdjust()) expert?.openEditor(FinderExpertPort.Control.METER) }
         readout.onControl("shutter",::quickShutter)
         readout.onReset("shutter") { expert?.setShutter?.invoke(null) }
         readout.onControl("ev",::quickExposure)
         readout.onReset("ev") { setNativeExposure(0) }
-        readout.onControl("wb",::quickWhiteBalance)
+        readout.onControl("wb") { if(finderCanAdjust()) expert?.openEditor(FinderExpertPort.Control.WB) }
         readout.onControl("lock",::quickLocks)
-        readout.onReset("lock") { pushNative(liveNative()?.copy(lockAe=false,lockAwb=false)) }
+        readout.onReset("lock") { pushNative(liveNative()?.copy(lockAe=false)) }
         readout.onControl("frame") { source -> shell.quickControls.info("frame",source,copy("胶卷进度","Roll progress"),counter.text.toString()+copy("\n过片和多曝使用右侧按钮；这里不会改变格位。","\nUse the right-side Advance and Multi controls; inspecting progress keeps the current frame.")) }
         readout.onControl("print",::quickImprint)
         readout.onReset("print") { setQuickImprint(false) }
         frameCount.textSize=18f;frameCount.typeface=android.graphics.Typeface.MONOSPACE;frameCount.setTextColor(android.graphics.Color.WHITE);shell.mountCaptureDetails(frameCount)
         counter.textSize=12f;counter.setTextColor(android.graphics.Color.LTGRAY);shell.mountCaptureDetails(counter)
-        onFinderStyle(preferences.getString("viewfinder_style","line").takeIf { it in OpticalFinderGeometry.styles } ?: OpticalFinderGeometry.styles.first())
-        menuButton("取景框样式","Finder frame") {
-            val selected=OpticalFinderGeometry.styles.indexOf(preferences.getString("viewfinder_style","line")).coerceAtLeast(0)
-            AlertDialog.Builder(activity).setTitle(copy("取景框样式","Finder frame"))
-                .setSingleChoiceItems(arrayOf(copy("简洁线框","Simple frame"),copy("中心对焦框","Center focus frame")),selected) { dialog,which ->
-                    val key=OpticalFinderGeometry.styles[which];preferences.edit().putString("viewfinder_style",key).apply();onFinderStyle(key);dialog.dismiss()
-                }.setNegativeButton(copy("取消","Cancel"),null).show()
-        }
+        shell.frameChange=onFinderStyle
+        onFinderStyle(preferences.getString("viewfinder_style","line").takeIf { it in OpticalFinderGeometry.styles } ?: "line")
         mirrorSound.text=copy("反光板","Reflex mirror")
         mirrorSound.isChecked=preferences.getBoolean("camera_mirror",true)
         mirrorSound.setOnCheckedChangeListener { _,checked -> preferences.edit().putBoolean("camera_mirror",checked).apply() }
@@ -439,12 +477,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         menuPause.text=copy("暂停当前任务","Pause task");menuPause.tag="capture_option";shell.styleButton(menuPause)
         menuPause.setOnClickListener { cancel() };column.addView(menuPause)
         val cameraPanel=shell.card(MobileShell.Page.START,"机身与拍摄设置","Camera & capture settings")
-        shell.note(cameraPanel,"用于之后的新曝光；已经拍下的格子保持不变。","Applies to subsequent exposures; saved frames stay unchanged.")
-        shortcut(cameraPanel,"相机设置","Camera settings","过片、反光板、漏光与文字打印","Advance, mirror, light leaks and imprint",::cameraDialog)
-        shortcut(cameraPanel,"感光度与快门","ISO & shutter","传感器曝光控制，不改变胶卷材料","Sensor exposure controls; film material stays unchanged",::exposureDialog)
+        shortcut(cameraPanel,"相机设置","Camera settings",action=::cameraDialog)
+        exposureDefaults=shortcut(cameraPanel,"默认拍摄模式","Default shooting mode",action=::exposureDialog)
         val nextRollPanel=shell.card(MobileShell.Page.START,"下一卷默认设置","Next-roll defaults")
-        nextRollPanel.addView(nextRollScope)
-        shortcut(nextRollPanel,"预设下一卷材料特性…","Set next-roll material defaults…","颗粒、老化、乳剂柔化、光晕与片边","Grain, aging, softness, halation and film edges",::filmDialog)
+        shortcut(nextRollPanel,"材料与片边","Material and film edges",action=::filmDialog)
         val rollsPanel=shell.card(MobileShell.Page.ROLLS,"胶卷库","Roll library")
         rollsPanel.addView(rollSelection)
         button(rollsPanel,"存储","Storage",::resourceRolls)
@@ -457,7 +493,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val id=developmentRoll
             if(id == null) developDialog() else startDevelopment(id)
         }.also { it.tag="primary";shell.styleButton(it,true);it.layoutParams=LinearLayout.LayoutParams(-1,-2) }
-        shell.note(developPanel,"冲洗得到的底片保存在胶卷库。可同时扫描并存入软件图库，也可之后再扫描。","Developed film is kept in Rolls. Scan it into the app Library automatically, or scan later.")
         autoFirstPreview.text=copy("自动扫描并保存照片","Scan and save photos automatically")
         autoFirstPreview.isChecked=preferences.getBoolean("auto_preview",true)
         autoFirstPreview.setOnCheckedChangeListener { _,_->if(::stages.isInitialized) { saveDrafts();updateDevelopmentHeader() } }
@@ -473,11 +508,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val scanPanel=shell.card(MobileShell.Page.SCAN,"底片与批次","Film & batch")
         scanImage.scaleType=ImageView.ScaleType.FIT_CENTER
         shell.scanPreviewSurface.addView(scanImage,FrameLayout.LayoutParams(-1,-1))
-        scanCaption.apply { textSize=12f;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setTextColor(android.graphics.Color.WHITE);setBackgroundColor(0xB0161616.toInt());setPadding(shell.dp(12),shell.dp(6),shell.dp(12),shell.dp(6)) }
+        scanCaption.apply { textSize=12f;reserveLines(2,copy("扫描状态","Scan status"));setTextColor(android.graphics.Color.WHITE);setBackgroundColor(0xB0161616.toInt());setPadding(shell.dp(12),shell.dp(6),shell.dp(12),shell.dp(6)) }
         shell.scanPreviewSurface.addView(scanCaption,FrameLayout.LayoutParams(-1,-2,android.view.Gravity.BOTTOM))
         scanFeedback=ScanPreviewFeedback(shell,shell.scanPreviewSurface)
         scanComparison=ScanComparison(shell,shell.scanPreviewSurface)
         shell.scanOverlaySurface.bringToFront()
+        shell.scanPreviewSurface.addView(shell.scanResultBar,FrameLayout.LayoutParams(-1,-2,android.view.Gravity.TOP))
         shell.scanToolbarIcon(NavigationIcon.ROTATE).apply {
             contentDescription=copy("顺时针旋转90°，保存和导出沿用此方向","Rotate clockwise 90 degrees; saved and exported photos follow")
             tooltipText=contentDescription
@@ -511,8 +547,13 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 scanExportAfterSave.isChecked=album;saveScan(result,if(pair) partner else null)
             }
         } ?: status(copy("请先选择底片","Choose a developed frame first")) }.also {
-            it.tag="primary";shell.styleButton(it,true);it.layoutParams=LinearLayout.LayoutParams(shell.dp(64),-2)
-            it.contentDescription=copy("扫描并保存到软件图库","Scan and save to the app Library");it.minWidth=0;it.setPadding(shell.dp(6),shell.dp(8),shell.dp(6),shell.dp(8))
+            it.tag="primary";shell.styleButton(it,true)
+            it.layoutParams=LinearLayout.LayoutParams(-2,shell.dp(52))
+            it.contentDescription=copy("扫描并保存到软件图库","Scan and save to the app Library")
+            it.minWidth=shell.dp(60);it.maxWidth=shell.dp(108)
+            it.setPadding(shell.dp(9),shell.dp(5),shell.dp(9),shell.dp(5))
+            it.maxLines=1;it.ellipsize=android.text.TextUtils.TruncateAt.END
+            it.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
         }
         scanBatchWithSettings=button(shell.scanActions,"扫描本批","Scan batch") {
             val result=scanResult ?: return@button
@@ -530,28 +571,67 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         shell.promote(scanRows)
         val gallery=shell.card(MobileShell.Page.OBSERVE,"图库","Library")
         val tabs=LinearLayout(activity);gallery.addView(tabs)
-        photoTab=button(tabs,"照片","Photos") { selectGallery(false) }.apply { layoutParams=LinearLayout.LayoutParams(0,-2,1f) }
-        negativeTab=button(tabs,"底片","Film") { selectGallery(true) }.apply { layoutParams=LinearLayout.LayoutParams(0,-2,1f) }
-        val libraryTools=LinearLayout(activity);gallery.addView(libraryTools)
+        photoTab=button(tabs,"照片","Photos") { selectGallery(false) }.apply { layoutParams=LinearLayout.LayoutParams(0,-1,1f) }
+        negativeTab=button(tabs,"底片与材料","Film & sheets") { selectGallery(true) }.apply { layoutParams=LinearLayout.LayoutParams(0,-1,1f) }
+        val libraryTools=LinearLayout(activity)
+        gallery.addView(libraryTools,LinearLayout.LayoutParams(-1,shell.dp(56)))
         galleryDisplayButton=ImageButton(activity).apply {
             setPadding(shell.dp(12),shell.dp(12),shell.dp(12),shell.dp(12))
             setOnClickListener { if(canBrowse()) { galleryDisplay.cycleLayout();paintGalleryLayout();refreshLists() } }
         }
-        libraryTools.addView(galleryDisplayButton,LinearLayout.LayoutParams(shell.dp(52),shell.dp(52)));paintGalleryLayout()
-        shell.action(libraryTools,"内容筛选与排序 ▾","Filter & sort ▾") {
+        libraryTools.addView(galleryDisplayButton,LinearLayout.LayoutParams(shell.dp(52),-1).apply { marginEnd=shell.dp(5) });paintGalleryLayout()
+        val filterButton=shell.action(libraryTools,"内容筛选与排序 ▾","Filter & sort ▾") {
             if(canBrowse()) galleryDisplay.open(library.visibleRolls().map { it.rollId to rollName(it.rollId) },galleryRoll) { selected ->
-                galleryRoll=selected;scanPage=0;resultPage=0;batchPage=0;photoSelection.clear();negativeSelection.clear();galleryScroll()?.scrollTo(0,0);refreshLists();shell.decorate()
+                galleryRoll=selected;scanPage=0;resultPage=0;batchPage=0;photoSelection.clear();negativeSelection.clear();refreshLists();shell.decorate()
             }
-        }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+        }
+        filterButton.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
+        materialTabs=HorizontalScrollView(activity).apply {
+            isFillViewport=true
+            isHorizontalScrollBarEnabled=false
+            gallery.addView(this,LinearLayout.LayoutParams(-1,shell.dp(48)))
+        }
+        val choices=LinearLayout(activity)
+        materialTabs.addView(choices)
+        for(filter in MaterialFilter.entries) {
+            shell.editorTab(choices,filter.zh,filter.en) {
+                if(canBrowse() && materialFilter!=filter) {
+                    materialFilter=filter
+                    negativeSelection.clear()
+                    resultPage=0
+                    negativeGrid.suspendLoading()
+                    syncMaterialTabs()
+                    loadNegativeCatalog()
+                }
+            }.apply {
+                tag="gallery_filter"
+                shell.styleButton(this)
+                // Fit all four labels at normal widths. Preserve scrolling on narrow screens
+                // when translated labels cannot fit even at the minimum readable size.
+                val small=android.text.TextPaint(paint).apply { textSize=shell.dp(10).toFloat() }
+                val minimum=maxOf(shell.dp(48),kotlin.math.ceil(small.measureText(text.toString())).toInt()+shell.dp(8))
+                layoutParams=LinearLayout.LayoutParams(minimum,-1,minimum.toFloat()).apply {
+                    marginEnd=if(filter==MaterialFilter.RECOVERED) 0 else shell.dp(5)
+                }
+            }
+        }
+        for(item in listOf(filterButton,photoTab,negativeTab)) {
+            item.setPadding(shell.dp(8),shell.dp(4),shell.dp(8),shell.dp(4))
+            item.maxLines=2;item.ellipsize=android.text.TextUtils.TruncateAt.END
+            item.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
 
         photoTab.setOnClickListener { if(canBrowse()) selectGallery(false) };negativeTab.setOnClickListener { if(canBrowse()) selectGallery(true) }
-        galleryGuide.textSize=13f;galleryGuide.setTextColor(if(shell.ivory) 0xFF686257.toInt() else 0xFFB5AEA1.toInt());galleryGuide.setPadding(0,shell.dp(8),0,shell.dp(4));galleryGuide.text=galleryLead();gallery.addView(galleryGuide)
+        galleryGuide.apply {
+            textSize=13f;setTextColor(if(shell.ivory) 0xFF686257.toInt() else 0xFFB5AEA1.toInt())
+            reserveLines(1,copy("图库","Library"));visibility=android.view.View.GONE
+        }
+        gallery.addView(galleryGuide)
         gallery.addView(photoSelection);gallery.addView(negativeSelection)
         shell.promote(gallery)
         val configuration=shell.card(MobileShell.Page.SETTINGS_RECIPES,"材料、药液与扫描配方","Material, chemistry & scanner recipes",
             "编辑并另存预设，拍摄、冲洗和扫描时分别选用。",
             "Edit a copy, then choose it when loading, developing or scanning.")
-        recipe.hint=copy("FFC2 分享码；留空使用默认配置","FFC2 share code; empty uses defaults")
         shortcut(configuration,"胶卷材料","Film materials","装卷时使用；编辑副本不会更改已装胶卷","Choose when loading; editing a copy keeps loaded rolls intact") {
             MaterialConfiguration(activity,shell,builtin,storage,::readRecipe).apply { onPreviewRecipe=::previewRecipe }.open()
         }
@@ -572,66 +652,85 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             negativeViews.clear();opticalProxies.clear()
             status(copy("显示缓存已释放","Display cache cleared"))
         }
-        val sharing=shell.disclosure(configuration,"导入与分享配方","Import & share recipes","粘贴 FFC2 分享码或 FFS1 离线短码","Paste an FFC2 or FFS1 offline code",expanded=!preferences.getString("recipe_draft","").isNullOrBlank())
-        recipe.setSingleLine(true);recipe.setText(preferences.getString("recipe_draft",""));shell.field(sharing,recipe,copy("配方分享码（FFC2 / FFS1）","Recipe share code (FFC2 / FFS1)"),copy("留空使用默认配方；不会覆盖已装卷或已冻结任务。","Blank uses defaults; loaded rolls and frozen tasks stay unchanged."))
-        button(sharing,"应用分享码到当前配置","Apply share code") {
+        val sharing=shell.disclosure(configuration,"导入与分享配方","Import & share recipes",
+            expanded=!preferences.getString("recipe_draft","").isNullOrBlank(),helpText=copy(
+                "粘贴 FFC2 配方、FFS2 或旧 FFS1 短码，也可以打开配方文件。可选材料、拍摄、冲洗和扫描，单独药液在冲洗台使用。\n\n特殊材料请同时选中配套工艺。缺少短码基准时请索取完整 FFC2。手机无法运行的配方可保留原码转发。\n\n点应用后生效。清空再应用恢复默认，已装卷和已冻结任务保持原样。",
+                "Paste FFC2, FFS2 or an older FFS1 code, or open a recipe file. Choose stock, capture, process or scan. Use individual bath solutions in the process editor.\n\nSelect special stocks with their process. Ask for a full FFC2 if a baseline is missing. You can forward unsupported recipes.\n\nTap Apply to use a recipe. Clear and apply to reset defaults. Loaded rolls and frozen jobs keep their settings."))
+        // Android's single-line EditText can silently truncate long desktop recipes.
+        recipe.maxLines=1
+        recipe.setHorizontallyScrolling(true)
+        recipe.setText(preferences.getString("recipe_draft",""))
+        shell.field(sharing,recipe,copy("分享码","Share code"))
+        recipe.hint=copy("粘贴分享码","Paste a code")
+        button(sharing,"特殊材料与配套工艺…","Special stock and process…") {
             runCatching {
-                if(com.filmfoundry.app.session.ExperimentalMaterialUnlock(activity).tryUnlock(recipe.text.toString())) {
-                    recipe.setText(lastValidRecipeText);saveDrafts();onExperimentalMaterialsUnlocked()
-                    status(copy("实验材料已打开，入口在设置页","Experimental materials are open from Settings"))
-                } else if(seasonal.tryUnlock(recipe.text.toString())) {
-                    recipe.setText(lastValidRecipeText)
+                val pairs = SpecialStockPairs.entries
+                AlertDialog.Builder(activity).setTitle(copy("选择手机简化工艺","Choose a reduced process"))
+                    .setItems(pairs.map { it.name }.toTypedArray()) { _, index ->
+                        val pair = pairs[index]
+                        recipe.setText(pair.code)
+                        runCatching { applySharedRecipe(appliedRecipe.select(pair.items),setOf("film","develop")) }
+                            .onFailure { status(it.message.orEmpty()) }
+                    }.setNegativeButton(copy("取消","Cancel"),null).show()
+            }.onFailure { status(it.message.orEmpty()) }
+        }
+        button(sharing,"应用配方","Apply share code") {
+            runCatching {
+                if(seasonal.tryUnlock(recipe.text.toString())) {
+                    recipe.setText(appliedRecipe.code)
                     stages.updateBuiltins(builtin);saveDrafts()
                     status(copy("四季合集已解锁：4 款负片与 4 款反转片","Seasons unlocked: 4 negative and 4 reversal stocks"))
                 } else {
                     val pasted = recipe.text.toString()
-                    val collection = pasted.takeIf { it.isNotBlank() }?.let(PresetShareCodec::readCollection)
+                    val collection = pasted.takeIf { it.isNotBlank() }?.let(PresetShareCodec::readSelection)
                     if (collection != null) {
-                        recipe.setText(lastValidRecipeText)
-                        showRecipeCollection(activity, shell, collection, pasted, ::shareSocial) { selected ->
-                            val values = PresetShareCodec.apply(recipeInput.read(lastValidRecipeText), selected)
-                            applySharedRecipe(values, RecipeShareCodec.encode(values), selected.map { it.kind }.toSet())
+                        showRecipeCollection(activity, shell, collection, pasted) { selected ->
+                            applySharedRecipe(appliedRecipe.select(selected), selected.map { it.kind }.toSet())
                         }
-                    } else applySharedRecipe(recipeInput.read(pasted), pasted, setOf("film", "develop", "scanner", "capture"))
+                    } else applySharedRecipe(AppliedRecipe.read(pasted), setOf("film", "develop", "scanner", "capture"))
                 }
             }.onFailure { status(it.message.orEmpty()) }
         }
-        fun copyCurrentRecipe(short: Boolean) {
+        fun exportCurrentRecipe(asFile: Boolean) {
             runCatching {
                 val roll=(current ?: developmentRoll ?: scanResult?.sourceRollId)?.let(library::roll)
                 var values=readRecipe();if(roll != null) values=values+("film" to roll.filmRecipe)
-                values=stages.development(values,roll?.developRecipe.orEmpty())
+                values=stages.development(values,roll?.developRecipe.orEmpty(),forSharing=true)
                 values=stages.observation(values,roll?.scannerRecipe.orEmpty(),includeOutput=false)
                 val border = roll?.captureSettings?.get("film_border") ?: shareFilmBorder(values)
                 values = values + ("film_border" to border)
                 require(section(values, "develop")["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
-                val fullCode=if (short) RecipeShareCodec.encodeSocialRecipe(values) else RecipeShareCodec.encode(values)
-                if (short) shareSocial(fullCode) else {
-                    (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry",fullCode))
-                    status(copy("已复制 · ${fullCode.length} 字符","Copied · ${fullCode.length} characters"))
-                }
+                val fullCode = RecipeShareCodec.encode(values)
+                if (asFile) saveRecipeFile(fullCode) else recipeSharing.share(fullCode)
             }.onFailure { status(it.message.orEmpty()) }
         }
-        button(sharing,"复制当前配置离线短码","Copy offline short code") { copyCurrentRecipe(true) }
+        button(sharing,"分享当前配方","Share current recipe") { exportCurrentRecipe(asFile = false) }
         button(sharing,"打开配方文件…","Open recipe file…") { importRecipe.launch(arrayOf("*/*")) }
-        button(sharing,"缩短输入框里的分享码","Shorten the pasted code") {
+        button(sharing,"复制输入框原码","Copy original input code") {
+            runCatching {
+                val code = recipe.text.toString().trim()
+                recipeSharing.share(code, original = true)
+            }.onFailure { status(it.message.orEmpty()) }
+        }
+        button(sharing,"改用手机扫描预设…","Choose a phone scanner…") { stages.choosePhoneScanner() }
+        button(sharing,"生成短码","Shorten the pasted code") {
             runCatching {
                 val input = recipe.text.toString()
-                PresetShareCodec.readCollection(input)
-                shareSocial(input)
+                recipeSharing.share(input, pasted = true)
             }.onFailure { status(it.message.orEmpty()) }
         }
-        button(sharing,"复制当前配置分享码","Copy current configuration share code") { copyCurrentRecipe(false) }
+        button(sharing,"保存完整配方…","Save complete recipe…") { exportCurrentRecipe(asFile = true) }
         val recipeHelp=shell.disclosure(configuration,"配方支持与操作说明","Recipe support & help")
         button(recipeHelp,"查看本配方在手机版的支持情况","Phone support for this recipe") {
             runCatching {
                 val roll=(developmentRoll ?: current)?.let(library::roll)
                 val base=readRecipe()+("film" to (roll?.filmRecipe ?: section(readRecipe(),"film")))
-                val process=stages.development(base,roll?.developRecipe.orEmpty())
+                val process=stages.development(base,roll?.developRecipe.orEmpty(),forSharing=true)
                 val scan=stages.observation(base,roll?.scannerRecipe.orEmpty())
                 val profile=if(roll==null) defaultFormationProfile() else roll.captureSettings[PhoneFormationProfile.ROLL_SETTING]
-                val entries=PhoneRecipeCapabilities.inspect(process,PhoneRecipeCapabilities.Stage.DEVELOP,profile).entries+
-                    PhoneRecipeCapabilities.inspect(scan,PhoneRecipeCapabilities.Stage.SCAN).entries
+                val entries=(PhoneRecipeCapabilities.inspect(base,PhoneRecipeCapabilities.Stage.CAPTURE,profile).entries+
+                    PhoneRecipeCapabilities.inspect(process,PhoneRecipeCapabilities.Stage.DEVELOP,profile).entries+
+                    PhoneRecipeCapabilities.inspect(scan,PhoneRecipeCapabilities.Stage.SCAN).entries).distinct()
                 AlertDialog.Builder(activity).setTitle(copy("手机版配方能力","Phone recipe capabilities"))
                     .setMessage(capabilityText(shell,PhoneRecipeCapabilities.Report(entries.distinct()))+"\n\n"+
                         entries.joinToString("\n") { it.path+" · "+when(it.status) {
@@ -644,19 +743,22 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     .setPositiveButton(copy("知道了","Got it"),null).show()
             }.onFailure { status(it.message.orEmpty()) }
         }
-        button(recipeHelp,"照片、底片和相册","Photos, negatives and the phone gallery") {
+        button(recipeHelp,"照片、底片与材料","Photos, film and sheets") {
             AlertDialog.Builder(activity).setTitle(copy("怎么看、怎么导出","Viewing and export")).setMessage(copy(
-                "胶卷保存拍摄原片与潜影；冲洗生成底片；扫描底片生成照片。三层资源独立管理。\n\n图像页点「来源」可查看对应胶卷、冲洗批次和扫描记录。\n\n照片与观片图可导出到系统相册或文件夹；NPZ 是供电脑版继续处理的材料文件。导出不删除软件内资源。",
-                "Rolls retain captures and latents; development creates film; scanning creates photos. Each layer is managed independently.\n\nTap Source in the viewer to find the roll, development batch and scan record.\n\nExport photos or film-view images to the system gallery or a folder. NPZ files are materials for desktop processing. Export keeps the app's resources."))
+                "胶卷保存拍摄原片与潜影。冲洗生成底片，扫描生成照片。图像页点「来源」可查看对应的胶卷、冲洗批次和扫描记录。\n\n在「底片与材料」打开材料，左右滑动预览切换正负面。点「材料堆叠」查看转印分支。删除照片会保留已有母版。删除双片母版会一并移除正负面，保留已存照片和后续转印。\n\n可将照片和观片图导出到系统相册或文件夹，也可导出 NPZ 供电脑版继续处理。导出后软件内的资源保留。",
+                "Rolls retain captures and latents. Development creates film, and scanning creates photos. Tap Source in the viewer to find the roll, development batch and scan record.\n\nOpen a sheet in Film & sheets. Swipe the preview to switch faces. Tap Stack to explore prints. Deleting a photo keeps its master. Deleting a paired master removes both faces and keeps saved photos and prints.\n\nExport photos and film views to the system gallery or a folder, or export NPZ files for desktop processing. Export keeps the app's resources."))
                 .setPositiveButton(copy("知道了","Got it"),null).show()
         }
         stages=StageRecipeControls(activity,shell,builtin,storage,::readRecipe)
+        if (recipeRecovery.protectedKeys.isNotEmpty() || stages.unreadableOverrides.isNotEmpty()) {
+            shell.note(sharing,"部分旧配置无法读取，已保护原码。可在这里重新应用有效配方。",
+                "Some saved settings could not be read. Original codes are protected. Apply a valid recipe here.")
+        }
         shell.scanUndo.setOnClickListener { stages.undoScan() };shell.scanRedo.setOnClickListener { stages.redoScan() }
         stages.onHistoryChanged={ undo,redo -> shell.scanUndo.isEnabled=undo;shell.scanRedo.isEnabled=redo }
         (scanBatchWithSettings.parent as? android.view.ViewGroup)?.removeView(scanBatchWithSettings)
         stages.scanExtras.addView(scanBatchWithSettings,LinearLayout.LayoutParams(-1,-2))
         shell.action(stages.scanExtras,"扫描使用指南","Scanner guide") { shell.openGuide(MobileShell.Page.SCAN) }
-        shell.note(stages.scanOutput,"按选定格式与处理质量保存到图库，原底片保留。","Save to the app Library; the source film stays.")
         scanExportAfterSave.text=copy("保存后同时导出到系统相册","Also export to system gallery after saving")
         stages.scanOutput.addView(scanExportAfterSave)
         (scanRefresh.parent as? android.view.ViewGroup)?.removeView(scanRefresh)
@@ -719,20 +821,31 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     fun saveDrafts() {
         stages.save()
-        preferences.edit().putString("recipe_draft",recipe.text.toString()).putBoolean("auto_preview",autoFirstPreview.isChecked)
+        val edit = preferences.edit()
+        recipeRecovery.write("recipe_applied",appliedRecipe.code,appliedByUser) { key,value -> edit.putString(key,value) }
+        if (recipe.text.length <= AppliedRecipe.MAX_CHARS) edit.putString("recipe_draft",recipe.text.toString())
+        edit.putBoolean("auto_preview",autoFirstPreview.isChecked)
             .putBoolean("auto_advance",autoAdvance.isChecked).putBoolean("panorama",panorama.isChecked)
             .putString("current_roll",current).apply()
     }
-    private fun readRecipe(): Map<String,Any?> = recipeInput.read(recipe.text.toString()).also { lastValidRecipeText=recipe.text.toString() }
-    private fun applySharedRecipe(values: Map<String, Any?>, text: String, kinds: Set<String>) {
-        CoatingStack.read(section(values, "film")["coating_stack"])
-        val develop = section(values, "develop")
-        ProcessSteps.validate(develop)
-        require(develop["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
+    private fun readRecipe(): Map<String,Any?> = appliedRecipe.values
+    private fun applySharedRecipe(next: AppliedRecipe, kinds: Set<String>) {
+        val blocked = next.preflight(kinds)
+        if (blocked.isNotEmpty()) {
+            throw IllegalArgumentException(copy("仅保留原码，当前配置未变。\n","Forward only. Current settings unchanged.\n") +
+                capabilityText(shell,PhoneRecipeCapabilities.Report(blocked)))
+        }
+        val values = next.values
         val border = section(values, "film_border").takeIf { "capture" in kinds && it.isNotEmpty() }
         val patterns = border?.let(FilmEdgeSettings::patterns)?.let(RecipeJson::text)
-        if (recipe.text.toString() != text) recipe.setText(text)
-        stages.useSharedRecipe(values, process = "develop" in kinds, scan = "scanner" in kinds)
+        val previous = appliedRecipe
+        appliedRecipe = next
+        try {
+            stages.useSharedRecipe(values, process = "develop" in kinds, scan = "scanner" in kinds)
+        } catch (error: Exception) {
+            appliedRecipe = previous
+            throw error
+        }
         if (patterns != null) {
             preferences.edit().putString("film_factory_pattern_v1", patterns)
                 .putString("shared_border_load_format", preferences.getString("load_format", "135"))
@@ -741,11 +854,16 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     (border["factory_marks"] as? Boolean)?.let { putBoolean("film_factory_marks", it) }
                 }.apply()
         }
-        lastValidRecipeText = text
+        appliedByUser = true
         saveDrafts()
-        status(copy("配置已应用；已装胶卷和原任务保留。", "Recipe applied. Loaded rolls and existing tasks are retained."))
+        val paired = section(values,"develop")["coating_program"] != null && "film" in kinds
+        status(if(paired) copy("已应用手机简化工艺。新装卷时选择「当前分享码／默认材料」。",
+            "Reduced process applied. Choose Current share when loading a new roll.")
+            else copy("配置已应用，已装胶卷和原任务保留。", "Recipe applied. Loaded rolls and existing tasks are retained."))
     }
-    private fun scanRecipe(rollId: String)=stages.observation(readRecipe(),library.roll(rollId).scannerRecipe,references.stats(rollId))
+    private fun scanRecipe(rollId: String)=stages.observation(readRecipe()+("film" to library.roll(rollId).filmRecipe),
+        library.roll(rollId).scannerRecipe,references.stats(rollId))
+        .also { requirePhoneStage(shell, it, PhoneRecipeCapabilities.Stage.SCAN) }
     private fun confirm(title: String,message: String,positive: String,action: ()->Unit) {
         AlertDialog.Builder(activity).setTitle(title).setMessage(message).setNegativeButton(copy("取消","Cancel"),null)
             .setPositiveButton(positive) { _,_->if(available() && !running && !captureInProgress()) action() }.show()
@@ -759,11 +877,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         panel.fill { dialog.dismiss() }
         shell.decorate(panel);dialog.show()
     }
-    private fun galleryLead(): String {
-        val name=galleryRoll?.let { rollName(it) }
-        val head=if(name==null) "" else copy("$name。","$name. ")
-        return head+if(negativesSelected) copy("点按观片 · 长按多选","Tap to view · hold to select")
-            else copy("点按查看 · 长按多选","Tap to view · hold to select")
+    private fun syncMaterialTabs() {
+        materialTabs.visibility=if(negativesSelected && galleryRoll==null) android.view.View.VISIBLE else android.view.View.GONE
+        val row=materialTabs.getChildAt(0) as LinearLayout
+        for(i in 0 until row.childCount) row.getChildAt(i).isSelected=i==materialFilter.ordinal
     }
     private fun buildViewer() {
         val column=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(android.graphics.Color.rgb(16,16,16)) }
@@ -771,7 +888,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val bar=LinearLayout(activity).apply { gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(shell.dp(8),shell.dp(4),shell.dp(8),shell.dp(4)) };column.addView(bar)
         Button(activity).apply { tag="camera_action";shell.navigationIcon(this,NavigationIcon.BACK,true);contentDescription=copy("返回上一页","Go back");setOnClickListener { shell.back() };bar.addView(this,LinearLayout.LayoutParams(shell.dp(52),shell.dp(52))) }
         viewerTitle.apply { textSize=16f;setTextColor(android.graphics.Color.WHITE);typeface=android.graphics.Typeface.DEFAULT_BOLD };bar.addView(viewerTitle,LinearLayout.LayoutParams(0,-2,1f))
-        viewerTitle.maxLines=2;viewerTitle.ellipsize=android.text.TextUtils.TruncateAt.END
+        viewerTitle.reserveLines(2,copy("图像","Image"))
         Button(activity).apply { text=copy("来源","Source");tag="camera_action";contentDescription=copy("查看当前图像的来源记录","View source history for this image");setOnClickListener {
             if(!idle()) return@setOnClickListener
             showingSaved?.let { originDialog(it.rollId,it.frameIndex,it.resultId,it);return@setOnClickListener }
@@ -783,19 +900,49 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             if(saved == null) libraryResult?.let(::chooseResultAdvanced) else photoOptions(saved)
         } };bar.addView(viewerMore,LinearLayout.LayoutParams(shell.dp(56),shell.dp(52)))
         viewerMode.apply { text=copy("观片方式","Viewing mode");tag="camera_action"
+            maxLines=2
+            setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
             setOnClickListener { if(canBrowse()) libraryResult?.let(::viewingModes) } }
         val modeRow=LinearLayout(activity);column.addView(modeRow)
-        modeRow.addView(viewerMode,LinearLayout.LayoutParams(0,-2,1f))
-        viewerLight.apply { tag="camera_action";setOnClickListener { if(canBrowse()) libraryResult?.let { if(viewerSceneLight) openCameraView(it) else viewingLight(it) } } }
-        modeRow.addView(viewerLight,LinearLayout.LayoutParams(-2,-2))
-        viewerHint.apply { textSize=13f;setTextColor(android.graphics.Color.LTGRAY);setPadding(shell.dp(16),0,shell.dp(16),shell.dp(8));visibility=android.view.View.GONE }
+        modeRow.gravity=android.view.Gravity.CENTER_VERTICAL
+        modeRow.addView(viewerMode,LinearLayout.LayoutParams(0,shell.dp(52),1f))
+        liveRelief.apply {
+            text=copy("浮雕","Relief")
+            contentDescription=copy("实景透射 · 乳剂浮雕","Scene transmission · Emulsion relief")
+            maxLines=1
+            setAutoSizeTextTypeUniformWithConfiguration(11,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            visibility=android.view.View.GONE
+            setOnClickListener { updateLiveRelief() }
+        }
+        modeRow.addView(liveRelief,LinearLayout.LayoutParams(shell.dp(96),shell.dp(52)))
+        viewerLight.apply {
+            tag="camera_action"
+            setOnClickListener {
+                if(!canBrowse()) return@setOnClickListener
+                val result=libraryResult ?: return@setOnClickListener
+                if(viewerSceneLight) recenterScene?.invoke() ?: openCameraView(result)
+                else viewingLight(result)
+            }
+        }
+        modeRow.addView(viewerLight,LinearLayout.LayoutParams(-2,shell.dp(52)))
+        viewerHint.apply { textSize=13f;reserveLines(1,copy("观片方式","Viewing mode"));setTextColor(android.graphics.Color.LTGRAY);setPadding(shell.dp(16),0,shell.dp(16),shell.dp(8));visibility=android.view.View.GONE }
         column.addView(viewerHint)
         image.contentDescription=copy("图像，双指或双击缩放，左右滑动切换","Image; pinch or double-tap to zoom, swipe to browse")
         image.onPrevious={ browseImage(-1) };image.onNext={ browseImage(1) }
         image.onDetailRequested=::loadNegativeDetail
         column.addView(image,LinearLayout.LayoutParams(-1,0,1f))
         viewerRating=ViewerRatingBar(shell,galleryDisplay) { listsDirty=true };column.addView(viewerRating)
-        viewerCaption.apply { textSize=12f;minLines=2;maxLines=3;ellipsize=android.text.TextUtils.TruncateAt.END;setTextColor(android.graphics.Color.LTGRAY);setPadding(shell.dp(16),shell.dp(8),shell.dp(16),shell.dp(8)) };column.addView(viewerCaption)
+        val details=copy("图像信息","Image details")
+        viewerCaption.apply {
+            textSize=12f;reserveLines(2,details);setTextColor(android.graphics.Color.LTGRAY)
+            setPadding(shell.dp(16),shell.dp(6),shell.dp(16),0)
+        }
+        viewerNotice.apply {
+            textSize=12f;reserveLines(1,details);setTextColor(android.graphics.Color.LTGRAY)
+            setPadding(shell.dp(16),0,shell.dp(16),shell.dp(6))
+        }
+        column.addView(viewerCaption,LinearLayout.LayoutParams(-1,-2))
+        column.addView(viewerNotice,LinearLayout.LayoutParams(-1,-2))
         val row=LinearLayout(activity).apply { setPadding(shell.dp(8),0,shell.dp(8),shell.dp(8)) };column.addView(row)
         previousImage.text="‹";previousImage.contentDescription=copy("上一张","Previous image");previousImage.setOnClickListener { if(canBrowse()) { if(viewerSceneLight) browseImage(-1) else image.navigate(-1) } }
         nextImage.text="›";nextImage.contentDescription=copy("下一张","Next image");nextImage.setOnClickListener { if(canBrowse()) { if(viewerSceneLight) browseImage(1) else image.navigate(1) } }
@@ -805,14 +952,15 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val saved=showingSaved
             if(saved != null) exportSavedPhoto(saved) else libraryResult?.let(::openScanner)
         }
-        row.addView(previousImage,LinearLayout.LayoutParams(shell.dp(52),shell.dp(52)))
+        row.gravity=android.view.Gravity.CENTER_VERTICAL
+        row.addView(previousImage,LinearLayout.LayoutParams(shell.dp(52),-1))
         shell.navigationIcon(viewerRotate,NavigationIcon.ROTATE,true)
         viewerRotate.contentDescription=copy("顺时针旋转90°，记住方向并用于图片导出","Rotate clockwise 90 degrees; remember orientation for image exports")
         viewerRotate.tooltipText=viewerRotate.contentDescription
         viewerRotate.setOnClickListener { rotateViewedImage() }
-        row.addView(viewerRotate,LinearLayout.LayoutParams(shell.dp(48),shell.dp(48)))
-        row.addView(viewerPrimary,LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=shell.dp(6);marginEnd=shell.dp(6) })
-        row.addView(nextImage,LinearLayout.LayoutParams(shell.dp(52),shell.dp(52)))
+        row.addView(viewerRotate,LinearLayout.LayoutParams(shell.dp(52),-1))
+        row.addView(viewerPrimary,LinearLayout.LayoutParams(0,-1,1f).apply { marginStart=shell.dp(6);marginEnd=shell.dp(6) })
+        row.addView(nextImage,LinearLayout.LayoutParams(shell.dp(52),-1))
     }
     private fun updateViewerNavigation() {
         val ratingKey=showingSaved?.let { "photo:${it.id}" } ?: libraryResult?.let { "negative:${it.resultId}" }
@@ -825,7 +973,9 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         viewerRotate.visibility=if(viewerSceneLight) android.view.View.GONE else android.view.View.VISIBLE
         viewerRotate.isEnabled=canBrowse() && !metadataBusy && !image.pageLoading && image.drawable!=null && !image.isTurning
         viewerMode.visibility=if(saved==null) android.view.View.VISIBLE else android.view.View.GONE
-        viewerHint.visibility=viewerMode.visibility
+        viewerHint.visibility=if(viewerSceneLight) android.view.View.GONE else viewerMode.visibility
+        liveRelief.visibility=if(saved==null && viewerSceneLight) android.view.View.VISIBLE else android.view.View.GONE
+        liveRelief.isEnabled=liveSession!=null
         viewerMode.isEnabled=canBrowse()
         viewerMode.text=when {
             saved!=null -> copy("观片方式","Viewing mode")
@@ -834,9 +984,19 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             else -> copy("灯台 ▾","Light table ▾")
         }
         viewerLight.visibility=if(saved==null && viewerDisplayMode=="viewer_light_table") android.view.View.VISIBLE else android.view.View.GONE
-        viewerLight.text=if(viewerSceneLight) copy("重启实景","Restart camera") else copy("灯光","Light")
+        updateViewerLightLabel()
         viewerLight.isEnabled=canBrowse()
         prepareNeighbors(index,size)
+    }
+    private fun updateViewerLightLabel() {
+        val lightLabel=when {
+            !viewerSceneLight -> copy("灯光","Light")
+            recenterScene!=null -> copy("回正","Recenter")
+            else -> copy("重启实景","Restart camera")
+        }
+        viewerLight.text=if(viewerSceneLight) "↻" else lightLabel
+        viewerLight.contentDescription=lightLabel
+        viewerLight.tooltipText=lightLabel
     }
     private fun prepareNeighbors(index: Int,size: Int) {
         if(viewerSceneLight) return
@@ -915,9 +1075,9 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val develop=section(recipe,"develop")
         val roll=library.roll(id)
         val inspection=runCatching { RecipeDrafts.inspectProcess(roll.filmRecipe,develop,roll.captureSettings[PhoneFormationProfile.ROLL_SETTING]) }.getOrNull()
-        val process=ProcessPresentation.program(inspection?.program ?: develop["program_key"] as? String,copy("zh","en")=="en")
+        val process=ProcessPresentation.program(inspection?.program ?: develop["program_key"] as? String,::copy)
         return rollName(id)+copy(" · ${roll.exposedCount()} 格\n"," · ${roll.exposedCount()} frames\n")+materialLabel(roll)+"\n"+process+
-            (inspection?.let { "\n"+copy("预期底片：","Expected film: ")+ProcessPresentation.result(it,copy("zh","en")=="en") } ?: "")+
+            (inspection?.let { "\n"+copy("预期底片：","Expected film: ")+ProcessPresentation.result(it,::copy) } ?: "")+
             copy("\n预设显影／自定义浴默认时长：${develop["time_min"] ?: 8} 分钟","\nTemplate development / custom bath duration: ${develop["time_min"] ?: 8} minutes")+
             (develop["temperature_c"]?.let { " · $it °C" } ?: "")+
             if(photos.enabled) "\n"+scanExecutionInfo(roll.exposedCount(),photos.recipe.orEmpty()) else copy("\n只保存冲洗底片，之后可另行扫描。","\nSave developed film only; scan later.")
@@ -937,11 +1097,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun photoSourceName(saved: SavedScan): String {
         val id = saved.materialChoiceId ?: return rollName(saved.rollId)
         val choice = ExperimentalMaterialShot.choices.firstOrNull { it.id == id }
-        return choice?.let { copy(it.zh, it.en) } ?: id
+        return (if(saved.donorScan!=null) copy("银负片扫描 · ","Negative scan · ") else "")+(choice?.let { copy(it.zh, it.en) } ?: id)
     }
-    private fun photoTileTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)
+    private fun sheetDepth(saved: SavedScan)=saved.sheet?.steps?.size?.takeIf { it>0 }?.let { copy(" · 第 ${it+1} 层"," · Layer ${it+1}") }.orEmpty()
+    private fun photoTileTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)+sheetDepth(saved)
         else LibraryInfoPresentation.photoTitle(rollName(saved.rollId),saved.frameIndex,saved.id,copy("zh","en")=="en")
-    private fun photoViewerTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)
+    private fun photoViewerTitle(saved: SavedScan) = if (saved.materialChoiceId != null) photoSourceName(saved)+sheetDepth(saved)
         else frameLabel(saved.frameIndex)+" · "+scanLabel(saved.id)
     private fun photoCaption(saved: SavedScan)=informationText(information.savedPhotoFacts(saved,
         information.peek(saved.resultId)?.polarity),photo=true)+" · ${saved.format.extension.uppercase()} ${saved.precisionBits} bit"
@@ -964,8 +1125,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             activity.runOnUiThread {
                 if(activity.isDestroyed || shell.selected!=MobileShell.Page.VIEWER) return@runOnUiThread
                 if(saved!=null && showingSaved?.id!=saved.id || saved==null && (showingSaved!=null || libraryResult?.resultId!=result?.resultId)) return@runOnUiThread
-                val loading=copy(" · 加载预览…"," · Loading preview…").takeIf { viewerCaption.text.contains(it) }.orEmpty()
-                viewerCaption.text=informationText(facts,photo=saved!=null)+loading+missing?.let { "\n$it" }.orEmpty()
+                val info=informationText(facts,photo=saved!=null)
+                viewerCaption.text=if(missing==null) info else "$missing\n"+info.replace("\n"," · ")
                 viewerCaption.contentDescription=null
             }
         }
@@ -977,7 +1138,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             LibraryInfoDialog.Content(information.roll(roll),listOf(
                 LibraryInfoDialog.Section(copy("材料","Material"),roll.filmRecipe),
                 LibraryInfoDialog.Section(copy("形成方式","Formation"),description=
-                    if(roll.captureSettings[PhoneFormationProfile.ROLL_SETTING]==PhoneFormationProfile.LIGHTWEIGHT)
+                    if(roll.captureSettings[PhoneFormationProfile.ROLL_SETTING] in
+                        listOf(PhoneFormationProfile.LIGHTWEIGHT,PhoneFormationProfile.BATH_LIGHTWEIGHT))
                         lightweightDescription()
                     else if(PhoneFormationProfile.isLightweight(roll.captureSettings[PhoneFormationProfile.ROLL_SETTING]))
                         copy("轻量形成：保留颗粒的明暗响应、材料与药浴差异；简化分层颗粒，省略邻接效应和 DIR 抑制。药痕、网纹采用参数触发的密度附加。像素尺寸与扫描流程不变。",
@@ -995,12 +1157,15 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val roll=runCatching { library.roll(result.sourceRollId) }.getOrNull()
             val facts=runCatching { information.negative(result) }.getOrDefault(LibraryFacts())
             val record=runCatching { information.opticalRecord(result) }.getOrDefault(emptyMap())
-            val capture=roll?.let { runCatching { information.captureRecord(it,result.sourceFrameIndex) }.getOrDefault(emptyMap()) }.orEmpty()
+            val receipt=roll?.let { runCatching { information.captureRecord(it,result.sourceFrameIndex) }.getOrDefault(emptyMap()) }.orEmpty()
+            val capture=com.filmfoundry.workflow.SheetHistory.capture(record).ifEmpty { receipt }
+            val measurements=FrameExposure.summary(capture)
             val origin=provenance.resolve(result.sourceRollId,result.sourceFrameIndex,result.resultId)
             LibraryInfoDialog.Content(facts,listOf(
                 sourceSection(origin),
                 LibraryInfoDialog.Section(copy("材料","Material"),section(result.developRecipe,"film").ifEmpty { roll?.filmRecipe.orEmpty() }),
-                LibraryInfoDialog.Section(copy("拍摄","Capture"),capture),
+                LibraryInfoDialog.Section(copy("拍摄","Capture"),capture,measurements.takeIf { it.isNotEmpty() }),
+                LibraryInfoDialog.Section(copy("采集明细","Capture details"),receipt.ifEmpty { capture }),
                 LibraryInfoDialog.Section(copy("冲洗配方","Development recipe"),result.developRecipe),
                 LibraryInfoDialog.Section(copy("介质记录","Medium record"),record),identitySection(origin)),
                 note=if(!storage.existsPrivate(result.opticalPath)) copy("底片文件缺失，保留的配置记录仍可查看。","Film file missing; recorded settings remain available.")
@@ -1011,10 +1176,22 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         informationDialogs.show(copy("照片信息","Photo information")) {
             if (saved.materialChoiceId != null) return@show LibraryInfoDialog.Content(
                 information.photo(saved,null), listOf(
-                    LibraryInfoDialog.Section(copy("来源","Source"), description=copy("实验材料 · 单张相机","Experimental materials · Single-shot camera")),
-                    LibraryInfoDialog.Section(copy("材料","Material"), description=photoSourceName(saved))
+                    LibraryInfoDialog.Section(copy("材料路径","Material path"), description=sheetRoute(saved)+saved.donorScan?.let { scan ->
+                        "\n"+donorLabel(saved)+" · "+scan.source
+                    }.orEmpty()),
+                    LibraryInfoDialog.Section(copy("曝光记录","Exposure record"),description=saved.sheet?.let { history ->
+                        val initial=history.steps.firstOrNull()?.inverted ?: history.inverted
+                        val origin=when(initial) {
+                            true -> copy("初始曝光反相已开","Initial exposure inverted")
+                            false -> copy("初始曝光反相已关","Initial exposure unchanged")
+                            null -> copy("由已形成介质转印","Printed from an existing medium")
+                        }
+                        (listOfNotNull(FrameExposure.summary(history.capture).takeIf { it.isNotBlank() },origin)+history.steps.map { sheetRole(it.role)+" · "+it.ev+" EV" }+history.group).joinToString("\n")
+                    } ?: copy("旧照片没有记录初始曝光","Initial exposure was not recorded")),
+                    LibraryInfoDialog.Section(copy("采集明细","Capture details"),saved.sheet?.capture.orEmpty())
                 ), photo=true)
             val source=library.developedResult(saved.resultId)
+            val sourceCapture=source?.let { runCatching { com.filmfoundry.workflow.SheetHistory.capture(information.opticalRecord(it)) }.getOrNull() }.orEmpty()
             val recipe=RecipeShareCodec.decode(saved.recipeShare)
             val origin=provenance.resolve(saved.rollId,saved.frameIndex,saved.resultId,saved)
             val sourceFacts=source?.let { runCatching { information.negative(it) }.getOrNull() }
@@ -1029,24 +1206,270 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 LibraryInfoDialog.Section(copy("材料","Material"),section(origin.sourceRecipe,"film")),
                 LibraryInfoDialog.Section(copy("冲洗","Development"),section(origin.sourceRecipe,"develop")),
                 LibraryInfoDialog.Section(copy("扫描","Scan"),section(recipe,"scanner")),
+                LibraryInfoDialog.Section(copy("拍摄","Capture"),sourceCapture,FrameExposure.summary(sourceCapture).takeIf { it.isNotBlank() }),
                 LibraryInfoDialog.Section(copy("保存时扫描配方","Saved scan recipe"),recipe),identitySection(origin)),photo=true,
                 note=notes.takeIf { it.isNotEmpty() }?.joinToString("\n"))
         }
     }
     private fun bindRollInformation(view: TextView,roll: Roll,prefix: String="") {
         val key=roll.rollId;view.tag=key
+        view.reserveLines(if(prefix.isEmpty()) 3 else 4)
         worker.execute {
             val facts=runCatching { information.roll(roll) }.getOrDefault(LibraryFacts())
             activity.runOnUiThread { if(!activity.isDestroyed && view.tag==key)
                 view.text=prefix+informationText(facts,material=true) }
         }
     }
+    private fun sheetLabel(id: String?)=ExperimentalMaterialShot.choices.firstOrNull { it.id==id }
+        ?.let { copy(it.zh,it.en) } ?: id ?: copy("胶片底片","Film master")
+    private fun sheetRole(role: String)=when(role) {
+        "receiver" -> copy("接收正片","Receiver")
+        "silver_negative" -> copy("银负片 · 透射","Silver negative · Transmission")
+        "donor_residue" -> copy("供体残片 · 反射","Donor residue · Reflection")
+        "wet_negative" -> copy("玻璃负片 · 透射","Glass negative · Transmission")
+        "film" -> copy("原底片","Source film")
+        else -> copy("成像面 · 反射","Image surface · Reflection")
+    }
+    private fun sheetRoute(saved: SavedScan): String {
+        val trace=saved.sheet ?: return photoSourceName(saved)
+        return (trace.steps.map { sheetLabel(it.choice) }+photoSourceName(saved)).joinToString(" → ")
+    }
+
+    private fun donorLabel(saved: SavedScan)=saved.donorScan?.let {
+        (if(it.invert) copy("透射转正","Positive scan") else copy("负片透射","Negative scan"))+" · "+it.ev+" EV"
+    }.orEmpty()
+
+    private fun materialStack(saved: SavedScan,face: String?=null) {
+        // Early silver plates have a master but no sheet_history.
+        val steps=saved.sheet?.steps.orEmpty()
+        val page=shell.selected
+        worker.execute {
+            val catalog=runCatching {
+                val shelf=MaterialShelf(scans.sheetCatalog())
+                val path=(steps.map { it.sourceId }+listOfNotNull(saved.id,saved.donorScan?.source)).distinct()
+                shelf to path.associateWith { id -> shelf.byId[id]?.let { scans.sheetBytes(it) } }
+            }
+            activity.runOnUiThread {
+                if(!canBrowse() || shell.selected!=page || page==MobileShell.Page.VIEWER && showingSaved?.id!=saved.id) return@runOnUiThread
+                val (shelf,sizes)=catalog.getOrElse { status(copy("无法读取材料记录","Cannot read material records"));return@runOnUiThread }
+                val sourceId=saved.donorScan?.source ?: saved.id
+                val focus=shelf.byId[sourceId] ?: saved
+                val role=if(saved.donorScan!=null) "silver_negative" else face ?: focus.mainRole
+                guide(copy("材料堆叠与来源","Material stack and sources")) { close ->
+                    fun describe(item: SavedScan?): String {
+                        if(item==null) return ""
+                        val amount=sizes[item.id]?.let { String.format(java.util.Locale.ROOT," · %.1f MiB",it/1048576.0) }.orEmpty()
+                        return " · ${item.width} × ${item.height}"+amount+when {
+                            item.sheetImageOnly -> copy(" · 仅成片"," · Image only")
+                            item.materialOnly -> copy(" · 仅母版"," · Master only")
+                            else -> ""
+                        }
+                    }
+                    val amount=String.format(java.util.Locale.ROOT,"%.1f MiB",sizes.values.filterNotNull().sum()/1048576.0)
+                    val route=copy("路径占用 ","Sheets on path ")+amount
+                    shell.note(this,route,route)
+                    val inverted=steps.firstOrNull()?.inverted ?: saved.sheet?.inverted
+                    if(inverted!=null) shell.note(this,if(inverted) "初始曝光反相 · 开" else "初始曝光反相 · 关",
+                        if(inverted) "Initial inversion · On" else "Initial inversion · Off")
+                    fun visit(item: SavedScan,side: String?=null) {
+                        close()
+                        if(item.hasSheet) showSheet(item,side) else openSavedPhoto(item,listOf(item))
+                    }
+                    steps.forEachIndexed { i,step ->
+                        val film=step.role=="film"
+                        val negative=if(film) library.developedResult(step.sourceId) else null
+                        val item=if(film) null else shelf.byId[step.sourceId]
+                        val title="${i+1}  "+sheetLabel(step.choice)+" · "+sheetRole(step.role)+
+                            String.format(java.util.Locale.ROOT,"   %+.2f EV",step.ev)+describe(item)
+                        if(item!=null) shell.action(this,title,title) { visit(item,step.role) }
+                        else if(negative!=null) shell.action(this,title,title) { close();viewNegative(negative) }
+                        else shell.note(this,"$title · 来源未收录","$title · Source unavailable")
+                    }
+                    val here="${steps.size+1}  "+photoSourceName(focus)+(role?.let { " · "+sheetRole(it) } ?: "")+describe(focus)
+                    if(focus.hasSheet) shell.action(this,here,here,true) { visit(focus,role) }
+                    else shell.note(this,here,here)
+                    if(saved.donorScan!=null) {
+                        shell.note(this,donorLabel(saved),donorLabel(saved))
+                        if(!focus.hasSheet) shell.note(this,"来源母版未收录。","Source master unavailable.")
+                    }
+                    val linked=steps.mapTo(mutableSetOf(focus.id)) { it.sourceId }
+                    fun group(label: String,items: List<SavedScan>) {
+                        if(items.isEmpty()) return
+                        items.forEach { linked.add(it.id) }
+                        val title=label+"  "+items.size
+                        shell.action(this,title,title) {
+                            val labels=items.map { item ->
+                                val last=item.sheet?.steps?.lastOrNull()
+                                val title=when {
+                                    item.donorScan!=null -> donorLabel(item)
+                                    last!=null -> photoSourceName(item)+" · "+sheetRole(last.role)+
+                                        String.format(java.util.Locale.ROOT," %+.2f EV",last.ev)
+                                    else -> photoSourceName(item)
+                                }
+                                title+(if(item.sheetImageOnly) copy(" · 仅成片"," · Photo only") else "")+
+                                    "\n"+item.createdAt.take(16).replace('T',' ')+" · "+item.id.take(6)
+                            }
+                            AlertDialog.Builder(activity).setTitle(label).setItems(labels.toTypedArray()) { _,i -> visit(items[i]) }
+                                .setNegativeButton(copy("取消","Cancel"),null).show()
+                        }
+                    }
+                    if(focus.sheetRoles.isNotEmpty()) {
+                        val sides=focus.sheetRoles.sortedBy { if(it==role) 0 else 1 }
+                        for(side in sides) {
+                            val prefix=if(sides.size>1) sheetRole(side)+" · " else ""
+                            group(prefix+copy("后续转印","Prints"),shelf.prints(sourceId,side))
+                        }
+                    }
+                    group(copy("银负片扫描","Negative scans"),shelf.scans(sourceId).filter { it.id!=saved.id })
+                    if(focus.donorScan==null) group(copy("同面分支","Same-face prints"),shelf.siblings(focus))
+                    group(copy("同组其他材料","Other masters in stack"),shelf.family(saved).filter { it.id !in linked })
+                }
+            }
+        }
+    }
+
+    private fun transferFrom(name: String,load: (()->Unit)->SheetExposure) {
+        if(!idle()) return
+        stopScene()
+        SheetTransferDialog(activity,shell,worker).show(name,load) { light,choice,ev,seed,keep ->
+            var created: SavedScan?=null
+            job(copy("正在转印…","Printing…"),onSuccess={
+                created?.let { openSavedPhoto(it,listOf(it)) }
+            }) { control ->
+                var last=-1
+                created=scans.savePrint(light.print(choice,ev,seed),control::checkCancel,keep) { value ->
+                    if(last!=value) {
+                        last=value
+                        activity.runOnUiThread {
+                            if(!activity.isDestroyed && running && !cancelled.get()) status(copy("正在转印 ","Printing ")+"$value%")
+                        }
+                    }
+                }
+                if(keep) copy("已另存新材料，来源保留。","New sheet saved. Source retained.")
+                else copy("已另存照片和来源。","Image and history saved.")
+            }
+        }
+    }
+
+    private fun transferSheet(saved: SavedScan) {
+        val roles=saved.sheet?.roles ?: listOf("silver_plate")
+        fun begin(role: String)=transferFrom(photoSourceName(saved)+" · "+sheetRole(role)) { check ->
+            scans.source(saved,role,check)
+        }
+        if(roles.size==1) begin(roles.single())
+        else guide(copy("选择转印来源","Select source sheet")) { close ->
+            roles.forEach { role -> val name=sheetRole(role);shell.action(this,name,name) { close();begin(role) } }
+        }
+    }
+
+    private fun showSheet(saved: SavedScan,face: String?=null) {
+        if(!canBrowse() || negativeSelection.state.active) return
+        if(!saved.hasSheet) { openSavedPhoto(saved,listOf(saved));return }
+        stopScene()
+        val name=photoSourceName(saved)
+        val transfer: ((String)->Unit)?=if((saved.sheet?.steps?.size ?: 0)>=SheetExposure.MAX_STEPS) null else ({ role ->
+            transferFrom(name+" · "+sheetRole(role)) { check -> scans.source(saved,role,check) }
+        })
+        MaterialShelfView(activity,shell,worker).show(saved,name,sheetRoute(saved),face ?: saved.mainRole,::sheetRole,
+            preview={ role,check -> materialPictureBitmap(scans.materialProof(saved,role,check)) },
+            open={ role ->
+                when {
+                    role=="silver_negative" -> openRecovered(saved)
+                    role=="silver_plate" -> SilverPlateDialog(activity,saved.viewRotationDegrees).show { scans.readSilverPlate(saved) }
+                    saved.materialOnly -> restoreSheetImage(saved)
+                    else -> openSavedPhoto(saved,listOf(saved))
+                }
+            },transfer=transfer,stack={ role -> materialStack(saved,role) },more={ sheetOptions(saved) })
+    }
+
+    private fun restoreSheetImage(saved: SavedScan) {
+        if(!idle()) return
+        var photo: SavedScan?=null
+        job(copy("正在从母版出片…","Rendering photo…"),onSuccess={
+            photo?.let { openSavedPhoto(it,listOf(it)) }
+        }) { control ->
+            photo=scans.restorePhoto(saved,control::checkCancel)
+            copy("照片已保存，沿用原母版。","Photo saved from the original master.")
+        }
+    }
+
+    private fun sheetOptions(saved: SavedScan) {
+        guide(photoSourceName(saved)) { close ->
+            if(saved.materialOnly) shell.action(this,"从母版重新出片","Render photo again") { close();restoreSheetImage(saved) }
+            else shell.action(this,"查看成片","View photo") { close();openSavedPhoto(saved,listOf(saved)) }
+            shell.action(this,"导出材料 NPZ","Export material NPZ") {
+                if(idle()) { close();exportMedium(saved.materialPath,"sheet-${saved.id}.ffmaterial.npz") }
+            }
+            shell.action(this,"删除材料母版…","Delete master…") {
+                if(!canManage()) return@action
+                close()
+                val faces=when {
+                    saved.hasRecoveredNegative -> copy("接收正片和回收银负片共用此母版，两面将一并删除。","The positive and the recovered silver negative share this master. Both faces will be deleted.")
+                    saved.sheetRoles.size>1 -> copy("接收正片和供体残片将一并删除。","Both the receiver and donor residue will be deleted.")
+                    else -> copy("删除后无法再用此母版转印。","You will no longer be able to print from this master.")
+                }
+                val keep=copy("已保存的照片、扫描和后续转印保留。此操作不可撤销。",
+                    "Saved photos, scans and prints remain. This cannot be undone.")
+                catalogConfirm(copy("删除此材料母版？","Delete this master?"),faces+"\n"+keep,copy("删除母版","Delete master")) {
+                    catalogWork(onSuccess={
+                        if(showingSaved?.id==saved.id || photoSequence.any { it.id==saved.id }) {
+                            showingSaved=null;photoSequence=emptyList();clearViewerImage()
+                            if(shell.selected==MobileShell.Page.VIEWER) shell.select(MobileShell.Page.OBSERVE)
+                        }
+                        thumbnails.remove("sheet:${saved.id}")
+                        thumbnails.remove("silver:${saved.id}")
+                        photoSelection.clear();refreshLists()
+                    }) { cleanupMessage(resourceSession.removeSheet(saved)) }
+                }
+            }
+        }
+    }
+
+    private fun openRecovered(saved: SavedScan) {
+        if(!idle()) return
+        stopScene()
+        val name=photoSourceName(saved)+" · "+saved.id.take(6)
+        val transfer: (()->Unit)?=if(requireNotNull(saved.sheet).steps.size>=SheetExposure.MAX_STEPS) null else ({
+            transferFrom(name+" · "+sheetRole("silver_negative")) { check -> scans.source(saved,"silver_negative",check) }
+        })
+        PeelNegativeDialog(activity,shell,worker).show(name,{ check -> scans.recovered(saved,check) },transfer) { ev,invert ->
+            var created: SavedScan?=null
+            job(copy("正在扫描银负片…","Scanning negative…"),onSuccess={
+                created?.let { openSavedPhoto(it,listOf(it)) }
+            }) { control ->
+                created=scans.saveNegativeScan(saved,ev,invert,control::checkCancel)
+                copy("扫描已另存。","Scan saved separately.")
+            }
+        }
+    }
+
     private fun photoOptions(saved: SavedScan) {
         val original=library.developedResult(saved.resultId)
         val partner=saved.pairedResultId?.let(library::developedResult)
         val completePair=saved.pairedResultId==null || (partner!=null && storage.existsPrivate(partner.opticalPath))
         guide(copy("这张照片","This photo")) { close ->
             shell.action(this,"详细信息","Information") { close();showPhotoInformation(saved) }
+            if(saved.hasSheet) {
+                shell.action(this,"打开材料","Open material") { close();showSheet(saved) }
+                if(saved.hasRecoveredNegative) shell.action(this,"回收银负片 · 观片与扫描","View and scan recovered negative") {
+                    close();openRecovered(saved)
+                }
+                if((saved.sheet?.steps?.size ?: 0)<SheetExposure.MAX_STEPS)
+                    shell.action(this,"转印到新材料","Print onto new material",true) { close();transferSheet(saved) }
+                else shell.note(this,"已达到 16 次转印，可继续查看与导出。","16 print steps reached. Viewing and export remain available.")
+                shell.action(this,"导出材料 NPZ","Export material NPZ") {
+                    close();exportMedium(saved.materialPath,"sheet-${saved.id}.ffmaterial.npz")
+                }
+            } else if(saved.donorScan!=null) shell.note(this,donorLabel(saved),donorLabel(saved))
+            else if(saved.sheetImageOnly) shell.note(this,"此层只存成片和来源。可从上一层重新转印。",
+                "Image and history only. You can print again from a saved source.")
+            else if(saved.materialChoiceId!=null) shell.note(this,"这张旧照片仅保留成片。","Only the image remains for this legacy photo.")
+            if(saved.sheet!=null || saved.hasSilverPlate) shell.action(this,"材料堆叠与来源","Material stack and sources") { close();materialStack(saved) }
+            if(saved.hasSilverPlate) shell.action(this,"银版观片 · 倾斜联动","View silver plate · Tilt") {
+                if(!canBrowse()) return@action
+                close()
+                SilverPlateDialog(activity,saved.viewRotationDegrees).show { scans.readSilverPlate(saved) }
+            }
             shell.action(this,"导出","Export") { if(!idle()) return@action;close();exportSavedPhoto(saved) }
             if(original != null && storage.existsPrivate(original.opticalPath)) {
                 shell.action(this,"查看来源底片","View source film") { if(!canBrowse()) return@action;close();viewNegative(original) }
@@ -1076,7 +1499,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         stopScene();viewerSceneLight=false
         if(!canBrowse()) return
         photoSequence=sequence;showingSaved=saved;libraryResult=library.developedResult(saved.resultId);image.orientationDegrees=saved.viewRotationDegrees
-        viewerTitle.text=photoViewerTitle(saved);viewerCaption.text=photoCaption(saved)
+        viewerTitle.text=photoViewerTitle(saved);viewerCaption.text=photoCaption(saved);viewerMessage()
         viewerPrimary.text=copy("导出","Export");shell.select(MobileShell.Page.VIEWER)
         val revision=++viewerRevision;val page=beginViewerPage("photo:${saved.id}",transitionPreview=transitionPreview)
         updateViewerNavigation()
@@ -1098,10 +1521,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         if(!canBrowse()) return
         image.orientationDegrees=negativeRotation(result.resultId)
         negativeSequence=sequence;showingSaved=null;libraryResult=result;viewerTitle.text=frameLabel(result.sourceFrameIndex)+copy(" · 灯台"," · Light table")
-        viewerCaption.text=negativeCaption(result);viewerHint.text=viewingHint("viewer_light_table",null);viewerPrimary.text=copy("扫描","Scan")
+        viewerCaption.text=negativeCaption(result);viewerHint.text=viewingHint("viewer_light_table",null);viewerPrimary.text=copy("扫描","Scan");viewerMessage()
         updateViewerInformation(result,null)
         shell.select(MobileShell.Page.VIEWER);val revision=++viewerRevision;val page=beginViewerPage("negative:${result.resultId}")
-        val frozen=runCatching { stages.observation(readRecipe(),library.roll(result.sourceRollId).scannerRecipe) }.getOrElse { clearViewerImage();status(it.message.orEmpty());return }
+        val frozen=runCatching { stages.observation(readRecipe()+("film" to library.roll(result.sourceRollId).filmRecipe),library.roll(result.sourceRollId).scannerRecipe) }.getOrElse { clearViewerImage();status(it.message.orEmpty());return }
         negativeViewerRecipe=frozen
         if(defaultViewer(frozen,"viewer_light_table")) thumbnails.get("display:negative:${result.resultId}")?.let {
             image.presentPage(page,it);updateViewerNavigation();return
@@ -1151,9 +1574,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private fun runViewer(work: suspend (WorkflowControl)->Unit) {
         if(!canBrowse()) return
-        viewerCaption.append(copy(" · 加载预览…"," · Loading preview…"))
+        viewerMessage(copy("加载预览…","Loading preview…"))
         viewerWork.submit({ stale -> runBlocking { work(WorkflowControl(cancelRequested=stale)) } },{ error ->
-            if(!activity.isDestroyed && shell.selected==MobileShell.Page.VIEWER) { viewerCaption.text=viewerCaption.text.toString().substringBefore(copy(" · 加载预览…"," · Loading preview…"))+copy(" · 读取失败，可继续切换"," · Unable to load; browsing remains available");viewerCaption.contentDescription=error.message;updateViewerNavigation() }
+            if(!activity.isDestroyed && shell.selected==MobileShell.Page.VIEWER) {
+                viewerMessage(copy("读取失败，可继续切换","Unable to load. You can continue browsing."),error)
+                updateViewerNavigation()
+            }
         })
     }
     private fun loadPhotoDetail(saved: SavedScan): Boolean {
@@ -1166,7 +1592,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val bitmap=decodeDisplayPhoto(saved,sample)
             activity.runOnUiThread {
                 if(activity.isDestroyed || stale() || showingSaved?.id!=saved.id) bitmap.recycle()
-                else { image.presentPage(token,bitmap);viewerCaption.text=photoCaption(saved)+copy(" · 预览 "," · Preview ")+"${bitmap.width}×${bitmap.height}";updateViewerNavigation() }
+                else { image.presentPage(token,bitmap);viewerMessage(copy("预览 ","Preview ")+"${bitmap.width}×${bitmap.height}");updateViewerNavigation() }
             }
         },{ _ ->
             (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { image.presentPage(token,it) }
@@ -1184,7 +1610,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val token=image.requestPage("negative:${result.resultId}");image.retainPage(token)
         val recipe=negativeViewerRecipe
         val ev=viewingEv;val kelvin=viewingKelvin
-        viewerCaption.text=negativeCaption(result)+copy(" · 加载清晰底片…"," · Loading film detail…")
+        viewerMessage(copy("加载清晰底片…","Loading film detail…"))
         viewerWork.submit({ stale ->
             val control=WorkflowControl(cancelRequested=stale)
             val size=synchronized(negativeSizes) { negativeSizes[result.resultId] } ?: previewCache.get(result.resultId+":"+result.opticalPath) {
@@ -1199,14 +1625,14 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val bitmap=scanObservationBitmap(MediumStore(storage),result.opticalPath,viewing,control,budget)
             activity.runOnUiThread {
                 if(activity.isDestroyed || stale() || revision!=viewerRevision || shell.selected!=MobileShell.Page.VIEWER) bitmap.recycle()
-                else { replaceImage(image,bitmap,"negative:${result.resultId}",token);viewerCaption.text=negativeCaption(result);updateViewerInformation(result,null);updateViewerNavigation() }
+                else { replaceImage(image,bitmap,"negative:${result.resultId}",token);viewerMessage();updateViewerInformation(result,null);updateViewerNavigation() }
             }
         },{ error ->
             if(!activity.isDestroyed && revision==viewerRevision) {
                 // Complete the pending identity with the existing image; keep browsing and retry available.
                 (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { image.presentPage(token,it) }
-                image.retryDetail();viewerCaption.text=negativeCaption(result)+copy(" · 细节读取失败，可重试"," · Detail unavailable; retry zooming")
-                viewerCaption.contentDescription=error.message;updateViewerNavigation()
+                image.retryDetail();viewerMessage(copy("细节读取失败，可重试","Detail unavailable. Retry zooming."),error)
+                updateViewerNavigation()
             }
         })
         return true
@@ -1225,6 +1651,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private fun selectGallery(negative: Boolean) {
         photoSelection.clear();negativeSelection.clear()
+        if(negative==negativesSelected) return
         negativesSelected=negative;preferences.edit().putBoolean("gallery_negatives",negative).apply()
         photoGrid.suspendLoading();negativeGrid.suspendLoading();refreshLists();shell.decorate()
     }
@@ -1377,7 +1804,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         AlertDialog.Builder(activity).setTitle(copy("独立配置","Saved configurations"))
             .setItems(entries.map { (if(it.kind == "film") copy("材料 · ","Film · ") else copy("扫描 · ","Scanner · "))+it.label }.toTypedArray()) { _,which ->
                 val entry=entries[which]
-                val actions=mutableListOf(copy("复制分享码","Copy share code"),copy("删除配置（已装卷保留）","Delete definition (loaded rolls retained)"),copy("重命名配置","Rename definition"),copy("查看完整参数","View complete definition"))
+                val actions=mutableListOf(copy("分享配方","Share recipe"),copy("删除配置（已装卷保留）","Delete definition (loaded rolls retained)"),copy("重命名配置","Rename definition"),copy("查看完整参数","View complete definition"))
                 if(entry.kind=="film") actions+=copy("编辑并另存材料副本","Edit and save a material copy")
                 AlertDialog.Builder(activity).setTitle(entry.label).setItems(actions.toTypedArray()) { _,action ->
                     runCatching {
@@ -1397,8 +1824,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                         if(action==4) { MaterialConfiguration(activity,shell,builtin,storage,::readRecipe).apply { onPreviewRecipe=::previewRecipe }.editCopy(entry.recipe,entry.label);return@runCatching }
                         if(action == 0) {
                             val code=RecipeShareCodec.encode(mapOf(entry.kind to entry.recipe))
-                            (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Film Foundry FFC2",code))
-                            status(copy("分享码已复制","Share code copied"))
+                            recipeSharing.share(code)
                         } else confirm(copy("删除这份配置？","Delete this definition?"),copy("${entry.label} 将从自存配置中移除，已装卷和照片保留。","Remove ${entry.label} from saved definitions. Loaded rolls and photos remain."),copy("删除配置","Delete definition")) {
                             runCatching { catalog.remove(entry.kind,entry.id);stages.reloadCatalog();status(copy("已删除配置，已装卷不变","Definition removed; loaded rolls retained")) }.onFailure { status(it.message.orEmpty()) }
                         }
@@ -1498,47 +1924,15 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private fun exposureDialog() {
         if(!available() || running || captureInProgress()) return
-        val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(8),shell.dp(20),shell.dp(12)) }
-        panel.addView(TextView(activity).apply { text=copy("ISO 与快门用于之后拍摄的格子，不改变胶卷材料；拍摄中默认锁定。只有拍摄页里强制手动解锁，才能临时改 ISO 和快门。过片模式仍由相机自动曝光。已拍的格子不变。","ISO and shutter apply to subsequent captures, not the film material. It stays locked while shooting unless the capture page is force-unlocked. Motion capture stays on automatic exposure. Saved frames are unchanged.") })
-        val lens=nativeLens()
-        val chars=lens?.characteristics
-        val isoRange=chars?.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
-        val timeRange=chars?.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-        val manualSensor=(chars?.get(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()).contains(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-        val isoMode=Spinner(activity)
-        val isoInput=EditText(activity).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER;setSingleLine(true);hint=copy("ISO ${isoRange ?: ""}","ISO ${isoRange ?: ""}");setText(preferences.getInt("film_iso",isoRange?.lower ?: 100).toString()) }
-        val shutterInput=EditText(activity).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL;setSingleLine(true);hint=copy("快门（毫秒）","Shutter (milliseconds)");setText(preferences.getString("film_shutter_ms","10")) }
-        if(!manualSensor) panel.addView(TextView(activity).apply { text=copy("当前镜头不能手动指定 ISO，保持自动并锁定。","This lens cannot set ISO manually. It stays automatic and locked.");setPadding(0,shell.dp(8),0,shell.dp(8)) })
-        else {
-            isoMode.adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,listOf(copy("自动 ISO（锁定）","Automatic ISO (locked)"),copy("指定 ISO 与快门","Set ISO and shutter")))
-            isoMode.setSelection(if(preferences.getString("film_iso_mode","auto")=="manual") 1 else 0)
-            panel.addView(isoMode)
-            val isoField=shell.field(panel,isoInput,copy("感光度 · ISO ${isoRange ?: ""}","Sensitivity · ISO ${isoRange ?: ""}"),resettable=false)
-            val shutterField=shell.field(panel,shutterInput,copy("快门时间 · 毫秒","Shutter time · milliseconds"),resettable=false)
-            fun showIso() { val manual=isoMode.selectedItemPosition==1;isoField.visibility=if(manual) android.view.View.VISIBLE else android.view.View.GONE;shutterField.visibility=isoField.visibility }
-            isoMode.onItemSelectedListener=object: android.widget.AdapterView.OnItemSelectedListener {
-                override fun onNothingSelected(parent: android.widget.AdapterView<*>?)=Unit
-                override fun onItemSelected(parent: android.widget.AdapterView<*>?,view: android.view.View?,position: Int,id: Long)=showIso()
+        val limits=nativeLens()?.let { com.filmfoundry.platform.NativeControlLimits.from(it.characteristics) }
+            ?: com.filmfoundry.platform.NativeControlLimits()
+        showExposureModes(shell,limits,preferences.exposureDefault(NativeCaptureSettings(),limits),
+            preferences.getBoolean("pro_controls",false),preferences.getInt("film_iso",100),null) { pro,next ->
+            if(available() && !running && !captureInProgress()) {
+                preferences.saveDefault(pro,next,limits.manualExposure)
+                onFilmExposure()
             }
-            showIso()
         }
-        val dialog=AlertDialog.Builder(activity).setTitle(copy("感光度与快门","ISO & shutter")).setView(ScrollView(activity).apply { addView(panel) })
-            .setNegativeButton(copy("取消","Cancel"),null).setPositiveButton(copy("保存","Save"),null).create()
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if(!available() || running || captureInProgress()) return@setOnClickListener
-            val edit=preferences.edit()
-            if(manualSensor && isoMode.selectedItemPosition==1) {
-                if(lens==null) { status(copy("先选择可用镜头，再指定 ISO","Choose an available lens before setting ISO"));return@setOnClickListener }
-                val iso=isoInput.text.toString().toIntOrNull()
-                val millis=shutterInput.text.toString().toDoubleOrNull()
-                if(iso==null || isoRange?.contains(iso)!=true) { isoInput.error=copy("ISO 超出当前镜头范围","ISO is outside this lens range");return@setOnClickListener }
-                val ns=if(millis!=null && millis.isFinite() && millis>0) (millis*1e6).toLong() else null
-                if(ns==null || timeRange?.contains(ns)!=true) { shutterInput.error=copy("快门超出当前镜头范围","Shutter time is outside this lens range");return@setOnClickListener }
-                edit.putString("film_iso_mode","manual").putInt("film_iso",iso).putString("film_shutter_ms",shutterInput.text.toString().trim())
-            } else edit.putString("film_iso_mode","auto")
-            edit.apply();dialog.dismiss();onFilmExposure()
-        } }
-        shell.decorate(panel);dialog.show()
     }
     private fun filmDialog(onClosed: ()->Unit = {}) {
         if(!available() || running || captureInProgress()) return
@@ -1551,11 +1945,17 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val rebate=CheckBox(activity).apply { text=copy("新胶卷保留齿孔与厂印边字","Keep sprockets & factory marks on new rolls");isChecked=preferences.getBoolean("film_rebate",true) };panel.addView(rebate)
         shell.action(panel,"齿孔与厂印边字：预览…","Sprockets & factory marks: preview…") {
             val patterns = RecipeJson.objectMap(preferences.getString("film_factory_pattern_v1", "{}").orEmpty())
-            showFilmBorderPreview(activity,shell,current?.let(library::roll)?.captureSettings?.get("format")?.toString() ?: preferences.getString("load_format","135").orEmpty(),
-                custom=preferences.getString("film_edge_text","").orEmpty().ifBlank { patterns["stock_label"]?.toString().orEmpty() },
-                marks=preferences.getBoolean("film_factory_marks",true),previewSample=::previewRecipe, factorySettings=patterns,
-                save={ text,marks,edited -> preferences.edit().putString("film_edge_text", "").putBoolean("film_factory_marks",marks)
-                    .putString("film_factory_pattern_v1",RecipeJson.text(edited - "stock_label" + ("stock_label" to text))).apply() })
+            fun preview(settings: Map<String, Any?>) {
+                showFilmBorderPreview(activity,shell,current?.let(library::roll)?.captureSettings?.get("format")?.toString() ?: preferences.getString("load_format","135").orEmpty(),
+                    custom=preferences.getString("film_edge_text","").orEmpty().ifBlank { settings["stock_label"]?.toString().orEmpty() },
+                    marks=preferences.getBoolean("film_factory_marks",true),previewSample=::previewRecipe, factorySettings=settings,
+                    save={ text,marks,edited -> preferences.edit().putString("film_edge_text", "").putBoolean("film_factory_marks",marks)
+                        .putString("film_factory_pattern_v1",RecipeJson.text(edited - "stock_label" + ("stock_label" to text))).apply() })
+            }
+            if (EdgeComposition.requiresDesktop(patterns)) confirm(copy("桌面片边", "Desktop film border"),
+                copy("可保留边字、条码和有孔侧。手机副本使用标准边距与孔形，省略侵入、磨损和桌面光学设置。保存后用于新卷。", "Keep the lettering, barcodes and perforated sides. The mobile copy uses standard margins and holes, without intrusion, wear or desktop optics. Save for new rolls."),
+                copy("预览手机副本", "Preview mobile copy")) { preview(FilmEdgeSettings.mobileCopy(patterns)) }
+            else preview(patterns)
         }
         val label=TextView(activity);panel.addView(label)
         val age=shell.parameterRuler().apply { max=100;progress=preferences.getInt("film_age",0) };panel.addView(age)
@@ -1686,18 +2086,27 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         format.onItemSelectedListener=listener;length.onItemSelectedListener=listener;caption()
         val selectedCamera=nativeLens()
         if(selectedCamera==null) { nativeCameraSettings();status(copy("先选择可用镜头，再装填胶卷","Select an available camera before loading film"));return }
-        val captureFormat=nativeFormat()
-        val imageFormat=CameraOutputCatalog.streamFormat(captureFormat)
-        val sizes=runCatching { CameraOutputCatalog.jpegSizes(activity,selectedCamera,imageFormat) }.getOrDefault(emptyList())
+        val availableFormats=selectedCamera.compatibleFormats(null)
+        var captureFormat=nativeFormat().takeIf { it in availableFormats } ?: availableFormats.firstOrNull() ?: "jpeg"
         val ranges=runCatching { CameraOutputCatalog.fpsRanges(activity,selectedCamera) }.getOrDefault(emptyList())
         val motionSizes=selectedCamera.sizes(CameraOutputCatalog.streamFormat(captureFormat,motion=true))
         val motionSize=ShootingBudget.motion(motionSizes)
         val motionRange=ShootingBudget.motionFps(ranges)
-        val stillSizes=sizes.filter { it.first>0 && it.second>0 }.distinct()
+        var stillSizes=selectedCamera.outputs(captureFormat).distinct()
+        lateinit var formatBar: CaptureFormatBar
+        var resetPrecision: ()->Unit={}
+        formatBar=CaptureFormatBar(activity,shell) { next ->
+            captureFormat=next
+            stillSizes=selectedCamera.outputs(next).distinct()
+            formatBar.bind(availableFormats,next)
+            resetPrecision()
+        }
+        formatBar.bind(availableFormats,captureFormat)
+        panel.addView(formatBar)
         val motionLabel=if(motionSizes.isEmpty()) copy("过片 · 长边不超过 ${ShootingBudget.MOTION_MAX_LONG_EDGE}（未读到相机尺寸）","Motion · long edge at most ${ShootingBudget.MOTION_MAX_LONG_EDGE} (camera sizes unread)")
             else copy("过片 ${motionSize.first}×${motionSize.second} · 请求 ${if(motionRange.second==0) "设备帧率" else "${motionRange.first}–${motionRange.second} fps"}","Motion ${motionSize.first}×${motionSize.second} · request ${if(motionRange.second==0) "device rate" else "${motionRange.first}–${motionRange.second} fps"}")
-        val precision=choice(copy("采集精度（原片 → 有效片门）","Capture precision (source → film aperture)"),listOf(motionLabel),details)
-        val precisionInfo=TextView(activity).apply { setPadding(0,shell.dp(6),0,shell.dp(8)) };details.addView(precisionInfo)
+        val precision=choice(copy("采集精度（原片 → 有效片门）","Capture precision (source → film aperture)"),listOf(motionLabel),panel)
+        val precisionInfo=TextView(activity).apply { setPadding(0,shell.dp(6),0,shell.dp(8)) };panel.addView(precisionInfo)
         val materialInfo=TextView(activity);panel.addView(materialInfo)
         fun selectedStock(base: Map<String,Any?>): Map<String,Any?> {
             val selected=material.selected ?: error(copy("请选择匹配的材料","Choose a matching material"))
@@ -1821,15 +2230,15 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val selected=precision.selectedItemPosition.coerceAtLeast(0)
             val recommended=recommendation()
             val labels=listOf(motionLabel,copy("最大有效尺寸 · 随镜头 · ","Maximum useful size · follows lens · ")+(recommended?.let(::sizeLabel) ?: copy("尺寸未知","size unavailable")))+
-                stillSizes.map { copy("静照 ","Still ")+sizeLabel(it) }+copy("静照 · 相机默认尺寸","Still · camera default size")
+                stillSizes.map { copy("静照 ","Still ")+sizeLabel(it) }
             precision.adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,labels)
             precision.setSelection(selected.coerceAtMost(labels.lastIndex));precisionCaption()
         }
+        resetPrecision={ updatePrecision();precision.setSelection(1);precisionCaption() }
         updatePrecision()
         val lastPrecision=preferences.getString("load_precision","recommended")
         precision.setSelection(when(lastPrecision) {
             "motion" -> 0
-            "default" -> stillSizes.size+2
             else -> stillSizes.indexOfFirst { "${it.first}x${it.second}" == lastPrecision }.let { if(it>=0) it+2 else 1 }
         })
         precision.onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
@@ -1876,8 +2285,25 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     return@setOnClickListener
                 }
             }
-            settings["film_border"]=newFilmBorder(f,selectedMaterial.id.takeIf { it.startsWith("builtin:") }?.removePrefix("builtin:") ?: selectedMaterial.name)
+            settings["film_border"]=runCatching {
+                newFilmBorder(f,selectedMaterial.id.takeIf { it.startsWith("builtin:") }?.removePrefix("builtin:") ?: selectedMaterial.name)
+            }.getOrElse {
+                Toast.makeText(activity,it.message,Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             settings["material_model"]=com.filmfoundry.interchange.PhoneProcessModels.CURRENT
+            val pairProcess = SpecialStockPairs.forNewRoll(film,section(chosenPairing?.recipe ?: frozen,"develop"))
+            val special = SpecialStockPairs.external(film)
+            val formation=mapOf("film" to film, "film_border" to settings["film_border"],
+                "exposure" to mapOf("film_side" to settings["film_side"]), "develop" to pairProcess)
+            val blocked = unsupportedSettings(formation, PhoneRecipeCapabilities.Stage.CAPTURE) +
+                if (special) unsupportedSettings(formation, PhoneRecipeCapabilities.Stage.DEVELOP) else emptyList()
+            if (blocked.isNotEmpty()) {
+                materialInfo.text=capabilityText(shell,PhoneRecipeCapabilities.Report(blocked))
+                materialInfo.visibility=android.view.View.VISIBLE
+                Toast.makeText(activity,materialInfo.text,Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             settings[com.filmfoundry.interchange.PhoneMaterialPhenomena.ROLL_SETTING]=com.filmfoundry.interchange.PhoneMaterialPhenomena.CURRENT
             film=film+("spatial_reference_short_edge_mm" to (film["spatial_reference_short_edge_mm"] ?: 24.0))
             val picked=precision.selectedItemPosition
@@ -1885,10 +2311,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 settings["pace"]="motion";settings["precision_width"]=motionSize.first;settings["precision_height"]=motionSize.second
                 if(motionRange.second > 0) { settings["motion_fps_min"]=motionRange.first;settings["motion_fps_max"]=motionRange.second }
             } else if(picked == 1 || picked in 2..stillSizes.size+1) {
-                val size=selectedSize() ?: run { status(copy("未读到可推荐的拍摄尺寸，请选择相机默认尺寸或重选镜头","No advertised size available; choose camera default or another lens"));return@setOnClickListener }
+                val size=selectedSize() ?: run { status(copy("请重选支持此格式的镜头","Select a camera with a supported capture size"));return@setOnClickListener }
+                settings["capture_format"]=captureFormat
                 settings["pace"]="still";settings["precision_width"]=size.first;settings["precision_height"]=size.second
-                settings["precision_policy"]=if(picked==1 || StillResolutionPlan.isMaximum(size,stillSizes,f)) "maximum" else "fixed"
-            } else settings["pace"]="still"
+                settings["precision_policy"]=if(picked==1) "maximum" else "fixed"
+            } else return@setOnClickListener
             val plannedWidth=(settings["precision_width"] as? Number)?.toInt()
             val plannedHeight=(settings["precision_height"] as? Number)?.toInt()
             if(plannedWidth!=null && plannedHeight!=null) {
@@ -1903,8 +2330,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             preferences.edit().putBoolean("time_roll_names",timeName.isChecked).apply()
             preferences.edit().putBoolean("load_lightweight_formation",lightweight.isChecked).apply()
             val draft=RollLoadingSession(library,UUID.randomUUID().toString(),capacity,film,label,
-                section(chosenPairing?.recipe ?: frozen,"develop"),section(chosenPairing?.recipe ?: frozen,"scanner"),settings)
-            val loaded={ if(chosenPairing!=null) stages.useLoadedPairing() }
+                pairProcess,section(chosenPairing?.recipe ?: frozen,"scanner"),settings)
+            val loaded={ if(chosenPairing!=null || special) stages.useLoadedPairing() }
             dialog.dismiss()
             if(animateLoading) {
                 showLoading(draft,label,material.selectedLabel,f,capacity,film,loaded)
@@ -1969,21 +2396,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private fun finderCanAdjust()=shell.selected==MobileShell.Page.CAPTURE && !running && !captureInProgress() && available()
     private fun shutterCaption(ns: Long): String=if(ns<1_000_000_000L) "1/${(1_000_000_000.0/ns).toInt().coerceAtLeast(1)}" else String.format(java.util.Locale.ROOT,"%.1fs",ns/1e9)
-    private fun showExpertReadout(source: android.view.View,control: FinderExpertPort.Control) {
-        val state=expert?.snapshot() ?: FinderExpertPort.State()
-        val access=if(control==FinderExpertPort.Control.ISO) state.isoAccess else state.shutterAccess
-        val title=if(control==FinderExpertPort.Control.ISO) "ISO" else copy("快门速度","Shutter speed")
-        val value=if(control==FinderExpertPort.Control.ISO) state.iso?.toString() ?: "AUTO" else state.shutterNs?.let(::shutterCaption) ?: "AUTO"
-        val note=when(access) {
-            FinderExpertPort.Access.FULL_EDITOR->copy("当前 $value，可在原生控制中调整。","Current: $value. Adjust in native controls.")
-            FinderExpertPort.Access.DEVICE_UNSUPPORTED->copy("这颗镜头未开放手动曝光，保持原生自动。","This lens does not expose manual exposure; native auto remains active.")
-            FinderExpertPort.Access.NOT_READY->copy("相机尚未就绪。","Camera is not ready.")
-            else->copy("暂不支持此项快捷调整。","This quick control is currently unavailable.")
-        }
-        shell.quickControls.info(control.name,source,title,note,
-            if(access==FinderExpertPort.Access.FULL_EDITOR) copy("详细原生控制…","Full native controls…") else null,
-            if(access==FinderExpertPort.Access.FULL_EDITOR) ({ if(finderCanAdjust()) expert?.openEditor(control) }) else null)
-    }
     private fun quickExposure(source: android.view.View) {
         if(!finderCanAdjust()) return
         val adapter=camera() as? CameraXCameraAdapter ?: return
@@ -2041,7 +2453,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             else->copy("曝光补偿 $compensation。评价测光：$meter。","Exposure compensation $compensation. Evaluative meter: $meter.")
         }
         readout.value("ev",shown,meaning,applied!=null && (native?.supported==true || manual))
-        readout.value("wb",if(applied==null) "--" else "AWB",copy("原生自动白平衡；手动白平衡暂不可用。","Native automatic white balance; manual white balance temporarily unavailable."),false)
+        val wb=applied?.let(shell::wbReading) ?: "--"
+        readout.value("wb",wb,copy("白平衡","White balance")+" · "+wb,(camera() as? CameraXCameraAdapter)?.controlLimits?.adjustableWb==true)
         val lock=when {
             applied==null->"--"
             manual->copy("手动","M")
@@ -2050,15 +2463,14 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         readout.value("lock",lock,copy("AE 锁：$lock。按住上下拨动，双击解锁。","AE lock: $lock. Hold and slide vertically; double-tap to unlock."),applied?.lockAe==true)
     }
-    private fun quickWhiteBalance(source: android.view.View) {
-        if(!finderCanAdjust()) return
-        shell.quickControls.info("wb",source,"AWB",copy("使用原生自动白平衡。手动白平衡暂不可用。","Native automatic white balance is active. Manual white balance is temporarily unavailable."))
-    }
     private fun quickLocks(source: android.view.View) {
         if(!finderCanAdjust()) return
         val native=liveNative() ?: return
         if(current?.let { library.roll(it).captureSettings["pace"]?.toString() }=="motion") {
             shell.quickControls.info("lock",source,copy("AE 锁","AE lock"),copy("连续过片暂不支持 AE 锁。","AE lock is unavailable during motion capture."));return
+        }
+        if((camera() as? CameraXCameraAdapter)?.controlLimits?.lockAe!=true) {
+            shell.quickControls.info("lock",source,copy("AE 锁","AE lock"),copy("本镜头不支持","Unavailable on this lens"));return
         }
         val manual=native.iso!=null
         if(manual) { shell.quickControls.info("lock",source,copy("AE 锁","AE lock"),copy("当前为手动曝光，无需锁定自动曝光。","Manual exposure is active; AE lock is unavailable."));return }
@@ -2085,13 +2497,13 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             }
             shell.quickControls.info("shutter",source,copy("快门速度","Shutter speed"),note);return
         }
-        val current=liveNative()?.exposureNs ?: 8_000_000L
+        val current=liveNative()?.shutterNs ?: 8_000_000L
         val home=stops.indices.minBy { kotlin.math.abs(stops[it]-current) }
         shell.quickControls.dial("shutter",source,copy("快门速度","Shutter speed"),
-            copy("上下拖动为整档快门。双击回到自动曝光，下次从 1/125 或最接近的整档起。选定快门时会带上一个 ISO，并关闭 AE 锁和闪光。本机是否听从尚未确认。","Drag vertically through whole stops. Double-tap returns to automatic exposure; the next dial starts at 1/125 or the nearest stop. Choosing a speed also sets an ISO and turns off AE lock and flash. Whether this phone obeys it is not confirmed."),
+            copy("上下拖动选择整档快门，双击回到自动曝光。","Slide through whole stops. Double-tap to restore auto exposure."),
             0,stops.lastIndex,home,{ shutterCaption(stops[it]) },
             { if(finderCanAdjust()) apply(stops[it]) },
-            { liveNative()?.exposureNs?.let(::shutterCaption) ?: "AUTO" })
+            { liveNative()?.shutterNs?.let(::shutterCaption) ?: "AUTO" })
     }
     private fun quickImprint(source: android.view.View) {
         if(!finderCanAdjust()) return
@@ -2165,6 +2577,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 developmentRoll=rolls[index].rollId;refresh();shell.select(MobileShell.Page.DEVELOP)
             }.show()
     }
+    private fun developmentRecipe(id: String): Map<String,Any?> {
+        val roll=library.roll(id)
+        val next=stages.development(readRecipe()+("film" to roll.filmRecipe),roll.developRecipe)
+        requirePhoneStage(shell, developmentInputs(roll, next), PhoneRecipeCapabilities.Stage.DEVELOP)
+        return next
+    }
     private fun startDevelopment(id: String,selectedOutput: ScanOutputSettings?=null) {
                 val old=rollTasks.latest(id)
                 if(old!=null && old.status !in listOf("completed","abandoned")) { continuationDialog(old);return }
@@ -2172,7 +2590,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     OutputQualityControls.scan(activity,shell,stages.automaticOutputSettings(),false) { value -> if(idle()) startDevelopment(id,value) }
                     return
                 }
-                val nextRecipe=runCatching { stages.development(readRecipe(),library.roll(id).developRecipe) }.getOrElse { status(it.message.orEmpty());return }
+                val nextRecipe=runCatching { developmentRecipe(id) }.getOrElse { status(it.message.orEmpty());return }
                 val photos=if(selectedOutput==null) developmentPhotos(id) else DevelopmentPhotoPlan.prepare(true) { scanRecipe(id)+mapOf("output_format" to selectedOutput.format,"output_bits" to selectedOutput.actualBits,"jpeg_quality" to selectedOutput.jpegQuality) }
                 exportUi.confirmExecution(copy("确认冲洗","Confirm development"),developmentExecutionInfo(id,nextRecipe,photos),photos.enabled,outputRecipe=photos.recipe) { album ->
                 job(copy("正在整卷冲洗…","Developing roll…"),allowBrowsing=true) { control ->
@@ -2216,7 +2634,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 }
                 else AlertDialog.Builder(activity).setMessage(copy("已完成结果与原片保留；旧任务将结束，新批次采用当前配方。","Completed results and sources remain. End this task and use the current recipe for a new batch."))
                     .setNegativeButton(copy("返回","Back"),null).setPositiveButton(copy("另开一批","Start new batch")) { _,_ ->
-                        val nextRecipe=runCatching { stages.development(readRecipe(),library.roll(task.rollId).developRecipe) }.getOrElse { status(it.message.orEmpty());return@setPositiveButton }
+                        val nextRecipe=runCatching { developmentRecipe(task.rollId) }.getOrElse { status(it.message.orEmpty());return@setPositiveButton }
                         if(available() && !running) exportUi.confirmExecution(copy("确认新批次","Confirm new development"),developmentExecutionInfo(task.rollId,nextRecipe,photos),photos.enabled,outputRecipe=photos.recipe) { album ->
                           job(copy("正在新建冲洗任务…","Starting development task…"),allowBrowsing=true) { control ->
                             control.checkCancel();rollTasks.abandon(task.rollId,task.id)
@@ -2231,6 +2649,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         plan.error?.let { Toast.makeText(activity,copy("自动扫描参数有误，本次只冲洗，底片保留：","Automatic scan settings are invalid. This run will develop negatives only: ")+it,Toast.LENGTH_LONG).show() }
     }
     private suspend fun runDevelopment(task: DevelopmentTask,photos: DevelopmentPhotoPlan,control: WorkflowControl): String {
+        requirePhoneStage(shell, developmentInputs(library.roll(task.rollId), task.recipe),
+            PhoneRecipeCapabilities.Stage.DEVELOP)
         activity.runOnUiThread { if(!activity.isDestroyed && developmentRoll==task.rollId) { completedDevelopmentRoll=null;shell.developResultBar.visibility=android.view.View.GONE } }
         var firstShown=false;var firstMs: Long?=null;var previewFailed=false;val started=System.nanoTime()
         val planKey="development_scan_recipe_${task.id}"
@@ -2287,6 +2707,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         activity.runOnUiThread { if(!activity.isDestroyed && developmentRoll==task.rollId) {
             completedDevelopmentRoll=task.rollId
             shell.developResultBar.apply { removeAllViews();visibility=android.view.View.VISIBLE }
+            shell.action(shell.developResultBar,"收起冲洗结果","Dismiss results") {
+                completedDevelopmentRoll=null
+                shell.developResultBar.visibility=android.view.View.GONE
+            }
             shell.note(shell.developResultBar,"已保留 ${results.size} 张底片 · ${saved.size} 张照片","${results.size} film images retained · ${saved.size} photos")
             if(saved.isEmpty()) shell.note(shell.developResultBar,"下一步：扫描本批底片生成照片。扫描保存在软件图库；导出照片后才会出现在系统相册。",
                 "Next: scan this batch to make photos. Scans are saved in the app Library; export photos to show them in the system gallery.")
@@ -2295,11 +2719,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val actions=LinearLayout(activity);shell.developResultBar.addView(actions)
             shell.action(actions,"查看本批底片","View batch film") { if(idle() && results.isNotEmpty()) {
                 detailRollId=task.rollId;detailBatchId=RollLibraryContents.batchId(results.first());batchPage=0;shell.select(MobileShell.Page.ROLL_BATCH)
-            } }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            } }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
             shell.action(actions,if(saved.isEmpty()) "扫描本批" else "查看照片",if(saved.isEmpty()) "Scan batch" else "View photos") { if(idle()) {
                 if(saved.isNotEmpty()) openSavedPhoto(saved.first(),saved) else if(results.isNotEmpty()) { scanBatchFrames=results;openScanner(results.first()) }
-            } }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
-            if(saved.isNotEmpty()) shell.action(actions,"导出照片","Export photos") { if(idle()) exportUi.images(LibraryExportRequest("photos",saved.map { it.id })) }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            } }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
+            if(saved.isNotEmpty()) shell.action(actions,"导出照片","Export photos") { if(idle()) exportUi.images(LibraryExportRequest("photos",saved.map { it.id })) }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
         } }
         return copy("冲洗完成：已保存 ${results.size} 张底片。","Development complete: ${results.size} film images saved. ")+savedNote+timing+albumNote+
             if(previewFailed) copy("预览没显示出来，可以到图库里看。","The preview did not appear. Look in the Library.") else ""
@@ -2322,7 +2746,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     private fun openLightTable(result: DevelopedResult,mode: String) {
         stopScene()
         viewerDisplayMode=mode;viewerSceneLight=false
-        val frozen=runCatching { stages.observation(readRecipe(),library.roll(result.sourceRollId).scannerRecipe) }.getOrElse { status(it.message.orEmpty());return }
+        val frozen=runCatching { stages.observation(readRecipe()+("film" to library.roll(result.sourceRollId).filmRecipe),library.roll(result.sourceRollId).scannerRecipe) }.getOrElse { status(it.message.orEmpty());return }
         val revision=++viewerRevision;val page=beginViewerPage("negative:${result.resultId}")
         updateViewerNavigation()
         runViewer { control -> renderPreview(result,frozen,mode,control,viewerToken=revision,pageToken=page) }
@@ -2332,6 +2756,19 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             shell.action(this,"灯台","Light table") { if(!canBrowse()) return@action;close();openLightTable(result,"viewer_light_table") }
             shell.action(this,"实景透射","Scene transmission") { if(!canBrowse()) return@action;close();openCameraView(result) }
             shell.action(this,"正像投射","Positive projection") { if(!canBrowse()) return@action;close();openLightTable(result,"viewer_projection") }
+            shell.action(this,"乳剂浮雕 · 倾斜观片","Emulsion relief · Tilt") {
+                if (!canBrowse()) return@action
+                close()
+                if (viewerSceneLight) openLightTable(result, "viewer_light_table") else stopScene()
+                val rotation = negativeRotation(result.resultId)
+                val original = section(result.developRecipe, "film").ifEmpty {
+                    runCatching { library.roll(result.sourceRollId).filmRecipe }.getOrNull().orEmpty()
+                }
+                SurfaceViewDialog(activity, rotation, relief = true).show { check ->
+                    val preview = opticalProxies.get(result.resultId, result.opticalPath, 384, check)
+                    com.filmfoundry.workflow.ReliefViewing(preview, original, rotation, check)
+                }
+            }
         }
     }
     private fun viewingLight(result: DevelopedResult) {
@@ -2382,6 +2819,29 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         libraryResult=result
         guide(copy("底片操作","Film actions")) { close ->
             shell.action(this,"详细信息","Information") { close();showNegativeInformation(result) }
+            shell.action(this,"转印到新材料","Print onto new material") {
+                close()
+                transferFrom(resultLabel(result)) { check -> scans.filmSource(result,check) }
+            }
+            shell.action(this,"查看转印分支","View print branches") {
+                close()
+                worker.execute {
+                    val links=runCatching { scans.sheetCatalog().filter { photo ->
+                        photo.sheet?.steps?.any { it.role=="film" && it.sourceId==result.resultId }==true
+                    } }
+                    activity.runOnUiThread {
+                        if(!canBrowse() || libraryResult?.resultId!=result.resultId) return@runOnUiThread
+                        val photos=links.getOrElse { status(copy("无法读取转印记录","Cannot read prints"));return@runOnUiThread }
+                        guide(copy("转印分支","Print branches")) { dismiss ->
+                            if(photos.isEmpty()) shell.note(this,"还没有从这张底片转印的材料。","No prints from this film yet.")
+                            photos.forEach { photo ->
+                                val label=sheetRoute(photo)+" · "+photo.id.take(8)
+                                shell.action(this,label,label) { dismiss();showSheet(photo) }
+                            }
+                        }
+                    }
+                }
+            }
             shell.action(this,"导出图片／处理材料…","Export image / processing material…") { if(!idle()) return@action;close();exportSelectedNegatives(listOf(result)) }
             shell.note(this,"图片用于观看；光学 NPZ 可交给电脑版继续扫描。原底片保留。","Images are for viewing; optical NPZ continues scanning on desktop. The original film stays.")
             shell.note(this,"仅删除当前底片，保留胶卷与已保存照片。","Deletes this developed film only. The roll and saved photos are retained.")
@@ -2453,8 +2913,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         shell.pageTitle(if(batch==null) copy("冲洗结果已移除","Development results removed") else batchLabel(batch.id))
         if(batch==null) { shell.note(batchRows,"本批已无底片记录，已保存的照片仍可在图库查看。","No film records remain in this batch. Saved photos are still available in Library.");return }
         shell.note(batchRows,rollName(id)+copy(" · ${batch.frames.size} 张底片"," · ${batch.frames.size} negatives"),rollName(id)+" · ${batch.frames.size} negatives")
-        shell.note(batchRows,"冲洗已完成，下面是底片母版。点单张底片或扫描本批生成照片；扫描只读取底片。照片先存软件图库，可再导出到系统相册。",
-            "These are developed film masters. Open a frame or scan this batch to make photos; scanning leaves film unchanged. Photos are saved in the app Library and can be exported to the system gallery.")
         detailAction(batchRows,"冲洗配方详情","Development recipe details",readOnly=true) { showNegativeInformation(batch.frames.first()) }
         batchSelection.clearBindings();(batchSelection.parent as? android.view.ViewGroup)?.removeView(batchSelection);batchRows.addView(batchSelection)
         detailAction(batchRows,"调整扫描参数…","Adjust scan settings…",true) {
@@ -2588,7 +3046,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             openFilm={ if(idle()) library.developedResult(resultId)?.let(::viewNegative) })
     }
     private fun removePhoto(saved: SavedScan) {
-        confirm(copy("删除这张照片？","Delete this photo?"),copy("仅删除软件内的当前照片。来源底片、胶卷及已导出文件保留。","Delete this app photo only. Source film, the roll and exported files are retained."),copy("删除照片","Delete photo")) {
+        confirm(copy("删除这张照片？","Delete this photo?"),photoRemovalMessage(listOf(saved)),copy("删除照片","Delete photo")) {
             job(copy("正在删除照片…","Removing photo…"),onSuccess={ showingSaved=null;photoSequence=emptyList();clearViewerImage();scanPage=0;shell.select(MobileShell.Page.OBSERVE) }) { _->cleanupMessage(resourceSession.removePhoto(saved)) }
         }
     }
@@ -2606,7 +3064,14 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             copy("已选 ${items.size} 张","${items.size} selected")
         }
     }
-    private fun removeSelectedPhotos(items: List<SavedScan>)=removeSelection(items.size,copy("照片","photos"),copy("只删除所选成片。胶卷、底片和已导出的文件保留。","Only selected photos are deleted. Rolls, negatives and exports remain.")) { control ->
+    private fun photoRemovalMessage(items: List<SavedScan>)=when {
+        items.any { it.hasRecoveredNegative } -> copy("只删除选中的成片。接收正片和银负片母版保留，可从「底片与材料」重新出片。",
+            "Only the selected photos will be deleted. Both faces stay in Film & sheets.")
+        items.any { it.hasSheet } -> copy("只删除选中的成片。材料母版与其他转印保留。",
+            "Only the selected photos will be deleted. Masters and other prints remain.")
+        else -> copy("只删除所选成片。胶卷、底片和已导出的文件保留。","Only selected photos are deleted. Rolls, negatives and exports remain.")
+    }
+    private fun removeSelectedPhotos(items: List<SavedScan>)=removeSelection(items.size,copy("照片","photos"),photoRemovalMessage(items)) { control ->
         resourceSession.removeSelected(photos=items,control=control)
     }
     private fun removeSelectedNegatives(items: List<DevelopedResult>)=removeSelection(items.size,copy("底片","negatives"),copy("将删除所选底片母版，此后无法再观看或扫描它们。\n保留：原卷的拍摄原片与潜影、已保存照片和系统相册等导出文件。","Delete the selected film masters; they can no longer be viewed or scanned.\nRetained: original roll captures and latents, saved photos and exports, including system-gallery photos.")) { control ->
@@ -2767,7 +3232,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                             negativeViewerRecipe=payload
                             viewerDisplayMode=mode;viewerSceneLight=payload["viewer_illuminant"]=="scene_camera"
                             if(viewerToken != null && (viewerToken != viewerRevision || shell.selected != MobileShell.Page.VIEWER)) { bitmap.recycle();return@runOnUiThread }
-                            showingSaved=null;libraryResult=result;viewerCaption.text=negativeCaption(result);updateViewerInformation(result,null)
+                            showingSaved=null;libraryResult=result;viewerCaption.text=negativeCaption(result);viewerMessage();updateViewerInformation(result,null)
                             viewerHint.text=viewingHint(mode,payload["viewer_illuminant"])
                             viewerTitle.text=if(mode=="viewer_projection") frameLabel(result.sourceFrameIndex)+copy(" · 正像投射"," · Positive projection") else if(payload["viewer_illuminant"]=="scene_camera") frameLabel(result.sourceFrameIndex)+copy(" · 实景透射"," · Live scene") else frameLabel(result.sourceFrameIndex)+copy(" · 灯台"," · Light table")
                             viewerPrimary.text=copy("扫描","Scan")
@@ -2817,14 +3282,19 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         stages.scanSample?.refresh()
         if(!resumeSession || scanResult?.resultId!=result.resultId) { scanComparison.clear();shell.scanResultBar.visibility=android.view.View.GONE }
         scanComparison.bind(result.resultId+":"+result.opticalPath)
-        stages.beginScanSession(result.resultId,result.opticalPath,library.roll(result.sourceRollId).scannerRecipe,savedRecipe,savedId,resumeSession,negativeRotation(result.resultId))
+        val sourceRoll=library.roll(result.sourceRollId)
+        stages.beginScanSession(result.resultId,result.opticalPath,sourceRoll.scannerRecipe,sourceRoll.filmRecipe,
+            savedRecipe,savedId,resumeSession,negativeRotation(result.resultId))
         pendingScanPreview=false
         scanResult=result;scanCaption.text=resultLabel(result);scanCaption.contentDescription=null;shell.select(MobileShell.Page.SCAN)
         shell.scanTitle.text=result.sourceFrameIndex.toString().padStart(2,'0')
         (shell.scanTitle.parent as android.view.View).contentDescription=copy("返回上一页","Go back")+" · "+resultLabel(result)
         savePhoto.isEnabled=false;scanBatchWithSettings.isEnabled=false
         if(running || captureInProgress() || !available()) { scanFeedback.finish();pendingScanPreview=true;return }
-        val frozen=runCatching { stages.currentScanObservation(library.roll(result.sourceRollId).scannerRecipe,references.stats(result.sourceRollId)) }.getOrElse {
+        val frozen=runCatching {
+            stages.currentScanObservation(library.roll(result.sourceRollId).scannerRecipe,references.stats(result.sourceRollId))
+                .also { requirePhoneStage(shell, it, PhoneRecipeCapabilities.Stage.SCAN) }
+        }.getOrElse {
             scanFeedback.finish();scanCaption.text=resultLabel(result)+copy(" · 请检查扫描参数"," · Check scan settings")
             scanCaption.contentDescription=it.message;status(it.message.orEmpty());return
         }
@@ -2866,10 +3336,10 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                     shell.scanResultBar.removeAllViews();shell.scanResultBar.visibility=android.view.View.VISIBLE
                     shell.action(shell.scanResultBar,if(reused) "已有版本 · 查看" else "已存图库 · 查看",if(reused) "Existing version · View" else "Saved · View photo") {
                         if(idle()) openSavedPhoto(saved,listOf(saved))
-                    }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
-                    shell.action(shell.scanResultBar,"继续调整","Keep editing") { shell.scanResultBar.visibility=android.view.View.GONE }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+                    }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
+                    shell.action(shell.scanResultBar,"继续调整","Keep editing") { shell.scanResultBar.visibility=android.view.View.GONE }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
                     val next=scanBatchFrames.indexOfFirst { it.resultId==result.resultId }.takeIf { it>=0 }?.let { scanBatchFrames.getOrNull(it+1) }
-                    if(next!=null) shell.action(shell.scanResultBar,"下一张","Next") { if(idle()) openScanner(next) }.layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+                    if(next!=null) shell.action(shell.scanResultBar,"下一张","Next") { if(idle()) openScanner(next) }.layoutParams=LinearLayout.LayoutParams(0,-1,1f)
                     resumeScanPreview()
                 }
             }
@@ -2886,6 +3356,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     private suspend fun scanAndSave(result: DevelopedResult,recipe: Map<String,Any?>,control: WorkflowControl,rowIo: RowMediumIo?=null,handoff: RowMediumHandoff?=null,paired: DevelopedResult?=null): SavedScan {
         control.checkCancel()
+        requirePhoneStage(shell, recipe, PhoneRecipeCapabilities.Stage.SCAN)
         activePerformance?.frame("scan_start",result.sourceFrameIndex,0)
         return scans.saveStreamed(result,recipe,control,paired) { output ->
             store.scanPng(result.opticalPath,recipe,output,control,observationHeapHeadroom(),if(jobGpuEnabled) pixelCompute.open() else null,
@@ -2956,7 +3427,9 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             image.orientationDegrees=saved.viewRotationDegrees
             libraryResult=library.developedResult(saved.resultId)
             viewerTitle.text=photoViewerTitle(saved);viewerPrimary.text=copy("导出","Export")
-            viewerCaption.text=photoCaption(saved)+copy(" · 预览 "," · Preview ")+"${bitmap.width}×${bitmap.height}";updateViewerInformation(libraryResult,saved)
+            viewerCaption.text=photoCaption(saved)
+            viewerMessage(copy("预览 ","Preview ")+"${bitmap.width}×${bitmap.height}")
+            updateViewerInformation(libraryResult,saved)
             photoSequence=sequence
             if(!replaceImage(image,bitmap,"photo:${saved.id}",pageToken,"display:photo:${saved.id}")) return@runOnUiThread
             if(viewerToken==null) shell.select(MobileShell.Page.OBSERVE) // A completed save returns through Library, not back through an expired editor.
@@ -2981,13 +3454,74 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         }
         return storage.readPrivate(saved.displayPath) { android.graphics.BitmapFactory.decodeStream(it,null,android.graphics.BitmapFactory.Options().apply { inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888 }) }?.apply { setHasMipMap(true) } ?: error("Cannot decode saved photo")
     }
-    private fun stopScene() { sceneEpoch++;closeScene?.invoke();closeScene=null;image.liveDisplay=false }
+    private fun clearLiveRelief() {
+        liveReliefWork.cancel()
+        sceneSensor?.close();sceneSensor=null
+        liveSession?.relief=null
+        if(recenterScene!=null) {
+            recenterScene=null
+            updateViewerLightLabel()
+        }
+    }
+    private fun updateLiveRelief() {
+        clearLiveRelief()
+        if(!liveRelief.isChecked) return
+        val session=liveSession ?: return
+        val result=libraryResult ?: return
+        val epoch=sceneEpoch
+        val original=section(result.developRecipe,"film").ifEmpty {
+            runCatching { library.roll(result.sourceRollId).filmRecipe }.getOrNull().orEmpty()
+        }
+        fun inactive()=epoch!=sceneEpoch || activity.isDestroyed
+        fun unavailable(message:String) {
+            if(inactive()) return
+            liveRelief.isChecked=false
+            clearLiveRelief()
+            Toast.makeText(activity,message,Toast.LENGTH_SHORT).show()
+        }
+        // Set the reference when Relief is tapped, even while the proxy is loading.
+        val orientation=PlateOrientation()
+        var latest: PlatePose?=null
+        val sensor=PlatePoseSensor(activity,{ image.display?.rotation ?: 0 }) { matrix ->
+            latest=orientation.sensor(matrix)
+            session.relief?.pose=latest
+        }
+        sceneSensor=sensor
+        if(!sensor.start()) {
+            unavailable(copy("本机没有可用的姿态传感器","No motion sensor available"))
+            return
+        }
+        recenterScene={
+            orientation.reset()
+            latest=null
+            session.relief?.pose=null
+        }
+        updateViewerLightLabel()
+        liveReliefWork.submit({ cancelled ->
+            val check=WorkflowControl(cancelRequested={ cancelled() || inactive() })::checkCancel
+            val preview=opticalProxies.get(result.resultId,result.opticalPath,384,check)
+            val surface=LiveSceneRelief(preview,original,check)
+            activity.runOnUiThread {
+                if(inactive() || cancelled() || session!==liveSession || !liveRelief.isChecked ||
+                    shell.selected!=MobileShell.Page.VIEWER) return@runOnUiThread
+                surface.pose=latest
+                session.relief=surface
+            }
+        },{ unavailable(copy("无法读取乳剂浮雕","Could not load emulsion relief")) })
+    }
+    private fun stopScene() {
+        sceneEpoch++
+        clearLiveRelief()
+        liveSession=null;liveRelief.isEnabled=false;liveRelief.isChecked=false
+        closeScene?.invoke();closeScene=null;image.liveDisplay=false
+    }
     private fun openCameraView(result: DevelopedResult) {
+        val keepRelief=viewerSceneLight && liveRelief.isChecked
         stopScene();val epoch=sceneEpoch;val revision=++viewerRevision
         image.orientationDegrees=0
         viewerDisplayMode="viewer_light_table";viewerSceneLight=true;libraryResult=result;showingSaved=null
         val page=beginViewerPage("negative:${result.resultId}",preserveCurrent=true)
-        viewerCaption.text=negativeCaption(result)+copy(" · 打开实景…"," · Opening scene…")
+        viewerMessage(copy("打开实景…","Opening scene…"))
         viewerHint.text=viewingHint("viewer_light_table","scene_camera");updateViewerNavigation()
         fun stale()=activity.isDestroyed || epoch!=sceneEpoch || revision!=viewerRevision
         viewerWork.submit({ cancelled ->
@@ -2996,39 +3530,63 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val scene=LiveSceneSession(preview,control);control.checkCancel()
             activity.runOnUiThread {
                 if(stale() || shell.selected!=MobileShell.Page.VIEWER) return@runOnUiThread
-                val presenting=AtomicBoolean(false)
-                val scratch=ViewerRowScratch();var packed: IntArray?=null
+                val display=ViewerDisplayBuffers()
+                val scratch=ViewerRowScratch()
                 image.beginLive(scene.filmAspect)
+                liveSession=scene
+                liveRelief.isEnabled=true
+                liveRelief.isChecked=keepRelief
+                if(keepRelief) updateLiveRelief()
                 val caption=negativeCaption(result);var first=true
+                val frameControl=WorkflowControl(cancelRequested=::stale)
                 closeScene=streamScene({ frame ->
-                    if(!stale() && presenting.compareAndSet(false,true)) {
-                        try {
-                            val frameControl=WorkflowControl(cancelRequested=::stale)
-                            val rows=ViewerFrameRows(frame,frameControl::checkCancel,scratch)
-                            val pose=image.livePose
-                            val pixels=packed?.takeIf { it.size==rows.width*rows.height } ?: IntArray(rows.width*rows.height).also { packed=it }
-                            scene.renderArgb(rows.rows(),pixels,pose.zoom,pose.x,pose.y)
+                    if(!stale()) {
+                        val rows=ViewerFrameRows(frame,frameControl::checkCancel,scratch)
+                        val pose=image.livePose
+                        val target=display.acquire(rows.width,rows.height)
+                        if(target!=null) {
+                            scene.renderArgb(rows.rows(),target.pixels,pose.zoom,pose.x,pose.y)
                             frameControl.checkCancel()
-                            activity.runOnUiThread {
-                                try {
+                            if(display.publish(target)) activity.runOnUiThread {
+                                display.consume { current ->
                                     if(!stale() && shell.selected==MobileShell.Page.VIEWER) {
-                                        image.presentLivePixels(page,rows.width,rows.height,pixels)
-                                        if(first) { first=false;viewerCaption.text=caption;viewerTitle.text=frameLabel(result.sourceFrameIndex)+copy(" · 实景透射"," · Live scene") }
+                                        image.presentLivePixels(page,current.width,current.height,current.pixels)
+                                        if(first) { first=false;viewerMessage();viewerCaption.text=caption;viewerTitle.text=frameLabel(result.sourceFrameIndex)+copy(" · 实景透射"," · Live scene") }
                                     }
-                                } finally { presenting.set(false) }
+                                }
                             }
-                        } catch(error: Throwable) { presenting.set(false);throw error }
+                        }
                     }
                 },{ error ->
                     if(!stale()) {
-                        stopScene();viewerCaption.text=copy("实景未能启动，可点重启实景","Scene unavailable; tap Restart camera")
-                        viewerCaption.contentDescription=error.message;Toast.makeText(activity,error.message,Toast.LENGTH_LONG).show()
+                        stopScene();viewerMessage(copy("实景未能启动，可点重启实景","Scene unavailable. Tap Restart camera."),error)
+                        Toast.makeText(activity,error.message,Toast.LENGTH_LONG).show()
                     }
-                },{ !stale() && !presenting.get() })
+                },{ !stale() && display.ready() })
             }
-        },{ error -> if(!stale()) { viewerCaption.text=copy("底片读取失败，可重试","Film read failed; retry");viewerCaption.contentDescription=error.message } })
+        },{ error -> if(!stale()) viewerMessage(copy("底片读取失败，可重试","Film read failed. Retry."),error) })
     }
     fun refresh() {
+        val professional=expert?.professional==true
+        if(::exposureDefaults.isInitialized) {
+            val label=copy("专业控制","Pro controls")+" · "+if(professional) copy("开","On") else copy("关","Off")
+            proButton.text=label;proButton.isSelected=professional
+            val mode=if(!preferences.getBoolean("pro_controls",false)) copy("简易","Simple") else copy("专业","Pro")+" · "+when(preferences.getString("film_iso_mode","auto")) {
+                "manual" -> "M";"shutter" -> "S";else -> "Auto"
+            }
+            val caption=copy("默认拍摄模式","Default shooting mode")+" · "+mode
+            ((exposureDefaults.getChildAt(0) as? LinearLayout)?.getChildAt(0) as? TextView)?.text=caption
+            exposureDefaults.contentDescription=caption
+        }
+        val adapter=camera() as? CameraXCameraAdapter
+        // Keep the focus cell in place while the shutter is blocked for a lens update.
+        val updating=if(professional && adapter==null) expert?.snapshot() else null
+        val focus=(adapter?.controlLimits?.focusMax ?: updating?.focusLimit)!=null
+        readout.mode(professional,focus)
+        val mf=(adapter?.nativeRequests()?.focusDiopters ?: updating?.focusDiopters)!=null
+        readout.value("focus",if(mf) "MF" else "AF",copy("对焦，上近下远，双击恢复 AF","Focus, slide up for near, down for far. Double-tap for AF"),focus)
+        val meter=expert?.meterName ?: "--"
+        readout.value("meter",meter,copy("测光","Metering")+" · "+meter,adapter?.controlLimits?.aeRegion==true)
         clearRemovedRollNavigation()
         listOf(rollSelection,negativeSelection,photoSelection,batchSelection).filter { it.state.active }.forEach { it.refresh() }
         if(exposureOwner!=null && exposureOwner!==camera()) { exposureEpoch++;exposureOwner=null;exposureBusy=false;exposureTarget=null;shell.closeQuickControls() }
@@ -3087,12 +3645,12 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         baffles(panorama.isChecked)
         frameFormat(roll?.captureSettings?.get("format")?.toString() ?: "135",roll?.captureSettings?.get("gate_revision")?.toString() ?: StillFrameFormat.LEGACY_MODEL)
         val applied=(camera() as? CameraXCameraAdapter)?.nativeRequests()
-        readout.value("iso",if(applied==null) "--" else applied.iso?.toString() ?: "AUTO",copy("已应用的相机 ISO 设定","Applied camera ISO request"),applied!=null)
+        readout.value("iso",when { applied==null -> "--";applied.priorityNs!=null -> "S·AUTO";applied.iso!=null -> "M·${applied.iso}";else -> "AUTO" },copy("曝光模式","Exposure mode"),applied!=null)
         paintExposureReadout()
         readout.value("frame",if(roll==null) "--/--" else "${roll.exposedCount().toString().padStart(2,'0')}/${roll.capacity}",copy("本卷已曝光 ${roll?.exposedCount() ?: 0} 格，共 ${roll?.capacity ?: 0} 格","${roll?.exposedCount() ?: 0} frames exposed of ${roll?.capacity ?: 0}"),roll!=null)
         val multi=when { open!=null->"${open.captureExposures}× "+if(open.shutterArmed) "ON" else "OFF";holdFirst->"ON";else->"OFF" }
         readout.value("multi",multi,copy("本格曝光次数与多曝准备：$multi；使用过片旁的多曝按钮操作","Frame exposures and multiple-exposure readiness: $multi; use the Multi button beside Advance"),open?.shutterArmed ?: holdFirst)
-        readout.value("shutter",applied?.exposureNs?.let(::shutterCaption) ?: if(applied==null) "--" else "AUTO",copy("已应用的快门。短按打开整档轮盘，双击回到自动曝光，下次从 1/125 起。自动时不虚构实测速度。","Applied shutter. Short-press opens the stop dial; double-tap returns to automatic exposure and the next dial starts at 1/125. AUTO does not invent a measured speed."),applied!=null)
+        readout.value("shutter",applied?.shutterNs?.let(::shutterCaption) ?: if(applied==null) "--" else "AUTO",copy("已应用的快门。短按打开整档轮盘，双击回到自动曝光，下次从 1/125 起。自动时不虚构实测速度。","Applied shutter. Short-press opens the stop dial; double-tap returns to automatic exposure and the next dial starts at 1/125. AUTO does not invent a measured speed."),applied!=null)
         val imprint=cameraSettings();val printing=imprint["imprint"]?.toString().orEmpty().isNotBlank() && imprint["imprint_style"]!="none"
         val print=if(!printing) "OFF" else when(imprint["imprint_style"]) { "laser_dot"->"DOT";"lab_edge"->"LAB";else->"AMB" }
         readout.value("print",print,copy("之后曝光的相机文字打印：$print","Camera text imprint for future exposures: $print"),printing)
@@ -3119,8 +3677,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 copy("已拍 ${roll.exposedCount()}/${roll.capacity} · 剩余 ${roll.capacity-roll.exposedCount()} 格", "${roll.exposedCount()}/${roll.capacity} exposed · ${roll.capacity-roll.exposedCount()} frames left")+"\n${rollProgress(roll)}\n"+
                 copy("材料、画幅与张数沿用装填时设置。", "Material, format and capacity retain their settings from loading.")
         }
-        nextRollScope.text=if(roll==null) copy("下次装填时采用；装填后整卷冻结。","Applied on the next load, then frozen for that roll.") else
-            copy("仅在装入新卷时生效，不改变上方的当前胶卷。","Applies only to newly loaded rolls; the current roll above stays unchanged.")
         startShooting.text=when {
             roll == null -> copy("装填胶卷并开始","Load film to start")
             open != null -> copy("继续拍摄 · 已拍 ${roll.exposedCount()}/${roll.capacity}","Continue · ${roll.exposedCount()}/${roll.capacity} exposed")
@@ -3162,7 +3718,24 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         syncCamera()
     }
     fun captureRollId(): String?=current
-    fun captureSizeForLens(sizes: List<Pair<Int,Int>>,referenceSizes: List<Pair<Int,Int>>): Pair<Int,Int>? {
+    fun captureFileFormat(): String?=current?.let { id ->
+        preferences.getString("finder_format:$id",null) ?: library.roll(id).captureSettings["capture_format"] as? String
+    }
+    fun rememberCaptureFormat(format: String,lens: String,size: Pair<Int,Int>) {
+        val id=current ?: return
+        val savedLens=preferences.getString("finder_lens:$id",null)
+        val savedFormat=preferences.getString("finder_format:$id",null)
+        if(savedFormat==format && savedLens==lens &&
+            preferences.getInt("finder_width:$id",0)==size.first && preferences.getInt("finder_height:$id",0)==size.second) return
+        // A new lens can borrow the held grid. Resolve its own maximum after advancing.
+        if(savedLens!=lens && library.roll(id).frames.any { it.state==FrameState.CAPTURING && it.capturePath!=null }) {
+            if(savedFormat!=format) preferences.edit().putString("finder_format:$id",format).apply()
+            return
+        }
+        preferences.edit().putString("finder_format:$id",format).putString("finder_lens:$id",lens)
+            .putInt("finder_width:$id",size.first).putInt("finder_height:$id",size.second).apply()
+    }
+    fun captureSizeForLens(lens: String,sizes: List<Pair<Int,Int>>,referenceSizes: List<Pair<Int,Int>>): Pair<Int,Int>? {
         val roll=current?.let(library::roll) ?: return null
         val settings=roll.captureSettings
         val w=(settings["precision_width"] as? Number)?.toInt() ?: 0
@@ -3178,10 +3751,16 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         val held=roll.frames.firstOrNull { it.state==FrameState.CAPTURING }?.capturePath?.let { path ->
             captureStore.read(path).sources.first().let { it.width to it.height }
         }
-        return StillResolutionPlan.forLens(requested,sizes,format,policy=="maximum",held)
+        // A format change, pause or activity recreation on the same lens keeps the actual grid.
+        val sameLens=preferences.getString("finder_lens:${roll.rollId}",null)==lens
+        val previous=if(sameLens) preferences.getInt("finder_width:${roll.rollId}",0) to
+            preferences.getInt("finder_height:${roll.rollId}",0) else null
+        return StillResolutionPlan.forLens(previous ?: requested,sizes,format,policy=="maximum" && !sameLens,held)
     }
     fun validateCaptureGeometry(width: Int,height: Int) {
         val roll=current?.let(library::roll) ?: return
+        requirePhoneStage(shell, mapOf("film" to roll.filmRecipe, "film_border" to roll.captureSettings["film_border"]),
+            PhoneRecipeCapabilities.Stage.CAPTURE)
         roll.frames.firstOrNull { it.state==FrameState.CAPTURING }?.capturePath?.let { path ->
             val source=captureStore.read(path).sources.first()
             require(source.width==width && source.height==height) { "Advance the current frame before changing capture geometry" }
@@ -3223,7 +3802,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             panorama.isChecked && roll.captureSettings["format"] == "135",cameraSettings())
         val canQueue=autoAdvance.isChecked && !holdFirst && open == null
         if(!stillQueue.offer(shot,if(open == null) roll.capacity-roll.exposedCount() else 1,canQueue)) return
-        val exposureNs=liveNative()?.exposureNs
+        val exposureNs=liveNative()?.shutterNs
         val lead=if(mirrorEnabled()) 90L else 0L
         if(mirrorEnabled()) sounds.play(com.filmfoundry.app.session.CameraSoundSynth.Cue.MIRROR)
         sounds.playShutter(exposureNs,lead)
@@ -3350,10 +3929,11 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
     }
     /** Catalog metadata on UI thread; only visible thumbnails decode on their own bounded workers. */
     private fun refreshLists() {
-        rollSelection.clearBindings();negativeSelection.clearBindings()
+        rollSelection.clearBindings()
         listOf(rollSelection,negativeSelection,photoSelection,batchSelection).forEach { it.refresh() }
-        rollRows.removeAllViews();resultRows.removeViews(1,(resultRows.childCount-1).coerceAtLeast(0))
-        galleryGuide.text=galleryLead()
+        rollRows.removeAllViews()
+        galleryGuide.text=galleryRoll?.let { rollName(it) }.orEmpty()
+        galleryGuide.visibility=if(galleryGuide.text.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
         val rolls=library.visibleRolls().reversed()
         rollPage=rollPage.coerceIn(0,((rolls.size-1).coerceAtLeast(0))/20)
         if(rolls.isEmpty()) shell.note(rollRows,"还没有胶卷。装入一卷，从第一格开始。","No rolls yet. Load a roll and start with frame one.")
@@ -3381,10 +3961,18 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             val wrote=visible.any { id -> runCatching { references.ensure(captureStore,id) }.getOrDefault(false) }
             if(wrote) activity.runOnUiThread { if(!activity.isDestroyed) { listsDirty=true;refresh() } }
         }
-        loadNegativeCatalog()
-        loadPhotoCatalog()
+        if(negativesSelected) {
+            catalogSerial.incrementAndGet();pendingCatalog.set(null)
+            photoTab.text=copy("照片","Photos")
+            loadNegativeCatalog()
+        } else {
+            negativeCatalogSerial.incrementAndGet()
+            negativeTab.text=copy("底片与材料","Film & sheets")
+            loadPhotoCatalog()
+        }
         resultRows.visibility=if(negativesSelected) android.view.View.VISIBLE else android.view.View.GONE
         scanRows.visibility=if(negativesSelected) android.view.View.GONE else android.view.View.VISIBLE
+        syncMaterialTabs()
         photoSelection.visibility=scanRows.visibility;negativeSelection.visibility=resultRows.visibility
         photoTab.tag=if(!negativesSelected) "primary" else null;negativeTab.tag=if(negativesSelected) "primary" else null
         if(shell.selected==MobileShell.Page.ROLL_DETAIL) renderRollDetail()
@@ -3408,45 +3996,97 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             GalleryQuery.Item(saved.id,photoSourceName(saved),catalogTime(saved.createdAt,file.second),file.first,galleryDisplay.rating(key),galleryDisplay.favorite(key)) }
         return settings.ordered(facts).map { byId.getValue(it.id) }
     }
+    private fun sheetTile(item: SavedScan,count: Int,donor: Boolean): ThumbnailGrid.Entry {
+        val name=photoSourceName(item)
+        val title=if(count>1) shell.words.message("mobile.sheet.count","{n} 张 · ","Stack {n} · ","n" to count.toString())+name else name
+        val face=if(donor) "silver_negative" else item.mainRole
+        val note=when {
+            donor -> copy("银负片 · 透射","Silver negative")
+            item.hasRecoveredNegative -> copy("正片 + 银负片","Positive + negative")
+            item.sheetRoles.size>1 -> copy("正片 + 供体","Print + donor")
+            else -> item.createdAt.take(10)
+        }
+        val detail=note+"\n"+sheetRoute(item)+"\n"+item.createdAt.take(16).replace('T',' ')+
+            (if(item.materialOnly) copy(" · 仅母版"," · Master only") else "")
+        return ThumbnailGrid.Entry((if(donor) "silver:" else "sheet:")+item.id,title,detail,
+            load={ check ->
+                if(!donor && !item.materialOnly) decodePhotoThumbnail(item,check)
+                else materialPictureBitmap(scans.materialProof(item,requireNotNull(face),check))
+            },open={ showSheet(item,face) },compact=title+"\n"+note,
+            rotationDegrees=if(donor || item.materialOnly) 0 else item.viewRotationDegrees)
+    }
+
     private fun loadNegativeCatalog() {
-        val serial=negativeCatalogSerial.incrementAndGet();val roll=galleryRoll;val settings=galleryDisplay.query()
-        val page=resultPage;val continuous=galleryDisplay.continuous;val scrollY=galleryScroll()?.scrollY ?: 0
-        val source=library.developedResults().filter { roll==null || it.sourceRollId==roll }
+        val serial=negativeCatalogSerial.incrementAndGet()
+        val roll=galleryRoll
+        val filter=if(roll==null) materialFilter else MaterialFilter.FILM
+        val settings=galleryDisplay.query()
+        val page=resultPage;val continuous=galleryDisplay.continuous
+        val source=if(filter==MaterialFilter.ALL || filter==MaterialFilter.FILM)
+            library.developedResults().filter { roll==null || it.sourceRollId==roll } else emptyList()
+        val donor=filter==MaterialFilter.RECOVERED
         worker.execute {
+            fun checkCurrent() { check(serial==negativeCatalogSerial.get()) }
             if(serial!=negativeCatalogSerial.get()) return@execute
             val result=runCatching {
-                val byId=source.associateBy { it.resultId }
-                val facts=source.map { item ->
-                    check(serial==negativeCatalogSerial.get())
+                val films=source.associateBy { it.resultId }
+                val facts=source.mapTo(mutableListOf()) { item ->
+                    checkCurrent()
                     val key="negative:${item.resultId}";val file=fileFacts(item.opticalPath)
                     val time=if(settings.sort=="time") information.negative(item).time else null
-                    GalleryQuery.Item(item.resultId,rollName(item.sourceRollId),catalogTime(time,file.second),file.first,galleryDisplay.rating(key),galleryDisplay.favorite(key))
+                    GalleryQuery.Item(key,rollName(item.sourceRollId),catalogTime(time,file.second),file.first,galleryDisplay.rating(key),galleryDisplay.favorite(key))
                 }
-                settings.ordered(facts).map { byId.getValue(it.id) }
+                val shelf=MaterialShelf(if(filter==MaterialFilter.FILM) emptyList() else scans.sheetCatalog(::checkCurrent))
+                val eligible=shelf.masters.filter { item ->
+                    val key="photo:${item.id}"
+                    (!donor || item.hasRecoveredNegative) && settings.accepts(galleryDisplay.rating(key),galleryDisplay.favorite(key))
+                }
+                val covers=if(donor) eligible else shelf.covers(eligible)
+                covers.forEach { item ->
+                    checkCurrent()
+                    val key="photo:${item.id}"
+                    val bytes=if(settings.sort=="size") fileFacts(item.materialPath).first else 0L
+                    facts+=GalleryQuery.Item(key,photoSourceName(item),catalogTime(item.createdAt,0),bytes,galleryDisplay.rating(key),galleryDisplay.favorite(key))
+                }
+                val order=settings.ordered(facts)
+                val filmOrder=order.mapNotNull { if(it.id.startsWith("negative:")) films[it.id.substringAfter(':')] else null }
+                val current=page.coerceIn(0,(order.size-1).coerceAtLeast(0)/20)
+                val items=if(continuous) order.take((current+1)*20) else order.drop(current*20).take(20)
+                // Keep only visible cards and the film swipe sequence after the query.
+                val entries=items.map { entry ->
+                    val id=entry.id.substringAfter(':')
+                    if(entry.id.startsWith("negative:")) {
+                        val film=films.getValue(id)
+                        fun()=negativeEntry(film,filmOrder)
+                    } else {
+                        val sheet=shelf.byId.getValue(id)
+                        val count=shelf.family(sheet).size
+                        fun()=sheetTile(sheet,count,donor)
+                    }
+                }
+                Triple(order.size,current,entries)
             }
             activity.runOnUiThread {
                 if(activity.isDestroyed || serial!=negativeCatalogSerial.get()) return@runOnUiThread
-                result.fold({ results ->
+                result.fold({ (total,current,items) ->
                     negativeSelection.clearBindings();resultRows.removeViews(1,(resultRows.childCount-1).coerceAtLeast(0))
-                    resultPage=page.coerceIn(0,(results.size-1).coerceAtLeast(0)/20)
-                    if(results.isEmpty()) shell.note(resultRows,"没有符合筛选条件的底片。","No film matches these filters.")
-                    val items=if(continuous) results.take((resultPage+1)*20) else results.drop(resultPage*20).take(20)
-                    negativeGrid.onEndReached=if(continuous && items.size<results.size) ({ resultPage++;loadNegativeCatalog() }) else null
-                    negativeGrid.submit(items.map { negativeEntry(it,results) },galleryDisplay.columns);resultRows.addView(negativeGrid)
-                    pagination(resultRows,results.size,resultPage) { resultPage=it;loadNegativeCatalog() }
-                    negativeTab.text=copy("底片 ${results.size}","Film ${results.size}");shell.decorate(resultRows)
-                    if(continuous) galleryScroll()?.post { galleryScroll()?.scrollTo(0,scrollY) }
-                },{ statusChanged(copy("底片目录读取失败：","Film catalog unavailable: ")+it.message) })
+                    resultPage=current
+                    if(total==0) shell.note(resultRows,"没有符合筛选条件的材料。","No materials match these filters.")
+                    negativeGrid.onEndReached=if(continuous && items.size<total) ({ resultPage++;loadNegativeCatalog() }) else null
+                    negativeGrid.submit(items.map { it() },galleryDisplay.columns);resultRows.addView(negativeGrid)
+                    pagination(resultRows,total,resultPage) { resultPage=it;loadNegativeCatalog() }
+                    negativeTab.text=copy("底片与材料","Film & sheets")+" $total"
+                    shell.decorate(resultRows)
+                },{ statusChanged(copy("材料目录读取失败：","Catalog unavailable: ")+it.message) })
             }
         }
     }
     private fun loadPhotoCatalog() {
         photoGrid.suspendLoading()
-        if(!galleryDisplay.continuous || scanPage==0) {
-            scanRows.removeViews(1,(scanRows.childCount-1).coerceAtLeast(0))
-            shell.note(scanRows,"正在整理照片…","Loading photos…")
-        }
-        val query=PhotoQuery(catalogSerial.incrementAndGet(),galleryRoll,scanPage,galleryDisplay.continuous,galleryScroll()?.scrollY ?: 0,galleryDisplay.query())
+        // Keep the previous rows measured until the replacement is ready. Clearing here
+        // clamps the enclosing ScrollView to the top while the catalog query runs.
+        if(scanRows.childCount==1) shell.note(scanRows,"正在整理照片…","Loading photos…")
+        val query=PhotoQuery(catalogSerial.incrementAndGet(),galleryRoll,scanPage,galleryDisplay.continuous,galleryDisplay.query())
         pendingCatalog.set(query);runPhotoCatalog()
     }
     private fun runPhotoCatalog() {
@@ -3461,7 +4101,8 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
             activity.runOnUiThread {
                 catalogLoading=false
                 if(activity.isDestroyed) return@runOnUiThread
-                if(query.serial==catalogSerial.get()) result.fold({ (count,items) ->
+                if(query.serial==catalogSerial.get()) result.fold({ page ->
+                    val (count,items)=page
                     photoSelection.clearBindings()
                     scanPage=query.page.coerceIn(0,((count-1).coerceAtLeast(0))/20)
                     if(scanPage!=query.page) { loadPhotoCatalog();return@fold }
@@ -3476,8 +4117,7 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                         load={ check -> decodePhotoThumbnail(saved,check) },open={ openSavedPhoto(saved,items) },bindSelection={ tile,check ->
                             photoSelection.bind(tile,saved,{ openSavedPhoto(saved,items) }) { active,selected -> check.visibility=if(active) android.view.View.VISIBLE else android.view.View.GONE;check.isChecked=selected }
                         },information={ check -> check();if(galleryDisplay.columns!=1) photoSourceName(saved)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}") else tileInformationText(information.photo(saved,library.developedResult(saved.resultId)),photo=true)+(if(galleryDisplay.columns==1) "\n${saved.format} · ${saved.precisionBits} bit\n${saved.id}" else "").also { check() } },rotationDegrees=saved.viewRotationDegrees,compact=photoSourceName(saved)+" · "+saved.createdAt.take(16)+" "+galleryDisplay.badge("photo:${saved.id}")) },galleryDisplay.columns)
-                    scanRows.addView(photoGrid);photoTab.text=copy("照片 $count","Photos $count")
-                    if(query.continuous) galleryScroll()?.post { galleryScroll()?.scrollTo(0,query.scrollY) }
+                    scanRows.addView(photoGrid);photoTab.text=copy("照片","Photos")+" $count"
                     pagination(scanRows,count,scanPage) { scanPage=it;refreshLists();shell.decorate() };shell.decorate()
                 },{ error -> status(copy("图库读取失败；原文件保留：","Could not load Library; files retained: ")+error.message) })
                 runPhotoCatalog()
@@ -3489,10 +4129,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
         while(maxOf(saved.width,saved.height)/sample>384) sample*=2
         val bitmap=decodeDisplayPhoto(saved,sample)
         try { check();return bitmap } catch(error: Exception) { bitmap.recycle();throw error }
-    }
-    private fun galleryScroll(): ScrollView? {
-        var view: android.view.ViewParent?=scanRows.parent
-        while(view!=null) { if(view is ScrollView) return view;view=view.parent };return null
     }
     private fun pagination(parent: LinearLayout,total: Int,page: Int,change: (Int)->Unit) {
         if(galleryDisplay.continuous && (parent===scanRows || parent===resultRows)) return
@@ -3539,7 +4175,6 @@ class RollActions(private val activity: ComponentActivity, private val shell: Mo
                 if(result.isSuccess) onSuccess()
                 else {
                     onFailure(result.exceptionOrNull()!!)
-                    shell.showScanTaskStatus()
                     if(shell.selected == MobileShell.Page.CAPTURE) Toast.makeText(activity,result.exceptionOrNull()?.message,Toast.LENGTH_LONG).show()
                 }
                 status(result.fold({ it }, { error ->

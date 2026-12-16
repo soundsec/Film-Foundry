@@ -30,7 +30,8 @@ from film_foundry.core.provenance import (
     provenance_npz_array,
     provenance_payload,
 )
-from film_foundry.core.scanner import transmission_illuminant_rgb
+from film_foundry.core.scanner import medium_scan_illuminant, scan_capture_model, is_transmission_capture
+from film_foundry.core.scan_measurement import CaptureMeter
 from film_foundry.contracts.spectral_optics import SPECTRAL_POST_PROCESS_ARRAY_KEY
 from film_foundry.core.sidecar import (
     developed_negative_sidecar,
@@ -105,6 +106,7 @@ def _save_sidecar(
     config: DarkroomConfig,
     resolved_seed: int | None,
     preview: bool,
+    *, readings=None,
 ) -> None:
     provenance = None
     if config.output.watermark_metadata:
@@ -123,6 +125,8 @@ def _save_sidecar(
         provenance=provenance,
     )
     sidecar_path = output_path.with_suffix(output_path.suffix + ".json")
+    if readings is not None:
+        sidecar["scan_metadata"].update(readings)
     atomic_write_json(sidecar_path, sidecar)
 
 
@@ -148,6 +152,7 @@ def _developed_medium_bundle_targets(
     material_base = negative_path.with_suffix("")
     scanner_raw = negative_path.with_suffix(".scanner_raw.tiff")
     light_table_raw = negative_path.with_suffix(".light_table_raw.tiff")
+    reflection_raw = negative_path.with_suffix(".reflection.scanner_raw.tiff")
     return (
         negative_path,
         negative_path.with_suffix(".negative_visual.png"),
@@ -156,6 +161,8 @@ def _developed_medium_bundle_targets(
         scanner_raw.with_suffix(scanner_raw.suffix + ".json"),
         light_table_raw,
         light_table_raw.with_suffix(light_table_raw.suffix + ".json"),
+        reflection_raw,
+        reflection_raw.with_suffix(reflection_raw.suffix + ".json"),
         negative_path.with_suffix(negative_path.suffix + ".json"),
         material_base.parent / f"{material_base.name}_layer_pack",
         material_base.parent / f"{material_base.name}_transparent_plate",
@@ -181,6 +188,56 @@ def developed_medium_output_paths(path: str | Path) -> tuple[Path, ...]:
     they must not duplicate the naming rules or leave companions out of rollback.
     """
     return _developed_medium_bundle_targets(Path(path))
+
+
+def developed_medium_archive_fields(
+    medium: DevelopedNegative,
+    config: DarkroomConfig,
+    *,
+    include_capture: bool = False,
+) -> dict[str, np.ndarray]:
+    """Pack all declared final-medium fields identically for stills and movie frames."""
+    from .film_process.dye_archive import archive_fields as dye_fields
+    from .film_process.masking import archive_fields as mask_fields
+    from .film_process.non_imaging import archive_fields as non_imaging_fields
+    from .storage_precision import film_precision_record, pack_film_fields
+
+    payload = {
+        "density_cmy": np.asarray(medium.density_cmy, dtype=np.float32),
+        "density_grain": np.asarray(medium.density_grain, dtype=np.float32),
+    }
+    if medium.optical_density_rgb is not None:
+        payload["optical_density_rgb"] = np.asarray(medium.optical_density_rgb, dtype=np.float32)
+    payload.update(non_imaging_fields(medium))
+    payload.update(dye_fields(medium))
+    if medium.emulsion_geometry is not None:
+        payload["emulsion_geometry"] = medium.emulsion_geometry
+    payload.update(mask_fields(medium))
+    if medium.process_surface is not None:
+        payload.update({f"process_surface_{key}": value for key, value in medium.process_surface.items()})
+    spectral = medium.spectral_medium
+    if spectral is not None:
+        payload["spectral_component_amounts"] = spectral.component_amounts
+        if spectral.emulsion_coverage is not None:
+            payload["spectral_emulsion_coverage"] = spectral.emulsion_coverage
+        if spectral.covered_density_rgb is not None:
+            payload["spectral_covered_density_rgb"] = spectral.covered_density_rgb
+        if spectral.post_process_density_rgb is not None:
+            payload[SPECTRAL_POST_PROCESS_ARRAY_KEY] = spectral.post_process_density_rgb
+    if medium.clear_base_optical_density_rgb is not None:
+        payload["clear_base_optical_density_rgb"] = np.asarray(medium.clear_base_optical_density_rgb, dtype=np.float32)
+
+    quality = config.processing.quality_mode
+    precision = config.output.material_storage_precision
+    payload, stored_fields = pack_film_fields(payload, precision, quality=quality)
+    metadata = developed_medium_metadata(medium)
+    if include_capture and "capture" in medium.metadata:
+        metadata["capture"] = medium.metadata["capture"]
+    metadata["storage_precision"] = film_precision_record(
+        stored_fields, quality, precision, metadata.get("storage_precision")
+    )
+    payload["developed_medium_metadata"] = np.asarray(json.dumps(metadata, ensure_ascii=False, allow_nan=False))
+    return payload
 
 
 def _save_full_developed_medium_materials(
@@ -232,6 +289,9 @@ def _save_full_developed_medium_materials(
         provenance_stage = "developed_positive_transparency" if is_positive else "developed_negative"
         if negative.image_polarity == "undetermined":
             provenance_stage = "developed_transmissive"
+        reflected = negative.view_mode == "reflective"
+        if reflected:
+            provenance_stage = "developed_reflective_print"
         provenance = provenance_payload(
             stage=provenance_stage,
             input_path=input_path,
@@ -239,47 +299,11 @@ def _save_full_developed_medium_materials(
             negative_path=published_path or negative_path,
             resolved_seed=resolved_seed,
         )
-        npz_payload: dict[str, np.ndarray] = {
-            "density_cmy": np.asarray(negative.density_cmy, dtype=np.float32),
-            "density_grain": np.asarray(negative.density_grain, dtype=np.float32),
-            "developed_medium_metadata": np.asarray(
-                json.dumps(developed_medium_metadata(negative), ensure_ascii=False, allow_nan=False)
-            ),
-        }
-        if negative.optical_density_rgb is not None:
-            npz_payload["optical_density_rgb"] = np.asarray(
-                negative.optical_density_rgb,
-                dtype=np.float32,
-            )
-        from .film_process.non_imaging import archive_fields
-        npz_payload.update(archive_fields(negative))
-        from .film_process.dye_archive import archive_fields as dye_archive_fields
-        npz_payload.update(dye_archive_fields(negative))
-        from .film_process.masking import archive_fields as mask_archive_fields
-        npz_payload.update(mask_archive_fields(negative))
-        if negative.process_surface is not None:
-            npz_payload.update({f'process_surface_{key}':value for key,value in negative.process_surface.items()})
-        if negative.spectral_medium is not None:
-            npz_payload["spectral_component_amounts"] = negative.spectral_medium.component_amounts
-            if negative.spectral_medium.emulsion_coverage is not None:npz_payload['spectral_emulsion_coverage']=negative.spectral_medium.emulsion_coverage
-            if negative.spectral_medium.covered_density_rgb is not None:npz_payload['spectral_covered_density_rgb']=negative.spectral_medium.covered_density_rgb
-            if negative.spectral_medium.post_process_density_rgb is not None:
-                npz_payload[SPECTRAL_POST_PROCESS_ARRAY_KEY] = negative.spectral_medium.post_process_density_rgb
-        if negative.clear_base_optical_density_rgb is not None:
-            npz_payload["clear_base_optical_density_rgb"] = np.asarray(
-                negative.clear_base_optical_density_rgb,
-                dtype=np.float32,
-            )
+        npz_payload = developed_medium_archive_fields(negative, config)
         if config.output.watermark_negative_material:
             npz_payload["film_foundry_provenance"] = provenance_npz_array(payload_with_config(provenance, asdict(config)))
         from .runtime_resources import resolve_native_thread_limit
         from .material_parallel import thread_count
-        from .storage_precision import pack_film_fields,film_precision_record
-        npz_payload,stored_fields=pack_film_fields(npz_payload,config.output.material_storage_precision,quality=config.processing.quality_mode)
-        stored_metadata=json.loads(str(npz_payload['developed_medium_metadata'].item()))
-        stored_metadata['storage_precision']=film_precision_record(stored_fields,config.processing.quality_mode,
-            config.output.material_storage_precision,stored_metadata.get('storage_precision'))
-        npz_payload['developed_medium_metadata']=np.asarray(json.dumps(stored_metadata,ensure_ascii=False,allow_nan=False))
         submit_archive(atomic_savez,
             negative_path,
             compression_level=1,
@@ -301,7 +325,7 @@ def _save_full_developed_medium_materials(
         # exports, with the same bounded writer scope and rollback boundary.
         material_base = negative_path.with_suffix("")
         transparent_job = None
-        if config.output.export_transparent_plate and not config.output.export_layer_pack:
+        if config.output.export_transparent_plate and not config.output.export_layer_pack and not reflected:
             transparent_job = submit_archive.image(
                 export_transparent_plate_set,
                 negative.density_grain,
@@ -320,11 +344,13 @@ def _save_full_developed_medium_materials(
         preview_path = negative_path.with_suffix(visual_suffix)
         preview_job = None
         positive_transmission_raw: np.ndarray | None = None
+        capture_meter = CaptureMeter() if config.output.save_scanner_raw and config.save_sidecar else None
         if is_positive:
             positive_transmission_raw = capture_optical_density(
                 _medium_optical_density_rgb(negative, config.film, scanner=config.scanner),
                 config.scanner,
-                illuminant_rgb=transmission_illuminant_rgb(config.scanner),
+                illuminant_rgb=medium_scan_illuminant(config.scanner, negative),
+                meter=capture_meter,
             )
             preview_linear = positive_transmission_raw
             _save_medium_preview(linear_to_srgb(np.clip(preview_linear, 0.0, 1.0)), preview_path, config)
@@ -344,30 +370,36 @@ def _save_full_developed_medium_materials(
         scanner_raw_path: Path | None = None
         scanner_raw_border_px = 0
         if config.output.save_scanner_raw:
+            reflection_capture = not is_transmission_capture(scan_capture_model(config.scanner, negative))
             clear_base_reference = (
                 _clear_base_scanner_sample(config, negative).reshape(3)
-                if is_positive or config.save_sidecar else None
+                if is_positive or reflection_capture or config.save_sidecar else None
             )
             scanner_raw_border_px = scanner_raw_export_border_width(
                 negative.density_grain.shape,
                 config.output.scanner_raw_border_percent,
                 config.output.scanner_raw_border_min_px,
             )
-            if is_positive:
+            if is_positive or reflection_capture:
                 scanner_raw = positive_transmission_raw
                 if scanner_raw is None:
                     scanner_raw = capture_optical_density(
                         _medium_optical_density_rgb(negative, config.film, scanner=config.scanner),
                         config.scanner,
-                        illuminant_rgb=transmission_illuminant_rgb(config.scanner),
+                        illuminant_rgb=medium_scan_illuminant(config.scanner, negative),
+                        meter=capture_meter,
                     )
+                border_sample = capture_optical_density(
+                    _clear_base_optical_density_rgb(config, negative).reshape(1, 1, 3),
+                    config.scanner, illuminant_rgb=medium_scan_illuminant(config.scanner, negative),
+                ).reshape(3)
                 scanner_raw = scanner_raw_with_reference_border(
                     scanner_raw,
-                    clear_base_reference,
+                    border_sample,
                     border_percent=config.output.scanner_raw_border_percent,
                     border_min_px=config.output.scanner_raw_border_min_px,
                 )
-                scanner_raw_path = negative_path.with_suffix(".light_table_raw.tiff")
+                scanner_raw_path = negative_path.with_suffix(".reflection.scanner_raw.tiff" if reflection_capture else ".light_table_raw.tiff")
             else:
                 scanner_raw = scanner_raw_with_clear_border(
                     negative.density_grain,
@@ -378,6 +410,7 @@ def _save_full_developed_medium_materials(
                     optical_density_rgb=_medium_optical_density_rgb(negative, config.film, scanner=config.scanner),
                     clear_base_optical_density_rgb=_clear_base_optical_density_rgb(config, negative),
                     workers=output_worker_limit(config.processing),
+                    meter=capture_meter,
                 )
                 scanner_raw_path = negative_path.with_suffix(".scanner_raw.tiff")
             save_linear_rgb_tiff(scanner_raw, scanner_raw_path,
@@ -385,8 +418,13 @@ def _save_full_developed_medium_materials(
                                  watermark_payload=provenance if config.output.watermark_scanner_raw_border else None,
                                  border_width=scanner_raw_border_px)
             del scanner_raw
-            paths["light_table_raw_path" if is_positive else "scanner_raw_path"] = str(scanner_raw_path)
+            paths["light_table_raw_path" if is_positive and not reflection_capture else "scanner_raw_path"] = str(scanner_raw_path)
             if config.save_sidecar:
+                clear_density = _clear_base_optical_density_rgb(config, negative).reshape(1, 1, 3)
+                same_lamp = medium_scan_illuminant(config.scanner, negative)
+                blank = capture_optical_density(clear_density, config.scanner, illuminant_rgb=same_lamp, encode_device=False)
+                nominal_lamp = medium_scan_illuminant(config.scanner, negative, nominal=True)
+                nominal = capture_optical_density(clear_density, config.scanner, illuminant_rgb=nominal_lamp, encode_device=False)
                 scanner_raw_sidecar_path = scanner_raw_path.with_suffix(scanner_raw_path.suffix + ".json")
                 atomic_write_json(
                     scanner_raw_sidecar_path,
@@ -399,6 +437,9 @@ def _save_full_developed_medium_materials(
                         provenance=provenance if config.output.watermark_metadata else None,
                         border_width_px=scanner_raw_border_px,
                         clear_base_reference_rgb=clear_base_reference,
+                        linear_capture={**capture_meter.record(blank, "modeled_blank"),
+                                        "balance_anchor_linear_rgb": nominal.reshape(3).tolist(),
+                                        "scope": "picture_before_reference_margin"},
                     ),
                 )
                 paths["scanner_raw_sidecar"] = str(scanner_raw_sidecar_path)

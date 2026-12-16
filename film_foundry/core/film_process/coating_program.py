@@ -45,15 +45,19 @@ def compile_coating_program(film, objects, sequence, *, key, output_polarity):
         if not isinstance(name, str) or not name.strip():
             raise ValueError("A working bath needs an identifier")
         options = {"nucleator_dose", "unconditioned_bleach_fraction", "condition_fraction", "silver_solution", "front_depth",
-                   "active_fraction"}
+                   "active_fraction", "coupling_model"}
         if (not isinstance(row, dict) or set(row) - options not in (
                 {"action"}, {"action", "product", "equivalents_per_pixel"})
                 or any(row[key] is None for key in options.intersection(row))):
             raise ValueError(f"Invalid working bath definition: {name}")
+        if "coupling_model" in row and "product" not in row:
+            raise ValueError("A coupling model needs a working-bath dye product")
         if "silver_solution" in row:
             allowed = {"action", "silver_solution"}
             if row["action"] == "develop_color":
                 allowed.update(("product", "equivalents_per_pixel"))
+                if "coupling_model" in row:
+                    allowed.add("coupling_model")
             if "nucleator_dose" in row:
                 allowed.add("nucleator_dose")
             if row["action"] not in ("develop_silver", "develop_color") or set(row) != allowed:
@@ -68,7 +72,7 @@ def compile_coating_program(film, objects, sequence, *, key, output_polarity):
             raise ValueError("Silver conditioning requires a contact fraction in [0, 1]")
         if "active_fraction" in row:
             active = row["active_fraction"]
-            if (row["action"] not in ("develop_silver", "develop_color", "condition_silver", "bleach_silver", "fix_halide")
+            if (row["action"] not in ("develop_silver", "develop_color", "condition_silver", "bleach_silver", "fix_halide", "silver_dye_bleach")
                     or type(active) not in (int, float) or not 0 <= active <= 1):
                 raise ValueError("Invalid active fraction for this working bath")
             strength *= active
@@ -76,7 +80,8 @@ def compile_coating_program(film, objects, sequence, *, key, output_polarity):
         if "product" in row:
             if not isinstance(row["product"], str) or row["product"] not in products:
                 raise ValueError(f"Unknown dye product in bath {name}")
-            coupler = BathCoupler(products[row["product"]], row["equivalents_per_pixel"])
+            coupler = BathCoupler(products[row["product"]], row["equivalents_per_pixel"],
+                                  row.get("coupling_model", "external_only"))
         baths[name] = FilmProcessStep(FilmProcessAction(row["action"]), label=name if film is None else "",
                                       strength=strength, bath_coupler=coupler, nucleator_dose=row.get("nucleator_dose"),
                                       front_depth=row.get("front_depth"),

@@ -1,9 +1,19 @@
 package com.filmfoundry.platform
 
+import com.filmfoundry.interchange.MaterialProducts
+import com.filmfoundry.interchange.MaterialProductArchive
 import com.filmfoundry.interchange.RecipeShareCodec
 import com.filmfoundry.workflow.DevelopedResult
 import com.filmfoundry.workflow.WorkflowControl
 import com.filmfoundry.workflow.ObservationImplementation
+import com.filmfoundry.workflow.SheetHistory
+import com.filmfoundry.workflow.PeelNegative
+import com.filmfoundry.workflow.SheetExposure
+import com.filmfoundry.workflow.SheetSize
+import com.filmfoundry.workflow.SheetPrint
+import com.filmfoundry.interchange.MaterialRowReader
+import java.io.File
+import com.filmfoundry.workflow.ExperimentalMaterialShot
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
@@ -12,11 +22,22 @@ import java.util.UUID
 
 private const val HALF_PAIR_LAYOUT = "half_frame_19mm_oriented_v2"
 
+data class DonorScan(val source: String,val ev: Double,val invert: Boolean)
+
 data class SavedScan(val id: String,val resultId: String,val rollId: String,val frameIndex: Int,
     val width: Int,val height: Int,val createdAt: String,val recipeShare: String,val observationModel: String?=null,
     val sourcePolarity: String?=null,val sourceWidth: Int?=null,val sourceHeight: Int?=null,
     val sourceDevelopRecipeShare: String?=null,val viewRotationDegrees: Int=0,val precisionBits: Int=8,val format: ScanImageFormat=ScanImageFormat.PNG,val pairedResultId: String?=null,val pairLayout: String?=null,
-    val polarityAwarePerforations: Boolean=true,val materialChoiceId: String?=null) {
+    val polarityAwarePerforations: Boolean=true,val materialChoiceId: String?=null,val hasSilverPlate: Boolean=false,
+    val sheet: SheetHistory?=null,val sheetImageOnly: Boolean=false,val donorScan: DonorScan?=null,
+    val materialOnly: Boolean=false) {
+    val hasSheet get()=!sheetImageOnly && (sheet!=null || hasSilverPlate)
+    val sheetRoles get()=sheet?.roles ?: if(hasSilverPlate) listOf("silver_plate") else emptyList()
+    val mainRole get()=sheetRoles.firstOrNull { it!="silver_negative" && it!="donor_residue" }
+    val hasRecoveredNegative get()=hasSheet && sheet!=null && "silver_negative" in sheet.roles &&
+        "receiver" in sheet.roles && ExperimentalMaterialShot.choices.any { it.id==materialChoiceId && it.pairedNegative }
+    val materialPath get()="scans/$id/plate.ffmaterial.npz"
+    internal val platePath get()=materialPath
     val imagePath get()="scans/$id/image.${format.extension}"
     val displayPath get()=if(format==ScanImageFormat.TIFF) "scans/$id/image.png" else imagePath
     val displayName get()="FilmFoundry-${id}.${format.extension}"
@@ -35,25 +56,99 @@ class PrivateScanStore(private val storage: StorageAdapter,
         const val MATERIAL_MODEL = "phone_material_photo_v1"
     }
     private val index="phone_scan_index.json"
-    private fun ids(): List<String> {
-        if(!storage.existsPrivate(index)) return emptyList()
-        val bytes=storage.readPrivate(index);require(bytes.size <= 4*1024*1024)
-        val root=JSONObject(bytes.toString(Charsets.UTF_8));require(root.getString("model") == "phone_scan_index_v1")
-        val values=root.getJSONArray("ids");return (0 until values.length()).map { values.getString(it).also(::checkId) }.also { require(it.distinct().size == it.size) }
+    // Old catalogs contain only ids. Detached masters retain their existing ID and scan.json.
+    private data class Index(val photos: List<String>,val materials: List<String>) {
+        operator fun contains(id: String)=id in photos || id in materials
     }
+    private fun snapshot(): Index {
+        if(!storage.existsPrivate(index)) return Index(emptyList(),emptyList())
+        val bytes=storage.readPrivate(index)
+        require(bytes.size<=4*1024*1024)
+        val root=JSONObject(bytes.toString(Charsets.UTF_8))
+        require(root.getString("model")=="phone_scan_index_v1")
+        val seen=HashSet<String>()
+        fun entries(a: JSONArray)=List(a.length()) { a.getString(it).also { id -> checkId(id);require(seen.add(id)) } }
+        return Index(entries(root.getJSONArray("ids")),entries(if(root.has("material_only")) root.getJSONArray("material_only") else JSONArray()))
+    }
+    private fun persist(photos: List<String>,materials: List<String>,check: ()->Unit={}) {
+        val record=JSONObject().put("model","phone_scan_index_v1").put("ids",JSONArray(photos))
+        if(materials.isNotEmpty()) record.put("material_only",JSONArray(materials))
+        val data=record.toString().toByteArray(Charsets.UTF_8)
+        require(data.size<=4*1024*1024)
+        storage.writePrivate(index,check) { it.write(data) }
+    }
+    private fun ids()=snapshot().photos
     private fun checkId(id: String) { require(UUID.fromString(id).toString() == id) }
     @Synchronized fun count(): Int=ids().size
     /** Metadata only, for explicit select-all and continuous browsing. No image decode. */
     @Synchronized fun matching(rollId: String?=null,check: ()->Unit={}): List<SavedScan> =
         ids().asReversed().map { check();readSaved(it) }.filter { rollId==null || it.rollId==rollId }
-    @Synchronized fun ownsPath(path: String): Boolean = ids().any { path=="scans/$it" || path in listOf("scans/$it/image.png","scans/$it/image.jpg","scans/$it/image.tif") || path=="scans/$it/scan.json" }
+    // A catalog ID never changes from a roll scan into a sheet. Keep just these IDs, not
+    // their recipes or pixels, so switching material filters skips unrelated scan files.
+    private val rollImages=HashSet<String>()
+    @Synchronized fun sheetCatalog(check: ()->Unit={}): List<SavedScan> {
+        val index=snapshot()
+        return buildList {
+            for(id in index.photos.asReversed()) {
+                check()
+                if(id in rollImages) continue
+                val saved=readSaved(id)
+                if(saved.materialChoiceId!=null) add(saved) else rollImages.add(id)
+            }
+            for(id in index.materials.asReversed()) {
+                check()
+                add(readSaved(id).copy(materialOnly=true).also { require(it.hasSheet) })
+            }
+        }
+    }
+    @Synchronized fun ownsPath(path: String): Boolean {
+        if(!path.startsWith("scans/")) return false
+        val id=path.substringAfter('/').substringBefore('/')
+        val state=snapshot()
+        if(id !in state) return false
+        return when(path) {
+            "scans/$id","scans/$id/scan.json" -> true
+            "scans/$id/plate.ffmaterial.npz" -> readSaved(id).hasSheet
+            "scans/$id/image.png","scans/$id/image.jpg","scans/$id/image.tif" -> id in state.photos
+            else -> false
+        }
+    }
+
+    // The staged file is restored on interruption unless the corresponding ownership changed.
+    fun removeLayer(saved: SavedScan,master: Boolean,removal: PrivateResourceRemoval): Boolean = synchronized(renderLock) {
+        checkId(saved.id)
+        val state=snapshot()
+        require(saved.id in state && readSaved(saved.id).copy(materialOnly=saved.id in state.materials)==saved)
+        require(if(master) saved.hasSheet else !saved.materialOnly)
+        if(!saved.hasSheet || saved.materialOnly)
+            return removal.remove(listOf("scans/${saved.id}")) { remove(saved.id) }
+        if(master) {
+            require(storage.existsPrivate(saved.imagePath)) { "Photo unavailable. Master retained." }
+            val path="scans/${saved.id}/scan.json"
+            val record=JSONObject(storage.readPrivate(path).toString(Charsets.UTF_8))
+            record.remove("silver_plate")
+            record.put("sheet_image_only",true)
+            return removal.remove(listOf(saved.materialPath)) {
+                storage.writePrivate(path,record.toString().toByteArray(Charsets.UTF_8))
+            }
+        }
+        require(storage.existsPrivate(saved.materialPath)) { "Master unavailable. Photo retained." }
+        return removal.remove(listOf(saved.imagePath)) {
+            synchronized(indexLock) {
+                val now=snapshot()
+                require(saved.id in now.photos)
+                persist(now.photos-saved.id,now.materials+saved.id)
+            }
+        }
+    }
     /** Index transaction only; the resource owner stages/removes the files separately. */
     @Synchronized fun remove(id: String) = synchronized(indexLock) {
-        checkId(id);val before=ids();require(id in before) { "unknown saved photo" }
+        checkId(id);val before=snapshot();require(id in before) { "unknown saved photo" }
         // Keep a tiny deletion receipt outside the removed image directory. A stale pending task
         // must not mistake an intentionally removed photo for one that never committed.
         storage.writePrivate("scan_removed/$id.json",JSONObject().put("id",id).put("model","phone_scan_removal_v1").toString().toByteArray(Charsets.UTF_8))
-        storage.writePrivate(index,JSONObject().put("model","phone_scan_index_v1").put("ids",JSONArray(before-id)).toString().toByteArray(Charsets.UTF_8))
+        persist(before.photos-id,before.materials-id)
+        rollImages.remove(id)
     }
     @Synchronized fun listNewest(offset: Int=0,limit: Int=20): List<SavedScan> {
         require(offset >= 0 && limit in 1..20)
@@ -66,7 +161,12 @@ class PrivateScanStore(private val storage: StorageAdapter,
         if (o.getString("model") == MATERIAL_MODEL) {
             return SavedScan(id, "", "", 0, o.getInt("width"), o.getInt("height"), o.getString("created_at"), "",
                 viewRotationDegrees=OutputOrientation.normalized(o.optInt("view_rotation_degrees",0)),
-                materialChoiceId=o.getString("material_choice"))
+                materialChoiceId=o.getString("material_choice"),hasSilverPlate=o.optBoolean("silver_plate",false),
+                sheet=o.optJSONObject("sheet_history")?.let { SheetHistory.read(it.toString()) },
+                sheetImageOnly=o.optBoolean("sheet_image_only",false),
+                donorScan=o.optJSONObject("donor_scan")?.let {
+                    DonorScan(it.getString("source").also(::checkId),it.getDouble("ev"),it.getBoolean("invert"))
+                })
         }
         require(o.getString("model") == "phone_saved_scan_v1")
         return SavedScan(id,o.getString("result_id"),o.getString("roll_id"),o.getInt("frame_index"),o.getInt("width"),o.getInt("height"),o.getString("created_at"),o.getString("recipe_share"),
@@ -87,50 +187,211 @@ class PrivateScanStore(private val storage: StorageAdapter,
         return saved.copy(viewRotationDegrees=angle)
     }
     data class Page(val total: Int,val items: List<SavedScan>)
-    private fun publish(id: String) = synchronized(indexLock) {
-        val before = ids()
-        if (id !in before) {
-            storage.writePrivate(index, JSONObject().put("model", "phone_scan_index_v1")
-                .put("ids", JSONArray(before + id)).toString().toByteArray(Charsets.UTF_8))
+    private fun publish(id: String,check: ()->Unit={}) = synchronized(indexLock) {
+        check()
+        val before = snapshot()
+        if(id !in before) persist(before.photos+id,before.materials,check)
+    }
+
+    fun readSheet(saved: SavedScan): MaterialProducts {
+        checkId(saved.id)
+        require(saved.hasSheet && saved.materialChoiceId!=null && saved.id in snapshot())
+        return storage.readPrivate(saved.materialPath) { input ->
+            MaterialProductArchive.read(input).also { validateSheet(it,saved) }
         }
     }
 
-    /** Save the observed print at its display resolution, without creating a synthetic roll or film. */
-    fun saveMaterialPhoto(choiceId: String, bitmap: android.graphics.Bitmap): SavedScan {
-        val width = bitmap.width
-        val height = bitmap.height
-        require(width > 0 && height > 0 && choiceId.isNotBlank())
-        val id = UUID.randomUUID().toString()
-        val saved = SavedScan(id, "", "", 0, width, height, Instant.now().toString(), "", materialChoiceId=choiceId)
-        val record = "scans/$id/scan.json"
+    private fun localSheet(saved: SavedScan): File? {
+        checkId(saved.id)
+        require(saved.hasSheet && saved.materialChoiceId!=null && saved.id in snapshot())
+        return storage.privateVersion(saved.materialPath)?.let { File(it.location) }
+    }
+
+    fun source(saved: SavedScan,role: String,check: ()->Unit): SheetExposure {
+        val file=requireNotNull(localSheet(saved))
+        return SheetExposure.archive(file,SheetSize(saved.width,saved.height),saved.id,
+            checkNotNull(saved.materialChoiceId),role,saved.sheet,check)
+    }
+
+    fun materialProof(saved: SavedScan,role: String,check: ()->Unit): com.filmfoundry.workflow.StillPixels {
+        checkId(saved.id)
+        require(saved.hasSheet && role in saved.sheetRoles)
+        val file=File(requireNotNull(storage.privateVersion(saved.materialPath)).location)
+        val products=MaterialRowReader.sample(file,saved.width,saved.height,role,SheetSize.PROOF_EDGE,check)
+        if(saved.sheet!=null) require(SheetHistory.from(products)==saved.sheet.copy(roles=listOf(role)))
+        return SheetExposure.sheet(products,saved.id,requireNotNull(saved.materialChoiceId),role,check).proofPixels()
+    }
+
+    /** Recreate a deleted display image only on demand, one band at a time. */
+    fun restorePhoto(saved: SavedScan,check: ()->Unit={}): SavedScan = synchronized(renderLock) {
+        require(saved.materialOnly && saved.id in snapshot().materials)
+        val light=source(saved,requireNotNull(saved.mainRole),check)
+        storage.writePrivate(saved.imagePath,check) { output ->
+            SheetPhotoWriter.encode(light.outputSize,output,check) { emit -> light.observeRows(check,emit) }
+        }
         try {
-            storage.writePrivate(saved.imagePath) { stream ->
-                RgbPngRows(stream).use { png ->
-                    png.begin(width, height)
-                    val argb = IntArray(width)
-                    val rgb = ByteArray(width * 3)
-                    for (y in 0 until height) {
-                        bitmap.getPixels(argb, 0, width, 0, y, width, 1)
-                        for (x in argb.indices) {
-                            rgb[3*x] = (argb[x] ushr 16).toByte()
-                            rgb[3*x+1] = (argb[x] ushr 8).toByte()
-                            rgb[3*x+2] = argb[x].toByte()
-                        }
-                        png.packedRow(y, rgb)
+            synchronized(indexLock) {
+                val now=snapshot()
+                require(saved.id in now.materials)
+                persist(now.photos+saved.id,now.materials-saved.id,check)
+            }
+        } catch(error: Exception) {
+            if(saved.id !in snapshot().photos) storage.deletePrivate(saved.imagePath)
+            throw error
+        }
+        saved.copy(materialOnly=false)
+    }
+
+    fun recovered(saved: SavedScan,check: ()->Unit={}): PeelNegative {
+        require(saved.hasRecoveredNegative)
+        return PeelNegative(requireNotNull(localSheet(saved)),SheetSize(saved.width,saved.height),
+            requireNotNull(saved.sheet),check)
+    }
+
+    fun saveNegativeScan(saved: SavedScan,ev: Double,invert: Boolean,check: ()->Unit={}): SavedScan =
+        synchronized(renderLock) {
+            val donor=recovered(saved,check)
+            val size=SheetSize(saved.width,saved.height)
+            commitSheet(requireNotNull(saved.materialChoiceId),size.width,size.height,false,check) { draft ->
+                storage.writePrivate(draft.imagePath,check) { output ->
+                    SheetPhotoWriter.encode(size,output,check) { emit -> donor.rows(ev,invert,check,emit) }
+                }
+                draft.copy(sheetImageOnly=true,sheet=saved.sheet?.copy(roles=listOf("silver_negative")),
+                    donorScan=DonorScan(saved.id,ev,invert))
+            }
+        }
+
+    fun filmSource(result: DevelopedResult,check: ()->Unit): SheetExposure {
+        val file=File(requireNotNull(storage.privateVersion(result.opticalPath)).location)
+        return SheetExposure.filmFile(file,File(requireNotNull(storage.rowScratchRoot()),"sheet_projection"),result.resultId,check)
+    }
+
+    fun readSilverPlate(saved: SavedScan): MaterialProducts {
+        require(saved.hasSilverPlate)
+        val file=localSheet(saved) ?: return readSheet(saved)
+        val sample=MaterialRowReader.sample(file,saved.width,saved.height,"silver_plate",384)
+        val body=sample.bodies.single()
+        require(body.family==ExperimentalMaterialShot.choice(checkNotNull(saved.materialChoiceId)).familyId &&
+            body.observationModel=="metal_particle_reflection_v2")
+        if(saved.sheet!=null) require(SheetHistory.from(sample)==saved.sheet)
+        return sample
+    }
+
+    fun sheetBytes(saved: SavedScan): Long? {
+        if(saved.sheetImageOnly) return storage.privateVersion(saved.imagePath)?.bytes
+        if(!saved.hasSheet) return null
+        val master=storage.privateVersion(saved.materialPath) ?: return null
+        return if(saved.materialOnly) master.bytes else master.bytes+(storage.privateVersion(saved.imagePath)?.bytes ?: 0L)
+    }
+
+    private fun validateSheet(products: MaterialProducts,saved: SavedScan) {
+        val choice=ExperimentalMaterialShot.choice(checkNotNull(saved.materialChoiceId))
+        require(products.bodies.all { it.family==choice.familyId && it.width==saved.width && it.height==saved.height })
+        if(saved.hasSilverPlate) {
+            val body=products.bodies.single()
+            require(body.role=="silver_plate" && body.observationModel=="metal_particle_reflection_v2")
+        }
+        if(saved.sheet!=null) require(saved.sheet==SheetHistory.from(products))
+    }
+
+    /** Publish the complete material group and its fixed image in one catalog transaction. */
+    fun saveMaterialPhoto(choiceId: String, bitmap: android.graphics.Bitmap, plate: MaterialProducts?=null): SavedScan {
+        val width=bitmap.width;val height=bitmap.height
+        return saveSheet(choiceId,width,height,plate) { stream ->
+            RgbPngRows(stream).use { png ->
+                png.begin(width, height)
+                val argb = IntArray(width)
+                val rgb = ByteArray(width * 3)
+                for (y in 0 until height) {
+                    bitmap.getPixels(argb, 0, width, 0, y, width, 1)
+                    for (x in argb.indices) {
+                        rgb[3*x] = (argb[x] ushr 16).toByte()
+                        rgb[3*x+1] = (argb[x] ushr 8).toByte()
+                        rgb[3*x+2] = argb[x].toByte()
                     }
-                    png.finish()
+                    png.packedRow(y, rgb)
+                }
+                png.finish()
+            }
+        }
+    }
+
+    internal fun saveSheet(choiceId: String,width: Int,height: Int,plate: MaterialProducts?,
+        writeImage: (OutputStream)->Unit): SavedScan {
+        require(width > 0 && height > 0 && choiceId.isNotBlank())
+        return commitSheet(choiceId,width,height,plate!=null) { draft ->
+            val saved=draft.copy(hasSilverPlate=plate?.bodies?.singleOrNull()?.role=="silver_plate",
+                sheet=plate?.let(SheetHistory::from))
+            if(plate!=null) {
+                validateSheet(plate,saved)
+                storage.writePrivate(saved.materialPath) { MaterialProductArchive.write(plate,it) }
+            }
+            storage.writePrivate(saved.imagePath,writeImage)
+            saved
+        }
+    }
+
+    // A stop after publishing but before retiring the original must not create a second print.
+    internal fun printQueued(id: String,keep: Boolean,check: ()->Unit,progress: (Int)->Unit,print: ()->SheetPrint) {
+        checkId(id)
+        if(id in snapshot() || storage.existsPrivate("scan_removed/$id.json")) return
+        check()
+        renderSheet(id,print(),check,keep,progress)
+    }
+
+    fun savePrint(print: SheetPrint,check: ()->Unit={},keepMaster: Boolean=true,
+                  progress: (Int)->Unit={}): SavedScan =
+        renderSheet(UUID.randomUUID().toString(),print,check,keepMaster,progress)
+
+    private fun renderSheet(id: String,print: SheetPrint,check: ()->Unit,keepMaster: Boolean,
+                            progress: (Int)->Unit): SavedScan = synchronized(renderLock) {
+        check()
+        val root=File(requireNotNull(storage.rowScratchRoot()),"sheet_fields")
+        // A killed process may have left temporary compressed members outside the gallery.
+        if(keepMaster) {
+            val cutoff=System.currentTimeMillis()-86400000L
+            root.listFiles()?.filter { it.isFile && it.name.startsWith("ff-sheet-") &&
+                it.name.endsWith(".part") && it.lastModified()<cutoff }?.forEach { it.delete() }
+        }
+        commitSheet(print.choiceId,print.size.width,print.size.height,keepMaster,check,id) { draft ->
+            var history: SheetHistory?=null
+            fun render(master: OutputStream?) {
+                storage.writePrivate(draft.imagePath,check) { image ->
+                    history=SheetPhotoWriter.write(print,root,master,image,check,progress)
                 }
             }
+            if(keepMaster) storage.writePrivate(draft.materialPath,check,::render) else render(null)
+            check()
+            val sheet=checkNotNull(history)
+            draft.copy(hasSilverPlate=keepMaster && sheet.roles==listOf("silver_plate"),sheet=sheet,
+                sheetImageOnly=!keepMaster)
+        }
+    }
+
+    private fun commitSheet(choiceId: String,width: Int,height: Int,hasMaster: Boolean,check: ()->Unit={},
+                            id: String=UUID.randomUUID().toString(),write: (SavedScan)->SavedScan): SavedScan {
+        val draft=SavedScan(id,"","",0,width,height,Instant.now().toString(),"",materialChoiceId=choiceId)
+        val record="scans/$id/scan.json"
+        val saved: SavedScan
+        try {
+            saved=write(draft)
+            check()
             val metadata = JSONObject().put("model", MATERIAL_MODEL).put("id", id).put("material_choice", choiceId)
                 .put("width", width).put("height", height).put("created_at", saved.createdAt)
-            storage.writePrivate(record, metadata.toString().toByteArray(Charsets.UTF_8))
-            publish(id)
-        } catch (error: Exception) {
-            if (id !in ids()) {
-                storage.deletePrivate(saved.imagePath)
-                storage.deletePrivate(record)
-                throw error
-            }
+            if(saved.hasSilverPlate) metadata.put("silver_plate",true)
+            saved.sheet?.let { metadata.put("sheet_history",JSONObject(it.toJson())) }
+            if(saved.sheetImageOnly) metadata.put("sheet_image_only",true)
+            saved.donorScan?.let { metadata.put("donor_scan",JSONObject().put("source",it.source)
+                .put("ev",it.ev).put("invert",it.invert)) }
+            storage.writePrivate(record,check) { it.write(metadata.toString().toByteArray(Charsets.UTF_8)) }
+            publish(id,check)
+        } catch (error: Throwable) {
+            // Do not discard an already committed entry. Attempt each independent
+            // cleanup even if one deletion fails, without hiding the original error.
+            if(id in ids()) return readSaved(id)
+            for(path in listOfNotNull(draft.imagePath,draft.materialPath.takeIf { hasMaster },record))
+                runCatching { storage.deletePrivate(path) }.onFailure { error.addSuppressed(it) }
+            throw error
         }
         return saved
     }

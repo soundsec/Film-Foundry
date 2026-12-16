@@ -11,7 +11,8 @@ import numpy as np
 from film_foundry.core.material_family import MediumBody,ProductGroup,ViewingConditions,frozen_fields
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
-from film_foundry.core.material_family import cached_body_validation
+from film_foundry.core.material_family import cached_body_validation, through_print
+from film_foundry.core.material_preparation import apply_reserve, prepare_exposure, print_layer
 from film_foundry.core.material_arrays import array_bounds, uniform_field
 from film_foundry.core import plate_baths as baths, material_structure as ms, scaled_structure as scaled
 from film_foundry.core import plate_gold
@@ -129,6 +130,7 @@ def polish(state,*,streaks=.15,angle_degrees=0.):
 def sensitize(state,*,strength=1.):
     if state.stage!="polished" or not 0<=strength<=1:raise ValueError("Sensitize a polished plate with strength in [0,1]")
     fields=dict(state.fields);fields["sensitivity"]=np.full_like(fields["sensitivity"],strength)
+    fields["sensitivity"] = apply_reserve(state.material, fields["sensitivity"])
     if state.schema_version>=3:fields.update(halide=fields["sensitivity"],sensitized_silver=fields["sensitivity"])
     return replace(state,stage="sensitized",fields=fields,process_json=_record(state,sensitization=strength))
 
@@ -138,6 +140,7 @@ def expose_surface(state,*,image):
     image=np.asarray(image,dtype=np.float32)
     if image.shape!=state.fields["latent"].shape+(3,) or not np.isfinite(image).all() or (image<0).any():
         raise ValueError("Exposure must be matching finite nonnegative linear RGB")
+    image = prepare_exposure(image, state.material)
     mix = state.material.iodized_response if state.schema_version >= 4 else 0.
     if mix == 1:
         y = image[..., 2] + .06 * image[..., 1]
@@ -283,7 +286,9 @@ def preview_body(state):
         presentation={'formation_stage':final.get('formation_stage',state.stage),
                       'completion':final.get('completion','process_stage'),
                       'fixed':bool(np.max(fields['halide'])<=1e-4)}
-    return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":plate","silver_plate",model,fields,presentation_json=json.dumps(presentation))
+    return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":plate","silver_plate",model,fields,
+                      presentation_json=json.dumps(presentation),
+                      print_throughput_rgb=print_layer(state.material, fields["particles"].shape))
 
 
 def products(state):
@@ -308,6 +313,7 @@ def validate_body(body):
     if (body.fields["particles"]>body.fields["latent"]+1e-6).any():raise ValueError("Invalid activated surface")
 
 
+@through_print
 def observe(body,view=ViewingConditions()):
     validate_body(body)
     def vector(value,unit=False):
@@ -320,11 +326,13 @@ def observe(body,view=ViewingConditions()):
         if (v<0).any():raise ValueError("Negative viewing radiance")
         return v
     light=vector(view.illuminant_rgb);background=vector(view.background_rgb)
-    l=vector(view.light_direction,True);v=vector(view.view_direction,True)
+    spatial = np.ndim(view.light_direction) == 3
+    l = np.asarray(view.light_direction) if spatial else vector(view.light_direction,True)
+    v=vector(view.view_direction,True)
     if v[2]<=0:raise ValueError("View must face the front of the plate")
     if not math.isfinite(view.exposure_ev) or not -20<=view.exposure_ev<=20:raise ValueError("Invalid viewing exposure")
     f=body.fields
-    if body.schema_version==4:
+    if body.schema_version==4 and not spatial:
         from .observation_compute import run
         accelerated=run('observe_plate',[f[k] for k in ('polish_x','polish_y','roughness','damage','pit_depth','gold',
                         'metal_reflectance','particle_reflectance','microtexture','particles','halide','tarnish')],
@@ -336,7 +344,7 @@ def observe(body,view=ViewingConditions()):
     ny=(f["polish_y"]-.5)*.10 if modern else np.zeros_like(nx)
     normal=np.stack([nx,ny,np.ones_like(nx)],axis=-1)
     normal/=np.linalg.norm(normal,axis=-1,keepdims=True)
-    nl=np.maximum(normal @ l,0)
+    nl=np.maximum(np.sum(normal*l, axis=-1) if spatial else normal @ l,0)
     reflected=2*nl[...,None]*normal-l
     alignment=np.clip(reflected @ v,0,1)
     rough=np.clip(f["roughness"]+f["damage"]*(.12 if modern else .5)+(f["pit_depth"]*.16 if modern else 0),.02,1)

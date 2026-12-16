@@ -3,8 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.status_label import StatusLabel, reserve_when_hidden
 from film_foundry.ui.curve_editor import text
 from film_foundry.app.control import CancelFlag, WorkflowControl
+from film_foundry.ui.connected_steps import StepCanvas, DATA, layout_switch
 from film_foundry.app.film_process_work import start_work, continue_work, describe_work
 from film_foundry.ui.roll_process_dialog import ACTIONS as BATH_ACTIONS
 
@@ -39,11 +41,25 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
         self.open_button=QtWidgets.QPushButton(text('打开冲洗存档…','Open process checkpoint…'))
         self.prepare_button.setToolTip(text('保存主反应池、表面与抑制剂余量，并在没有可见表面效果时保留热湿历史。尚未开始的药浴可以修改条件并另存分支，相关邻接和 DIR 准备按需更新。',
             'Saves reaction pools, surface and inhibitor inventories, including wet history when no visible surface effect is present. Eligible unentered baths can be revised into a separate checkpoint.'))
+        self.across = layout_switch(self, self._orient)
+        bar.addWidget(self.across)
         bar.addWidget(self.prepare_button);bar.addWidget(self.open_button);bar.addStretch()
         self.prepare_button.clicked.connect(self.start_dialog);self.open_button.clicked.connect(self.open_dialog)
         self.progress=QtWidgets.QProgressBar();root.addWidget(self.progress);self.progress.hide()
+        reserve_when_hidden(self.progress)
         self.steps=QtWidgets.QTreeWidget();self.steps.setColumnCount(4)
-        self.steps.setHeaderLabels([text('步骤','Step'),text('关联药浴','Related bath'),text('反应','Reaction'),text('状态','State')]);root.addWidget(self.steps)
+        self.steps.setHeaderLabels([text('步骤','Step'),text('关联药浴','Related bath'),text('反应','Reaction'),text('状态','State')])
+        self.canvas = StepCanvas(self.steps)
+        self.canvas.setAccessibleName(text('分段冲洗反应','Reaction stages'))
+        self.canvas.add_fork(text('药浴分支…','Branch bath…'), self._fork_bath)
+        self.steps.currentItemChanged.connect(self._select_reaction)
+        self.step_views = QtWidgets.QStackedWidget()
+        self.step_views.addWidget(self.steps)
+        self.step_views.addWidget(self.canvas)
+        root.addWidget(self.step_views, 1)
+        self.selected_settings = StatusLabel(lines=1)
+        self.selected_settings.hide()
+        root.addWidget(self.selected_settings)
         self.steps.setToolTip(text('一浴可能包含多个耦合反应；这里的步骤不是额外的药浴，也不会在等待时自行推进。',
             'One bath may contain several coupled reactions. Steps are not extra baths, and waiting does not advance chemistry.'))
         baths=QtWidgets.QHBoxLayout();root.addLayout(baths)
@@ -60,6 +76,7 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
         self.advance_button=QtWidgets.QPushButton(text('执行至此并保存…','Run through here and save…'))
         self.finish_button=QtWidgets.QPushButton(text('完成冲洗…','Finish processing…'))
         self.cancel_button=QtWidgets.QPushButton(text('停止并保存','Stop and save'))
+        reserve_when_hidden(self.cancel_button)
         self.view_button=QtWidgets.QPushButton(text('扫描此底片','Scan this medium'));self.view_button.setObjectName('primaryAction')
         self.branch_button=QtWidgets.QPushButton(text('返回最后存档','Return to last checkpoint'))
         self.branch_button.setToolTip(text('重新打开完成冲洗前的存档，可以另做分支；已完成底片保留。','Reopen the checkpoint used for finalization to make another branch; retain the finished medium.'))
@@ -71,11 +88,80 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
         self.view_button.clicked.connect(lambda:self.view_result.emit(str(self.final_path)))
         self.branch_button.clicked.connect(lambda:self.open_from(self.path))
         self.bath_target.currentIndexChanged.connect(self._sync)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);root.addWidget(self.status)
+        self.target.activated.connect(self._show_target)
+        self.status=StatusLabel();root.addWidget(self.status)
         self._sync()
+
+    def _orient(self, enabled):
+        self.step_views.setCurrentIndex(int(enabled))
+        self.selected_settings.setVisible(enabled)
+        self._sync()
+        if enabled:
+            self.canvas.reveal()
+        elif self.steps.currentItem():
+            self.steps.scrollToItem(self.steps.currentItem())
+
+    def _show_target(self):
+        if self.across.isChecked() and self.target.currentData() is not None:
+            self.steps.setCurrentItem(self.steps.topLevelItem(self.target.currentData()-1))
+            self.canvas.reveal()
+
+    def _select_reaction(self):
+        row = self.canvas.current()
+        if row < 0 or self.busy or not self.across.isChecked():
+            return
+        stop = self.target.findData(row+1)
+        if stop >= 0:
+            self.target.setCurrentIndex(stop)
+        option = self._branch_option()
+        if option is not None:
+            self.bath_target.setCurrentIndex(option)
+        self._sync_fork()
+
+    def _branch_option(self):
+        row = self.canvas.current()
+        if self.busy or self.final_path is not None or row < 0 or not self.info or row < self.info['next_step']:
+            return None
+        step = self.info['steps'][row]
+        if step.get('process_event_index') is not None or step.get('time_history') or step.get('chemical_contact'):
+            return None
+        bath = step.get('bath_index')
+        number = (row if bath is None else bath)+1
+        for i in range(self.bath_target.count()):
+            option = self.bath_target.itemData(i)
+            if option and option['bath'] == number:
+                return i
+        return None
+
+    def _sync_fork(self):
+        self.canvas.enable_fork(self._branch_option() is not None)
+        index = self.canvas.current()
+        if not self.across.isChecked() or not self.info or not 0 <= index < len(self.info['steps']):
+            self.selected_settings.clear()
+            return
+        item = self.steps.topLevelItem(index)
+        values = [item.text(2), item.text(3)]
+        for entry in self.info.get('baths', []):
+            if str(entry['bath']) == item.text(1):
+                # Match BathOverrideDialog: undeclared conditions inherit the checkpoint values.
+                row = {**entry['defaults'], **entry['row']}
+                for field, unit in (('time_min', ' min'), ('temperature_c', ' °C'), ('concentration', '×')):
+                    if row.get(field) is not None:
+                        values.append(f'{row[field]:g}{unit}')
+                break
+        self.selected_settings.setText('   ·   '.join(values))
+
+    def _fork_bath(self):
+        option = self._branch_option()
+        if option is not None:
+            self.bath_target.setCurrentIndex(option)
+            self.edit_bath()
 
     def _sync(self):
         completed=self.final_path is not None
+        self.canvas.setEnabled(not self.busy)
+        self.across.setEnabled(not self.busy)
+        self._sync_fork()
         self.action_spacer.changeSize(0,0,QtWidgets.QSizePolicy.Policy.Expanding if completed else QtWidgets.QSizePolicy.Policy.Fixed,QtWidgets.QSizePolicy.Policy.Minimum);self.action_row.invalidate()
         self.prepare_button.setEnabled(not self.busy);self.open_button.setEnabled(not self.busy)
         self.target.setEnabled(not self.busy and self.info is not None and not completed)
@@ -86,8 +172,11 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
         self.view_button.setVisible(completed);self.branch_button.setVisible(completed)
         self.branch_button.setEnabled(not self.busy)
         self.cancel_button.setVisible(self.busy)
-        for widget in (self.target,self.advance_button,self.finish_button,self.bath_target,self.edit_bath_button):widget.setVisible(not completed)
+        for widget in (self.target, self.advance_button, self.finish_button):
+            widget.setVisible(not completed)
         self.bath_target.setEnabled(not self.busy)
+        for widget in (self.bath_target, self.edit_bath_button):
+            widget.setVisible(not completed and not self.across.isChecked())
         self.edit_bath_button.setEnabled(not self.busy and not completed and self.bath_target.currentData() is not None)
         if self.bath_editor is not None:self.bath_editor.setEnabled(not self.busy)
 
@@ -240,9 +329,15 @@ class FilmProcessWorkspace(QtWidgets.QDialog):
             item=QtWidgets.QTreeWidgetItem([str(i+1),bath_label,label,
                 text('已执行','Done') if i<index else text('待执行','Pending')])
             item.setToolTip(2,step['label'] or step['action']);self.steps.addTopLevelItem(item)
+            stage = text('第 '+bath_label+' 浴', 'Bath '+bath_label) if bath_label != '—' else ''
+            item.setToolTip(0, item.toolTip(2))
+            item.setData(0, DATA, (f'{i+1:02d}  {label}', ' · '.join(filter(None, (stage, item.text(3)))), ''))
             if i>=index:self.target.addItem(f'{i+1} · {label}',i+1)
         if index<len(self.info['steps']):
             self.steps.setCurrentItem(self.steps.topLevelItem(index));self.steps.scrollToItem(self.steps.currentItem())
+        elif self.steps.topLevelItemCount():
+            self.steps.setCurrentItem(self.steps.topLevelItem(self.steps.topLevelItemCount()-1))
+        self.canvas.reveal()
         for column in range(3):self.steps.resizeColumnToContents(column)
         self.status.setText(text(f'已保存 {index}/{len(self.info["steps"])} 步：',f'Saved {index}/{len(self.info["steps"])} steps: ')+str(self.path))
 

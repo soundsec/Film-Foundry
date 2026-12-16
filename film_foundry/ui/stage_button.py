@@ -82,10 +82,10 @@ class StageButton(QtWidgets.QPushButton):
             title = painter.fontMetrics().elidedText(self.stage_title, QtCore.Qt.TextElideMode.ElideRight, width)
             painter.drawText(QtCore.QRect(x, 0, width, self.height()), align, title)
             x += painter.fontMetrics().horizontalAdvance(title) + 10
-            if self.isChecked() and self.width() - x - 6 >= self.fontMetrics().horizontalAdvance(self.stage_status):
+            status_width = self.width() - x - marker_space
+            if self.isChecked() and status_width >= self.fontMetrics().horizontalAdvance(self.stage_status):
                 painter.setFont(self.font())
-                painter.drawText(QtCore.QRect(x, 0, self.width()-x-6, self.height()), align, self.stage_status)
-                return
+                painter.drawText(QtCore.QRect(x, 0, status_width, self.height()), align, self.stage_status)
         if self.visited:
             painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             painter.setPen(QtGui.QPen(ink,1.7))

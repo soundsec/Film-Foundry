@@ -7,6 +7,7 @@ from film_foundry.ui.i18n import tr
 from film_foundry.ui.preview_worker import PreviewWorker
 from film_foundry.app.preview_session import PreviewSession
 from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 
 
@@ -51,7 +52,7 @@ class MaterialPreview(QtWidgets.QWidget):
         self.canvas = QtWidgets.QLabel();self.canvas.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.canvas.setMinimumSize(160,150);self.canvas.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Expanding)
         self.canvas.installEventFilter(self);layout.addWidget(self.canvas,1)
-        self.status = QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status = StatusLabel();layout.addWidget(self.status)
         self.setToolTip(text('按小样长边，固定比较种子，沿当前配方完成曝光、冲洗与扫描。只缩小标靶，不启用额外减配；小图不代表原尺寸颗粒与耗时。改扫描设置会复用已形成介质。',
                             'Preview dimensions, fixed comparison seed, current exposure, development and scan recipe. Only the target is resized; no extra reduction. Grain and timing are not full-size predictions. Scan-only edits reuse the formed medium.'))
         self.timer = QtCore.QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(350)

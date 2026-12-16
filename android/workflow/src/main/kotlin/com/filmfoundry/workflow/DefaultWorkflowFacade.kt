@@ -136,6 +136,8 @@ class DefaultWorkflowFacade(
             optical.clearBaseOpticalDensityRgb,
             optical.spectralComponentAmounts,
             optical.spectralPostProcessDensityRgb,
+            optical.emulsionGeometry,
+            optical.spectralArea,
         )
     }
 

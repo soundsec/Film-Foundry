@@ -92,6 +92,30 @@ internal class ScanNormalization private constructor(
     }
 
     companion object {
+        /** Explicit linear levels bypass all frame statistics, including row scratch. */
+        fun fixed(recipe: Map<String,Any?>): ScanNormalization? {
+            if(!com.filmfoundry.interchange.PhoneScanModels.linear(recipe)) return null
+            val scanner=recipe["scanner"] as? Map<*,*>
+            fun field(key: String)=scanner?.get(key) ?: recipe[key]
+            val pair=field("scan_fixed_range") ?: return null
+            val message="Expected fixed levels 0 ≤ black < white ≤ 1, as a pair or two RGB triples"
+            require(pair is List<*> && pair.size==2) { message }
+            val rgb=pair[0] is List<*>
+            fun level(v: Any?): FloatArray {
+                val values=if(rgb) { require(v is List<*> && v.size==3) { message }; v } else listOf(v)
+                return FloatArray(values.size) { i ->
+                    val n=values[i] as? Number
+                    require(n!=null && n.toDouble() in 0.0..1.0) { message }
+                    n.toFloat()
+                }
+            }
+            val black=level(pair[0]);val white=level(pair[1])
+            val spans=FloatArray(black.size) { c -> (white[c]-black[c]).also { require(it>1e-6f) { message } } }
+            val strength=(field("scan_normalize_strength") as? Number)?.toFloat()?.coerceIn(0f,1f) ?: .45f
+            if(field("scan_normalize")==false || strength==0f) return null
+            return ScanNormalization(black,spans,strength,rgb)
+        }
+
         fun bounded(value: Float): Float { val x=value.coerceAtLeast(0f);return x/(1f+x) }
         /** Exact IEEE float order statistics; the standalone path still reads both passes. */
         fun measureRows(pixels: Int,strength: Float,mode: String,blackPercentile: Float,whitePercentile: Float,

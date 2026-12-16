@@ -1,5 +1,5 @@
 """Native document tabs. Pages retain their own controllers and task lifetimes."""
-from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets, literal_caption
 from film_foundry.ui.curve_editor import text
 
 
@@ -65,7 +65,7 @@ class WorkspaceHost(QtWidgets.QTabWidget):
         menu = QtWidgets.QMenu(self)
         for index in range(self.count()):
             page = self.widget(index)
-            action = menu.addAction(self.tabToolTip(index).split('\n',1)[0])
+            action = menu.addAction(literal_caption(self.tabToolTip(index).split('\n',1)[0]))
             action.setCheckable(True)
             action.setChecked(page is self.currentWidget())
             action.triggered.connect(lambda checked=False, p=page: self.setCurrentWidget(p))

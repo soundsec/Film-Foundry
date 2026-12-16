@@ -129,7 +129,7 @@ def prepare_separations(paths, config, *, seed, compensate=True, preview_edge=0,
                                               resolved_seed=frame_seed, archive_only=True,
                                               published_path=Path(published_dir or output_dir) / name)
         else:
-            medium = load_developed_medium_for_scan(paths[i])
+            medium = load_developed_medium_for_scan(paths[i], include_process_surface=None)
             if medium.color_system not in ("silver_bw", "silver_on_color_material", "monochrome", "monochrome_dye"):
                 raise ValueError(f"Expected a monochrome developed plate: {paths[i].name}")
         scanned = scan_medium_output(medium, cfg, cfg.scanner.interpretation_mode).output_srgb

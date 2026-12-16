@@ -5,6 +5,7 @@ import com.filmfoundry.interchange.OpticalPreview
 import com.filmfoundry.interchange.DevelopedOpticalArchive
 import com.filmfoundry.kernel.OpticalMaster
 import com.filmfoundry.kernel.PhoneObservationGrid
+import com.filmfoundry.kernel.PhoneRowObservation
 
 /** UI receives only a display buffer; it never constructs numerical kernel objects. */
 class OpticalPreviewSession(private val facade: WorkflowFacade = DefaultWorkflowFacade(),private val retainPrepared: Boolean=false) {
@@ -33,7 +34,15 @@ class OpticalPreviewSession(private val facade: WorkflowFacade = DefaultWorkflow
         if(requested != null && requested > displayEdge) {
             if(displayEdge >= 2) scanner["scan_grid_long_edge"]=displayEdge else scanner.remove("scan_grid_long_edge")
         }
-        val displayRecipe=if(requested != null) (recipe - "scan_grid_long_edge") + ("scanner" to scanner) else recipe
+        // Radius is specified in output pixels. A proxy must preserve the
+        // approximate footprint on the film without changing the saved recipe.
+        val targetEdge=requested ?: maxOf(preview.sourceWidth,preview.sourceHeight)
+        val radius=if(!viewer && targetEdge>displayEdge) PhoneRowObservation.scatterRadius(recipe) else 0
+        if(radius>0) {
+            val scaledSide=(2*radius+1)*displayEdge.toDouble()/targetEdge
+            scanner["stray_light_radius_px"]=maxOf(1,kotlin.math.round((scaledSide-1)/2).toInt())
+        }
+        val displayRecipe=if(requested!=null || radius>0) (recipe-"scan_grid_long_edge")+("scanner" to scanner) else recipe
         val result=observeArchive(preview.archive,displayRecipe,viewer,control,mode,preparedDisplay=true)
         return result.copy(sourceWidth=preview.sourceWidth,sourceHeight=preview.sourceHeight,
             metadata=result.metadata + mapOf("display_proxy" to mapOf(
@@ -65,14 +74,17 @@ class OpticalPreviewSession(private val facade: WorkflowFacade = DefaultWorkflow
             val grid=PhoneObservationGrid.resolve(shape[1],shape[0],scanner?.get("scan_grid_long_edge") ?: payload["scan_grid_long_edge"])
             val pixels=grid.width.toLong()*grid.height
             val resized=grid.width != shape[1] || grid.height != shape[0]
-            val channels=3+(if(archive.spectralComponentAmounts != null) 9 else 0)+(if(archive.spectralPostProcessDensityRgb != null) 3 else 0)
+            val channels=3+(if(archive.spectralComponentAmounts != null) 9 else 0)+(if(archive.spectralPostProcessDensityRgb != null) 3 else 0) +
+                (if (archive.spectralArea != null) 1 else 0) + (if (archive.spectralArea?.coveredDensityRgb != null) 3 else 0) +
+                (if(archive.emulsionGeometry!=null && com.filmfoundry.interchange.PhoneScanModels.relief(payload)) 2 else 0)
             // Source arrays already exist. Account for readout RGB, precise statistics, resize arrays,
             // and explicitly declared frontend encoding buffers, with a small working reserve.
-            val needed=pixels*(12L+outputExtraBytesPerPixel+(if(selected == "scanner") 4 else 0)+(if(resized) channels*4L else 0))+8L*1024*1024
+            val needed=pixels*(12L+outputExtraBytesPerPixel+(if(selected == "scanner") 4 else 0)+(if(resized) channels*4L else 0))+
+                PhoneRowObservation.fullFrameScratch(payload,grid.width,grid.height)+8L*1024*1024
             if(needed > memoryBudgetBytes) throw WorkflowException("invalid_request","Output grid ${grid.width}×${grid.height} needs about ${needed/1048576} MiB additional memory; ${memoryBudgetBytes.coerceAtLeast(0)/1048576} MiB available. Choose a smaller output grid; original film is retained.")
         }
         val optical = OpticalMaster(archive.opticalDensityRgb,archive.metadata,archive.clearBaseOpticalDensityRgb,
-            archive.spectralComponentAmounts,archive.spectralPostProcessDensityRgb)
+            archive.spectralComponentAmounts,archive.spectralPostProcessDensityRgb, archive.emulsionGeometry, spectralArea = archive.spectralArea)
         val observation=if(retainPrepared && preparedDisplay) {
             val token: Long
             var ready: com.filmfoundry.kernel.PreparedObservation?

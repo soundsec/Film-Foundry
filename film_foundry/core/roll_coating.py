@@ -1,20 +1,41 @@
-"""Sample coating and factory light fields in millimetres on an uncut 135 strip."""
+"""Sample coating and factory light fields in millimetres on a strip or sheet."""
 from dataclasses import dataclass
 from math import isfinite
 
 import numpy as np
 
-from .film_border import half_frame_margin, vertical_transport
-from film_foundry.contracts.roll_coating import ARTWORK
+from .film_border import half_frame_margin, picture_gate, vertical_transport
+from film_foundry.contracts.roll_coating import ARTWORK, has_layer_stock
+
+# Along transport, across transport and nominal frame pitch, in mm.
+EXTRA_GATES = {"110": (17., 13., 19.), "120": (56., 56., 58.),
+               "6x4.5": (41.5, 56., 43.5), "6x6": (56., 56., 58.),
+               "6x7": (69., 56., 71.), "6x9": (82.6, 56., 84.6), "4x5": (120., 96., 122.)}
+
+
+def design_gate(border, frame_size):
+    if (not border.enabled and border.format_key == "135" and border.imprint_pair_gate is None
+            and frame_size == "4x5"):
+        return frame_size
+    return picture_gate(border, frame_size)
 
 
 def has_field(pattern, field):
     if not pattern or pattern.get("model") != ARTWORK:
         return bool(pattern) and field == "silver"
     rows = pattern["shapes"]
+    if pattern.get("imprint", {}).get("layer") == field and pattern["imprint"]["strength"]:
+        return True
+    if field == "base":
+        return any(any(r.get("base_cmy", ())) for r in rows)
+    if field == "reserve":
+        return any(r.get("reserve") for r in rows)
     if field == "silver":
         return pattern["stripe"] is not None or any(r["silver"] is not None for r in rows)
     if field == "flash":
+        rig = pattern.get("lighting")
+        if rig and rig["enabled"] and any(lamp.get("enabled", True) for lamp in rig["lights"]):
+            return True
         return any(r["dose"] and any(r["light_rgb"]) for r in rows)
     if field == "coupler":
         return any(r["coupler_cmy"] is not None for r in rows)
@@ -47,7 +68,27 @@ def shape_mask(u, v, row, repeat=0.):
     return inside
 
 
-def sample_field(u, v, pattern, field):
+def layer_stock_regions(u, v, pattern, selected):
+    """Yield disjoint regions per layer. Later shapes take precedence, even at 100%."""
+    claimed = {}
+    for row in reversed(pattern["shapes"]):
+        stock = row.get("layer_stock")
+        if not stock:
+            continue
+        targets = stock.keys() & selected
+        if not targets:
+            continue
+        mask = shape_mask(u, v, row, pattern["repeat_mm"])
+        if not mask.any():
+            continue
+        for key in targets:
+            previous = claimed.get(key)
+            active = mask if previous is None else mask & ~previous
+            claimed[key] = mask if previous is None else mask | previous
+            yield key, active, stock[key]
+
+
+def sample_field(u, v, pattern, field, *, sheet=False):
     """Sample one manufacturing field. Coordinates are pixel centres in stock mm."""
     artwork = pattern.get("model") == ARTWORK
     stripe = pattern["stripe"] if artwork else pattern
@@ -59,17 +100,31 @@ def sample_field(u, v, pattern, field):
             phase = (u + stripe["slope"]*v)*(2*np.pi/stripe["period_mm"])
             minimum = stripe["minimum_fraction"]
             result = (minimum + (1-minimum)*(.5+.5*np.cos(phase))).astype(np.float32)
+    elif field == "reserve":
+        result = np.zeros(size, np.float32)
+    elif field == "flash" and artwork and pattern.get("lighting", {}).get("enabled"):
+        from .light_field import factory_dose
+        result = factory_dose(u, v, pattern["lighting"], pattern["repeat_mm"], sheet=sheet)
     elif field == "coupler":
         result = np.ones((*size, 3), np.float32)
     else:
         result = np.zeros((*size, 3), np.float64 if field == "flash" and artwork else np.float32)
     if not artwork:
         return result
+    if pattern.get("imprint", {}).get("layer") == field and pattern["imprint"]["strength"]:
+        from .material_imprint import imprint_field
+        result += imprint_field(u, v, pattern["imprint"])
+        if field == "reserve":
+            np.clip(result, 0., 1., out=result)
     repeat = pattern["repeat_mm"]
     for row in pattern["shapes"]:
         if field == "silver":
             if row["silver"] is not None:
                 result[shape_mask(u, v, row, repeat)] = row["silver"]
+        elif field == "reserve":
+            # A stencil keeps the strongest exclusion where outlines overlap.
+            if row.get("reserve"):
+                np.maximum(result, row["reserve"], out=result, where=shape_mask(u, v, row, repeat))
         elif field == "coupler":
             if row["coupler_cmy"] is not None:
                 result[shape_mask(u, v, row, repeat)] = row["coupler_cmy"]
@@ -78,6 +133,9 @@ def sample_field(u, v, pattern, field):
                 from .roll_beams import beam_weight
                 energy = np.asarray(row["light_rgb"], np.float32) * row["dose"]
                 result += beam_weight(u, v, row, repeat)[..., None] * energy
+        elif field == "base":
+            if any(row.get("base_cmy", ())):
+                result[shape_mask(u, v, row, repeat)] += row["base_cmy"]
         elif any(row["dye_cmy"]):
             result[shape_mask(u, v, row, repeat)] += row["dye_cmy"]
     return result.astype(np.float32,copy=False)
@@ -92,38 +150,49 @@ class RollWindow:
     width: int
     rebate: int = 0
     loading_offset_mm: float = 0.0
+    rebate_bottom: int | None = None
+
+    @property
+    def margins(self):
+        return self.rebate, self.rebate if self.rebate_bottom is None else self.rebate_bottom
 
     def __post_init__(self):
-        if self.gate not in ("135", "half_frame", "half_pair"):
-            raise ValueError("This coating uses 135 full-frame or half-frame stock")
+        if self.gate not in ("135", "half_frame", "half_pair") and self.gate not in EXTRA_GATES:
+            raise ValueError("Unknown artwork gate")
         if type(self.vertical) is not bool or any(type(v) is not int for v in
                 (self.slot, self.height, self.width, self.rebate)):
             raise ValueError("Invalid roll window coordinates")
         if (type(self.loading_offset_mm) not in (float, int) or not isfinite(self.loading_offset_mm)
-                or abs(self.loading_offset_mm) > 19):
+                or abs(self.loading_offset_mm) > EXTRA_GATES.get(self.gate, (0., 0., 38.))[2]/2):
             raise ValueError("Invalid roll loading offset in mm")
         cross = self.width if self.vertical else self.height
-        if min(self.slot, self.height, self.width) < 1 or not 0 <= 2*self.rebate < cross:
+        if (min(self.slot, self.height, self.width) < 1
+                or any(type(n) is not int or n < 0 for n in self.margins) or sum(self.margins) >= cross):
             raise ValueError("Invalid roll window extent")
 
     @classmethod
     def from_record(cls, value):
         if value is None:
             return None
-        if not isinstance(value, dict) or set(value) != {"gate", "slot", "vertical", "height", "width", "rebate", "loading_offset_mm"}:
+        if not isinstance(value, dict) or set(value)-{"rebate_bottom"} != {"gate", "slot", "vertical", "height", "width", "rebate", "loading_offset_mm"}:
             raise ValueError("Invalid frozen roll window")
         return cls(**value)
 
     @classmethod
-    def from_gate(cls, border, shape, rebate=0):
+    def from_gate(cls, border, shape, rebate=0, *, frame_size=None, rebate_bottom=None):
         h, w = map(int, shape[:2])
         # Native pairs carry two half-frame pitches, including the masked margins.
-        gate = "half_pair" if border.imprint_pair_gate == "pair" else border.format_key
+        physical = design_gate(border, frame_size)
+        gate = "half_pair" if border.imprint_pair_gate == "pair" else physical
+        step = EXTRA_GATES[gate][2] if gate in EXTRA_GATES else (38. if gate == "135" else 19.)
         return cls(gate, border.strip_frame_index or 1,
-                   vertical_transport(border, w, h), h, w, rebate,
-                   border.loading_offset * (38.0 if gate == "135" else 19.0))
+                   vertical_transport(border, w, h, gate=physical), h, w, rebate,
+                   border.loading_offset * step, rebate_bottom)
 
     def _along_mm(self, pixel, length):
+        if self.gate in EXTRA_GATES:
+            width, _, pitch = EXTRA_GATES[self.gate]
+            return 19. + (self.slot-1)*pitch + (pixel/length-.5)*width
         if self.gate == "135":
             return (self.slot - 1)*38.0 + 1.0 + pixel*36.0/length
         origin = (self.slot - 1)*19.0
@@ -143,7 +212,8 @@ class RollWindow:
             raise ValueError("Rows fall outside the exposed roll window")
         x = np.arange(width, dtype=np.float64)[None, :] + 0.5
         across = self.width if self.vertical else self.height
-        mm_per_row = 24.0/(across-2*self.rebate)
+        height_mm = EXTRA_GATES[self.gate][1] if self.gate in EXTRA_GATES else 24.
+        mm_per_row = height_mm/(across-sum(self.margins))
         block_rows = max(1, min(128, 262144 // width))
         for start in range(0, count, block_rows):
             checkpoint()
@@ -155,7 +225,41 @@ class RollWindow:
             else:
                 u = self._along_mm(x, width)
                 v = (y-self.rebate)*mm_per_row
-            yield slice(start, stop), u-self.loading_offset_mm, v
+            yield slice(start, stop), u-self.loading_offset_mm, v+(12.-height_mm/2)
+
+    def flash(self, pattern, u, v):
+        return sample_field(u, v, pattern, "flash", sheet=self.gate in EXTRA_GATES)
+
+    def coating(self, pattern, row_start=0, count=None):
+        if not has_field(pattern, "reserve"):
+            return None
+        height = self.height if count is None else count
+        area = np.empty((height, self.width), np.float32)
+        for rows, u, v in self.blocks(row_start, height):
+            np.subtract(1., sample_field(u, v, pattern, "reserve"), out=area[rows])
+        return area
+
+    def coat_stock(self, state, pattern, row_start=0, *, coating_ids=None):
+        """A reserved spot has no imaging inventory, even in a reversal bath."""
+        if has_layer_stock(pattern):
+            if not coating_ids or len(coating_ids) != state.halide.shape[-1]:
+                raise ValueError("逐层库存需要分层潜影 / Layer stock requires physical emulsion pools")
+            indices = {key: index for index, key in enumerate(coating_ids)}
+            for rows, u, v in self.blocks(row_start, len(state.halide)):
+                for key, mask, ratios in layer_stock_regions(u, v, pattern, indices):
+                    index = indices[key]
+                    for pool, ratio in ((state.halide, ratios["silver"]), (state.coupler, ratios["coupler"])):
+                        if pool is not None and ratio != 1.:
+                            part = pool[rows, :, index]
+                            np.multiply(part, ratio, out=part, where=mask)
+        area = self.coating(pattern, row_start, len(state.halide))
+        if area is None:
+            return
+        state.emulsion_coverage = area
+        for pool in (state.halide, state.coupler, *(state.bath_dyes or {}).values()):
+            if pool is not None:
+                pool *= area[..., None]
+        state.developability[area == 0.] = 0.
 
     def apply(self, halide, pattern, row_start=0):
         if halide.shape[1] != self.width:

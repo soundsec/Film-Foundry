@@ -26,6 +26,7 @@ class FilmProcessAction(str, Enum):
     FIX_HALIDE = "fix_halide"
     REMOVE_SILVER = "remove_silver"
     DESTROY_DYE = "destroy_dye"
+    SILVER_DYE_BLEACH = "silver_dye_bleach"
     REMOVE_AUXILIARY = "remove_auxiliary"
     REMOVE_EMULSION = "remove_emulsion"
     SHEAR_EMULSION = "shear_emulsion"
@@ -57,6 +58,7 @@ class CompatibilityProfile:
     time_response: dict | None = None
     reaction_profile: dict | None = None
     dye_records: tuple[str, ...] | None = None
+    silver_dye_bleach: float = 1.0
 
     def __post_init__(self):
         if self.reaction_profile is not None:

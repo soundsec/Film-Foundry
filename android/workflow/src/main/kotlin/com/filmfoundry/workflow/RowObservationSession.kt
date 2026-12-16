@@ -24,33 +24,63 @@ object RowObservationSession {
         require(mode in listOf("scanner","viewer_projection","viewer_light_table")) { "Unsupported row observation mode" }
         control.checkCancel()
         val retained=handoff?.let { control.measured("scan","archive_handoff") { it.take(io,path) } }
-        val spool=retained ?: control.measured("scan","archive_read") { io.read(path) { RowArchiveSpool.readOptical(it,io.scratchRoot,control::checkCancel) } }
+        val relief=PhoneScanModels.relief(frozen)
+        val spool=retained ?: control.measured("scan","archive_read") { io.read(path) {
+            if(relief) RowArchiveSpool.readOptical(it,io.scratchRoot,control::checkCancel)
+            else RowArchiveSpool.readForStaticScan(it,io.scratchRoot,control::checkCancel)
+        } }
         if(retained!=null) control.measured("scan","handoff_hit") { }
         return spool.use { source ->
             val scanner=frozen["scanner"] as? Map<*,*>
             val grid=PhoneObservationGrid.resolve(source.width,source.height,scanner?.get("scan_grid_long_edge") ?: frozen["scan_grid_long_edge"])
             val width=grid.width;val height=grid.height;val pixels=Math.multiplyExact(width,height)
             require(outputBytesPerPixel>=0)
-            val needed=pixels.toLong()*outputBytesPerPixel+16L*1024*1024+maxOf(width,source.width)*15L*4*4
-            if(memoryBudgetBytes!=null && needed>memoryBudgetBytes) throw WorkflowException("invalid_request","Output ${width}×${height} needs about ${needed/1048576} MiB; original film retained")
             val step=maxOf(1,16384/width);val math=PhoneRowObservation(frozen,transmissionCompute)
+            val needed=pixels.toLong()*outputBytesPerPixel+16L*1024*1024+maxOf(width,source.width)*19L*4*4+
+                math.extraBytes(width,height,step)
+            if(memoryBudgetBytes!=null && needed>memoryBudgetBytes) throw WorkflowException("invalid_request","Output ${width}×${height} needs about ${needed/1048576} MiB; original film retained")
             require(io.scratchRoot.usableSpace>=(if(math.requiresNormalization) pixels.toLong()*12 else 0)+16L*1024*1024) { "Insufficient scan scratch storage" }
-            fun readBlock(start: Int,count: Int): OpticalMaster = control.measured("scan","optical_read") {
+            // Stray-light lookahead can fetch several blocks during one linear
+            // pass. Account for those reads separately from numerical work.
+            var readNanos=0L
+            val reads=control.onTiming?.let { report -> control.copy(onTiming={ command,section,time ->
+                readNanos+=time
+                report(command,section,time)
+            }) } ?: control
+            val compute=control.onTiming?.let { report -> control.copy(onTiming={ command,section,time ->
+                report(command,section,(time-readNanos).coerceAtLeast(0L))
+            }) } ?: control
+            fun readBlock(start: Int,count: Int): OpticalMaster = reads.measured("scan","optical_read") {
                 if(width==source.width && height==source.height) {
-                    val block=source.opticalRows(start,count)
+                    val block=source.opticalRows(start,count, includeGeometry = relief)
                     // The old identity box sampler adds to +0 then divides by one.
                     // Preserve its signed-zero behavior without resampling every field.
-                    for(field in listOfNotNull(block.opticalDensityRgb,block.spectralComponentAmounts,block.spectralPostProcessDensityRgb)) {
+                    for(field in listOfNotNull(block.opticalDensityRgb,block.spectralComponentAmounts,block.spectralPostProcessDensityRgb,
+                        block.spectralArea?.coverage,block.spectralArea?.coveredDensityRgb)) {
                         val values=field.values
                         for(i in values.indices) if(values[i]==0f) values[i]=0f
                     }
-                    OpticalMaster(block.opticalDensityRgb,block.metadata,block.clearBaseOpticalDensityRgb,block.spectralComponentAmounts,block.spectralPostProcessDensityRgb)
+                    OpticalMaster(block.opticalDensityRgb,block.metadata,block.clearBaseOpticalDensityRgb,block.spectralComponentAmounts,block.spectralPostProcessDensityRgb,block.emulsionGeometry, spectralArea = block.spectralArea)
                 } else PhoneRowObservation.sampleRows(source.width,source.height,width,height,start,count) { y ->
-                    control.checkCancel();val row=source.opticalRows(y,1)
-                    OpticalMaster(row.opticalDensityRgb,row.metadata,row.clearBaseOpticalDensityRgb,row.spectralComponentAmounts,row.spectralPostProcessDensityRgb)
+                    control.checkCancel();val row=source.opticalRows(y,1, includeGeometry = relief)
+                    OpticalMaster(row.opticalDensityRgb,row.metadata,row.clearBaseOpticalDensityRgb,row.spectralComponentAmounts,row.spectralPostProcessDensityRgb,row.emulsionGeometry, spectralArea = row.spectralArea)
                 }
             }
-            val masterMetadata = source.opticalRows(0,1).metadata
+            val masterMetadata = source.opticalRows(0,1, includeGeometry = false).metadata
+            val apertures by lazy {
+                if (mode == "viewer_light_table") null else ScanPerforations.from(masterMetadata,width,height) { y ->
+                    readBlock(y,1).opticalDensityRgb.values
+                }
+            }
+            val opticalHoles=PhoneScanModels.resolvesApertures(frozen)
+            val readLinear=math.stream(width,height,step,if(opticalHoles) apertures else null) { start,count ->
+                control.checkCancel()
+                readBlock(start,count)
+            }
+            fun linearBlock(start: Int): ScanObservation {
+                readNanos=0L
+                return compute.measured("scan","linear_compute") { readLinear(start) }
+            }
             val rebate = masterMetadata[FilmRebateGeometry.KEY] as? Map<*,*>
             if (output is FilmStripOutput) {
                 if (rebate?.get("model") == FilmRebateGeometry.MODEL) {
@@ -63,14 +93,9 @@ object RowObservationSession {
                     )
                 } else output.filmGate(source.width, source.height)
             }
-            val apertures by lazy {
-                if (mode == "viewer_light_table") null else ScanPerforations.from(masterMetadata,width,height) { y ->
-                    readBlock(y,1).opticalDensityRgb.values
-                }
-            }
             val lamp by lazy { ScanPerforations.lamp(frozen) }
             fun emit(start: Int, count: Int, rgb: FloatArray, metadata: Map<String,Any?>) {
-                if (metadata["invert_transmission"] == false) apertures?.show(rgb,start,count,lamp)
+                if (!opticalHoles && metadata["invert_transmission"] == false) apertures?.show(rgb,start,count,lamp)
                 output.rows(start,count,rgb)
             }
             if(!math.requiresNormalization) {
@@ -80,8 +105,7 @@ object RowObservationSession {
                 var plan: ScanOutputPlan?=null
                 for(start in 0 until height step step) {
                     control.checkCancel();val count=minOf(step,height-start)
-                    val block=readBlock(start,count)
-                    val linear=control.measured("scan","linear_compute") { math.linear(block) };metadata=linear.metadata
+                    val linear=linearBlock(start);metadata=linear.metadata
                     if(plan==null) plan=math.outputPlan(pixels) { error("No normalization should read scratch rows") }
                     control.measured("scan","tone_encode") { math.output(linear.outputRgb.values,plan!!) }
                     control.measured("scan","image_rows") { emit(start,count,linear.outputRgb.values,metadata) }
@@ -108,8 +132,7 @@ object RowObservationSession {
                 }
                 for(start in 0 until height step step) {
                     control.checkCancel();val count=minOf(step,height-start)
-                    val block=readBlock(start,count)
-                    val linear=control.measured("scan","linear_compute") { math.linear(block) };metadata=linear.metadata
+                    val linear=linearBlock(start);metadata=linear.metadata
                     control.measured("scan","normalization_collect") { spans(start,count) { offset,n -> measurement.collect(linear.outputRgb.values,offset,n) } }
                     floats.clear();floats.put(linear.outputRgb.values)
                     raw.write(bytes,0,linear.outputRgb.values.size*4)

@@ -40,6 +40,7 @@ def from_work(config, mode, references, options):
     if mode not in MODES:
         raise ValueError('A darkroom preset needs a photo workflow')
     data = asdict(config)
+    data['film_border'].pop('frame_data', None)
     mask = data['chemistry'].pop('light_leak_mask_path')
     names = {kind: _name(ref['name']) for kind, ref in references.items()
              if kind in ('film', 'develop', 'scanner') and ref.get('source') != 'missing'}

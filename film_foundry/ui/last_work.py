@@ -7,7 +7,7 @@ from uuid import uuid4
 from film_foundry.app.last_work import LastWorkStore, LatestWorkWriter
 from film_foundry.app.crash_journal import record_exception
 from film_foundry.core.atomic_io import atomic_write_json
-from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.qt import QtCore, QtGui, QtWidgets, literal_caption
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui import material_workspace_state as drafts
 
@@ -67,7 +67,7 @@ class LastWork(QtCore.QObject):
         self.action = menu.addAction(text('恢复上一次工作…', 'Recover last work…'), self.restore)
         self.action.setToolTip(text('自动保险只含参数、设置和来源引用；不含图像或未保存的材料状态。',
                                    'Automatic settings and source references; no images or unsaved material states.'))
-        menu.addAction(text('打开恢复与诊断记录目录', 'Open recovery & diagnostics folder'),
+        menu.addAction(literal_caption(text('打开恢复与诊断记录目录', 'Open recovery & diagnostics folder')),
             lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.store.directory))))
         self.unrestored = menu.addMenu(text('未恢复的工作', 'Unrecovered work'))
         self.unrestored.aboutToShow.connect(self.populate_archives)

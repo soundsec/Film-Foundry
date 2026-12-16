@@ -12,6 +12,16 @@ from film_foundry.model.config import DarkroomConfig
 from film_foundry.tests.test_desktop_usability import desktop
 
 
+@pytest.mark.parametrize('stock,count', [('d76_stock', 1), ('microphen_stock', 1), ('p30_dye_bleach', 3)])
+def test_v4_bath_names_preserve_original_reagents(stock, count):
+    path = exchange.preset_root() / 'develop' / (stock + '.json')
+    process = exchange.read_preset(path, 'develop')['payload']['develop']
+    baths = exchange.solution_items(process)
+    assert len(baths) == count
+    assert [b['payload'] for b in baths] == [row['solution'] for row in process['bath_overrides']]
+    assert exchange.read_items(exchange.encode_items(baths)) == baths
+
+
 def recipe(mode='expected'):
     from film_foundry.tests.test_bath_incidents import fixer_config
     cfg=fixer_config();cfg.process_control_mode=mode
@@ -81,6 +91,38 @@ def test_old_full_and_sparse_codes_selective_import_and_no_global_export(tmp_pat
     assert not (tmp_path/'film').exists()
 
 
+def test_monochrome_material_share_uses_its_own_exposure_model():
+    from film_foundry.app.selection_preview import SelectionPreviewSession
+    from film_foundry.app.workflow import config_from_share_code, film_preset_record
+    from film_foundry.model.config import MONO_LEGACY_EXPOSURE, MONO_RGB_EXPOSURE
+
+    target = DarkroomConfig()
+    target.chemistry.time_min = 11.
+    bath = asdict(target.chemistry)
+    for stock, expected in (('tri_x_400', MONO_LEGACY_EXPOSURE), ('foma_ortho_400', MONO_RGB_EXPOSURE)):
+        cfg = SelectionPreviewSession().film_config(film_preset_record(stock))
+        single = encode_recipe_share(cfg)
+        assert config_from_share_code(single).film.monochrome_exposure_model == expected
+        for code in (single, exchange.encode_items(exchange.current_items(cfg))):
+            selected = [item for item in exchange.read_items(code) if item['kind'] == 'film']
+            restored = exchange.apply_items(target, selected)
+            assert restored.film.monochrome_exposure_model == expected
+            assert asdict(restored.chemistry) == bath
+            assert config_from_share_code(encode_recipe_share(restored)).film.monochrome_exposure_model == expected
+        target = restored
+
+    standalone = config_from_share_code(encode_config_share({'film': {'contrast': .8}}))
+    assert asdict(standalone.chemistry) == asdict(DarkroomConfig().chemistry)
+    historical = config_from_share_code(encode_config_share({'develop': {'time_min': 9.}}))
+    assert historical.chemistry.formation_history_model == 'legacy_global_v1'
+    assert historical.chemistry.time_min == 9.
+    sparse = exchange.read_items(encode_config_share({'film': {'contrast': .8}}))
+    edited = exchange.apply_items(target, sparse)
+    assert edited.film.contrast == .8 and edited.film.monochrome_exposure_model == MONO_RGB_EXPOSURE
+    old = exchange.read_items(encode_config_share({'film': {'color_process': 'monochrome'}}))
+    assert exchange.apply_items(edited, old).film.monochrome_exposure_model == MONO_LEGACY_EXPOSURE
+
+
 def test_auto_process_is_frozen_without_replacing_receivers_material():
     cfg=DarkroomConfig();cfg.mode='bw';cfg.film.medium_process='reversal'
     flow=next(item for item in exchange.current_items(cfg) if item['kind']=='develop')
@@ -113,7 +155,17 @@ def test_receive_selection_cancel_frozen_stage_and_solution_reuse(desktop,tmp_pa
     panel.pipeline_mode.set('scan');panel._update_mode_visibility()
     frozen=ReceivePresetsDialog(items,panel.root.qt,on_apply=panel._apply_shared_presets,can_apply=panel._can_apply_preset)
     assert all(not frozen.apply_checks[i].isEnabled() for i,item in enumerate(items) if item['kind']!='scanner')
-    share=SharePresetsDialog(items);assert {i['kind'] for i in exchange.read_items(share.code.toPlainText())}=={'film','develop','scanner'}
+    share=SharePresetsDialog(items)
+    assert {i['kind'] for i in exchange.read_items(share._share.full)}=={'film','develop','scanner'}
+    if share._share.fits:
+        assert exchange.read_items(share.code.toPlainText())==exchange.read_items(share._share.full)
+    else:
+        assert not share.code.toPlainText() and not share.copy_button.isEnabled() and share.save_button.isEnabled()
+        from film_foundry.ui.preset_exchange import QtWidgets
+        destination = tmp_path / 'all.ffc2'
+        monkeypatch.setattr(QtWidgets.QFileDialog, 'getSaveFileName', lambda *args: (str(destination), ''))
+        share.save_code()
+        assert destination.read_text('utf-8') == exchange.encode_items(share.selected())
     manager=panel.open_preset_library();_application().processEvents()
     assert panel.workspace_host.currentWidget() is panel.editor_host
     assert manager is panel.open_preset_library()

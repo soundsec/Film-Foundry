@@ -59,6 +59,19 @@ class MaterialConfiguration(private val activity: ComponentActivity,private val 
                 draft = if (stack == null) draft - "coating_stack" else draft + ("coating_stack" to stack)
             } }.onFailure { Toast.makeText(activity, it.message, Toast.LENGTH_LONG).show() }
         }
+        val lampStatus=shell.note(panel,"","")
+        fun refreshLights() {
+            val lights=com.filmfoundry.workflow.FactoryLightDraft(draft)
+            lampStatus.text=when {
+                !lights.hasGroup -> shell.copy("预曝光灯组 · 未设置","Pre-exposure lamps · None")
+                lights.enabled -> shell.copy("预曝光灯组 · 已开启","Pre-exposure lamps · Enabled")
+                else -> shell.copy("预曝光灯组 · 已关闭","Pre-exposure lamps · Disabled")
+            }
+        }
+        refreshLights()
+        shell.action(panel,"材料预曝光…","Stock pre-exposure…") {
+            editFactoryLights(activity,shell,draft) { draft=it;refreshLights() }
+        }
         val spectralStatus=TextView(activity);panel.addView(spectralStatus)
         fun caption() { spectralStatus.text=shell.copy("曝光谱：","Exposure spectrum: ")+(draft["spectral_exposure_profile"] as? Map<*,*>)?.get("model").let { it ?: shell.copy("矩阵","Matrix") }+
             shell.copy("；材料吸收谱：","; material spectrum: ")+(if(draft[SpectralOptics.MATERIAL_KEY] == null) shell.copy("关闭","off") else shell.copy("已定义","defined")) }

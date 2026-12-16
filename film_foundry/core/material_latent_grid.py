@@ -14,7 +14,8 @@ from film_foundry.core.film_process.integration import (
     _exposure_material, _material_latent_state, _material_layer_count,
     _color_material, _is_monochrome_material, _silver_material,
 )
-from film_foundry.core.film_process.coatings import emulsions
+from film_foundry.contracts.coating_stack import preloaded_dye_inventory
+from film_foundry.core.film_process.coatings import emulsions, load_factory_dyes
 from film_foundry.core.film_process.model import FilmProcessState
 from film_foundry.core.spatial_fields import global_field_grid
 
@@ -67,7 +68,39 @@ class MaterialLatentSource:
             from film_foundry.model.config import FilmBorderConfig
             roll_window = RollWindow.from_gate(FilmBorderConfig(), self.shape)
         self.roll_window = roll_window
+        from .roll_coating import has_field
+        if has_field(film.halide_pattern, "reserve"):
+            self.POOLS = (*self.POOLS, "emulsion_coverage")
         self._grids = {}
+        self.factory_dyes = preloaded_dye_inventory(film.coating_stack)
+
+    def _grid_factory_dyes(self, state):
+        if not self.factory_dyes:
+            return
+        pools = None
+        if self.latent is not None:
+            height, width, _ = state.halide.shape
+            pools = {key: np.stack([
+                cv2.resize(layer, (width, height), interpolation=cv2.INTER_AREA)
+                for layer in np.moveaxis(pool, -1, 0)], axis=-1)
+                for key, pool in self.latent.bath_dyes.items()}
+        load_factory_dyes(state, self.factory_dyes, pools)
+        if pools is None and state.emulsion_coverage is not None:
+            for pool in state.bath_dyes.values():
+                pool *= state.emulsion_coverage[..., None]
+
+    @staticmethod
+    def _channels(rows, name):
+        values = getattr(rows, name)
+        return values[..., None] if name == "emulsion_coverage" and values is not None else values
+
+    @staticmethod
+    def _grid_state(fields, auxiliary, masking):
+        area = fields.pop("emulsion_coverage", None)
+        if area is not None:
+            area = np.clip(area[..., 0], 0., 1., out=area[..., 0])
+        return FilmProcessState(**fields, emulsion_coverage=area,
+                                auxiliary_remaining=auxiliary, masking_coupler_remaining=masking)
 
     def _rows(self, start, stop):
         if self.latent is not None:
@@ -101,7 +134,7 @@ class MaterialLatentSource:
             grid=global_field_grid(self.shape,max(1,int(edge)))
             grids[grid.work_shape]=grid
         if len(grids)!=2 or any(not grid.reduced for grid in grids.values()):return False
-        grids=list(grids.values());height,width=self.shape;layers=self.pool_count
+        grids=list(grids.values());height,width=self.shape
         block_rows=max(1,self.ROW_PIXELS//width)
         def requests(index,grid):
             gh,gw=grid.work_shape
@@ -125,7 +158,7 @@ class MaterialLatentSource:
             for index in sorted({request[1] for request in batch}):
                 gw=grids[index].work_shape[1];horizontal[index]={}
                 for name in self.POOLS:
-                    values=getattr(rows,name)
+                    values=self._channels(rows,name)
                     horizontal[index][name]=(None if values is None else values if width==gw else
                         _resize_rows(values, gw))
             return cached_start,batch,horizontal,rows.auxiliary_remaining,rows.masking_coupler_remaining
@@ -137,7 +170,7 @@ class MaterialLatentSource:
                 for start,index,y,stop,a,top,bottom in batch:
                     gh,gw=grids[index].work_shape
                     if fields[index] is None:
-                        fields[index]={name:None if values is None else np.empty((gh,gw,layers),np.float32)
+                        fields[index]={name:None if values is None else np.empty((gh,gw,values.shape[-1]),np.float32)
                             for name,values in horizontal[index].items()}
                     indices=np.arange(start,stop,dtype=np.float64)
                     weight=((np.minimum(indices+1,bottom)-np.maximum(indices,top))/(bottom-top)).astype(np.float32)
@@ -148,9 +181,9 @@ class MaterialLatentSource:
                         target[y]+=np.einsum('y,yxl->xl',weight,values)
         # Publish only after both grids are complete; failed preparation leaves
         # the previous cache intact. No partially initialized pool is exposed.
-        self._grids={grid.work_shape:FilmProcessState(**values,
-            auxiliary_remaining=auxiliary,
-            masking_coupler_remaining=masking) for grid,values in zip(grids,fields)}
+        self._grids={grid.work_shape:self._grid_state(values,auxiliary,masking) for grid,values in zip(grids,fields)}
+        for state in self._grids.values():
+            self._grid_factory_dyes(state)
         return True
 
     def working_state(self, work_long_edge):
@@ -166,7 +199,6 @@ class MaterialLatentSource:
         else:
             height, width = self.shape
             gh, gw = grid.work_shape
-            layers = self.pool_count
             fields = None
             block_rows = max(1, self.ROW_PIXELS // width)
             from .execution_topology import reference_execution_enabled
@@ -186,7 +218,7 @@ class MaterialLatentSource:
                             cached_rows = self._rows(cached_start, cached_stop)
                             cached_horizontal = {}
                             for name in self.POOLS:
-                                values = getattr(cached_rows, name)
+                                values = self._channels(cached_rows, name)
                                 cached_horizontal[name] = (None if values is None else values if width == gw else
                                     _resize_rows(values, gw))
                         rows = cached_rows
@@ -194,7 +226,8 @@ class MaterialLatentSource:
                         rows = self._rows(start, stop)
                     if fields is None:
                         fields = {name: (None if getattr(rows, name) is None else
-                                        np.empty((gh, gw, layers), np.float32)) for name in self.POOLS}
+                                        np.empty((gh, gw, 1 if name == "emulsion_coverage" else self.pool_count),
+                                                 np.float32)) for name in self.POOLS}
                     indices = np.arange(start, stop, dtype=np.float64)
                     weight = ((np.minimum(indices + 1, bottom) - np.maximum(indices, top))
                               / (bottom - top)).astype(np.float32)
@@ -206,12 +239,11 @@ class MaterialLatentSource:
                         if reuse_rows:
                             horizontal = cached_horizontal[name][start-cached_start:stop-cached_start]
                         else:
-                            values = getattr(rows, name)
+                            values = self._channels(rows, name)
                             horizontal = (values if width == gw else _resize_rows(values, gw))
                         target[y] += np.einsum("y,yxl->xl", weight, horizontal)
-            state = FilmProcessState(**fields,
-                auxiliary_remaining=rows.auxiliary_remaining,
-                masking_coupler_remaining=rows.masking_coupler_remaining)
+            state = self._grid_state(fields, rows.auxiliary_remaining, rows.masking_coupler_remaining)
+            self._grid_factory_dyes(state)
         self._grids[grid.work_shape] = state
         return state, grid
 

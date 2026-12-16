@@ -11,10 +11,12 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import com.filmfoundry.interchange.PresetShareCodec
+import com.filmfoundry.interchange.RecipeShareCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 
 internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShell,
                                   entries: List<PresetShareCodec.Entry>, receivedCode: String? = null,
-                                  shareSocial: (String) -> Unit,
                                   apply: (List<PresetShareCodec.Entry>) -> Unit) {
     fun c(zh: String, en: String) = shell.copy(zh, en)
     val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(shell.dp(16), 0, shell.dp(16), 0) }
@@ -32,20 +34,31 @@ internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShel
         panel.addView(picker)
         picker to choices
     }
-    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    fun copyItems(items: List<PresetShareCodec.Entry>) {
-        clipboard.setPrimaryClip(ClipData.newPlainText("Film Foundry FFC2", PresetShareCodec.encode(items)))
+    fun selection() = pickers.mapNotNull { (picker, choices) -> choices.getOrNull(picker.selectedItemPosition - 1) }
+        .also { require(it.isNotEmpty()) { c("请选择至少一类配方。", "Select at least one preset.") } }
+    fun share(code: () -> String) {
+        runCatching { shell.shareRecipe(code()) }.onFailure { error.text = it.message }
     }
     for (bath in entries.filter { it.kind == "solution" }) {
-        shell.action(panel, "复制药液 · ${bath.name}", "Copy bath · ${bath.name}") {
-            copyItems(listOf(bath))
-            error.text = c("已复制，可在冲洗台选中一浴后粘贴。", "Copied. Paste it into a bath in the process editor.")
+        shell.action(panel, "分享药液 · ${bath.name}", "Share bath · ${bath.name}") {
+            share { PresetShareCodec.encode(listOf(bath)) }
         }
     }
-    shell.action(panel, "复制完整合集", "Copy complete collection") { copyItems(entries) }
-    shell.action(panel, "复制合集离线短码", "Copy offline collection code") {
-        runCatching { shareSocial(receivedCode ?: PresetShareCodec.encode(entries)) }
-            .onFailure { error.text = it.message }
+    if (groups.isNotEmpty()) shell.action(panel, "分享所选配方", "Share selected presets") {
+        share { PresetShareCodec.encode(selection()) }
+    }
+    shell.action(panel, "分享完整合集", "Share complete collection") {
+        share { receivedCode ?: PresetShareCodec.encode(entries) }
+    }
+    val companion = com.filmfoundry.interchange.SpecialStockPairs.companionFor(entries)
+    val complete = companion?.let { bath ->
+        android.widget.CheckBox(activity).also { box ->
+            box.text=c("补用官方工艺 · ","Add factory process · ")+bath.name
+            box.minHeight=shell.dp(48)
+            panel.addView(box)
+            shell.note(panel,"仅收到原厂材料。勾选会配上官方工艺，无法恢复发送者未提供的修改。",
+                "Only the stock was included. The factory process cannot recover unshared edits.")
+        }
     }
     panel.addView(error)
     val dialog = AlertDialog.Builder(activity).setTitle(c("选择 FFC2 配方", "Choose FFC2 presets"))
@@ -55,8 +68,10 @@ internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShel
         val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         button.isEnabled = groups.isNotEmpty()
         button.setOnClickListener {
-            val selected = pickers.mapNotNull { (picker, choices) -> choices.getOrNull(picker.selectedItemPosition - 1) }
-            runCatching { require(selected.isNotEmpty()) { c("请选择至少一类配方。", "Select at least one preset.") }; apply(selected) }
+            runCatching {
+                val items=selection()
+                apply(if(complete?.isChecked==true && items.any { it.kind=="film" }) items+requireNotNull(companion) else items)
+            }
                 .onSuccess { dialog.dismiss() }.onFailure { error.text = it.message }
         }
     }
@@ -64,24 +79,51 @@ internal fun showRecipeCollection(activity: ComponentActivity, shell: MobileShel
     dialog.show()
 }
 
-internal fun shareSocialRecipe(activity: ComponentActivity, shell: MobileShell, full: String,
-                              saveFile: (PresetShareCodec.SocialShare) -> Unit, status: (String) -> Unit) {
-    val parts = PresetShareCodec.socialShares(full)
-    val names = mapOf("film" to shell.copy("胶卷", "Film"), "develop" to shell.copy("冲洗", "Process"),
-        "scanner" to shell.copy("扫描", "Scan"), "all" to shell.copy("完整配方", "Full recipe"))
-    fun send(part: PresetShareCodec.SocialShare) {
-        if (part.fits) {
-            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText(names.getValue(part.stage), part.short))
-            status(shell.copy("已复制", "Copied") + " · ${names.getValue(part.stage)} · ${part.short.length}")
-        } else saveFile(part)
+/** Only the immutable document crosses threads. The picker and clipboard belong to the activity. */
+internal class RecipeSharing(
+    private val activity: ComponentActivity,
+    private val shell: MobileShell,
+    private val saveFile: (String) -> Unit,
+    private val status: (String) -> Unit,
+) {
+    private var running = false
+
+    fun share(code: String, original: Boolean = false, pasted: Boolean = false) {
+        if (running) return
+        running = true
+        Dispatchers.Default.asExecutor().execute {
+            val result = runCatching {
+                if (original) PresetShareCodec.checkForForwarding(code)
+                else if (pasted) PresetShareCodec.readCollection(code)
+                PresetShareCodec.socialShare(code)
+            }
+            activity.runOnUiThread {
+                running = false
+                if (activity.isFinishing || activity.isDestroyed ||
+                    !activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@runOnUiThread
+                result.mapCatching { part ->
+                    val text = if (original) code.takeIf { it.length <= RecipeShareCodec.SOCIAL_LIMIT } else part.short
+                    if (text == null || !part.fits) offerFile(part.full) else copy(text)
+                }.onFailure { status(it.message.orEmpty()) }
+            }
+        }
     }
-    if (parts.first().stage == "all") return send(parts.single())
-    val labels = parts.map {
-        val action = if (it.fits) shell.copy("复制", "Copy") else shell.copy("保存此项文件", "Save stage file")
-        "${names.getValue(it.stage)} · ${it.short.length} · $action"
+
+    private fun offerFile(full: String) {
+        val message = shell.copy("超过 400 字符，请通过文件分享。", "Over 400 characters. Share as a file.")
+        status(message)
+        AlertDialog.Builder(activity).setMessage(message)
+            .setNegativeButton(shell.copy("取消", "Cancel"), null)
+            .setPositiveButton(shell.copy("保存文件…", "Save file…")) { _, _ ->
+                runCatching { saveFile(full) }.onFailure { status(it.message.orEmpty()) }
+            }.show()
     }
-    AlertDialog.Builder(activity).setTitle(shell.copy("超过 400 字符，按工序分享", "Over 400 characters · Share a stage"))
-        .setItems(labels.toTypedArray()) { _, index -> send(parts[index]) }
-        .setNegativeButton(shell.copy("取消", "Cancel"), null).show()
+
+    private fun copy(code: String) {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Film Foundry", code))
+        val message = shell.copy("已复制分享码", "Share code copied") + " · ${code.length}"
+        status(message)
+        android.widget.Toast.makeText(activity, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
 }

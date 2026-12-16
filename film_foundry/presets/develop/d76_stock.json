@@ -1,0 +1,24 @@
+{
+  "mode": "bw_negative",
+  "develop": {
+    "program_key": "bw_negative",
+    "formation_history_model": "bath_products_local_v2",
+    "temperature_c": 20,
+    "bath_overrides": [
+      {
+        "bath": 1,
+        "action": "develop_silver",
+        "solution": {
+          "model": "bath_solution_v4",
+          "reagent": "silver_developer",
+          "rate_per_minute": 0.1,
+          "formation_response": {
+            "chemical_fog_factor": 0
+          }
+        }
+      }
+    ],
+    "developer_name": "D-76 stock",
+    "time_min": 8
+  }
+}

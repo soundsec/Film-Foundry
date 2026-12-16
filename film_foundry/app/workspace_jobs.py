@@ -22,6 +22,11 @@ def workflow_result_record(source,result,*,output_path=None):
     if result.command in ('full','scan') and scan_metadata.is_file():artifacts['scan_metadata:'+written.stem]=str(scan_metadata)
     record={'key':'photo:'+str(source),'source':str(source),'label':source.name,'family':'film',
             'command':result.command,'medium':str(medium),'cover':cover,'artifacts':artifacts}
+    if result.command == 'scan' and result.source_kind == 'material_npz':
+        from film_foundry.app.catalog_assets import family_key, path_key
+        capture = result.extra['scanned'].metadata['material_capture']
+        record.update(key='archive:'+path_key(medium), source='', family=family_key(capture['family']),
+                      group_id=capture['group_id'], body_id=capture['body_id'])
     manifest=written.with_name(written.name+'.result.json')
     record['artifacts']['result']=str(manifest)
     atomic_write_json(manifest,record)

@@ -19,29 +19,29 @@ HERE = Path(__file__).resolve().parent
 REPO = "https://github.com/soundsec/Film-Foundry"
 GUIDES = {
     "zh": {
-        "title": "第一张胶片扫描",
+        "title": "胶片扫描操作指南",
         "intro": "把 Windows 基础包完整解压到一个新文件夹，双击 FilmFoundry.exe 打开图库。",
-        "caption": "大图右上角点「追加照片…」，回图库勾选后点「追加到当前工作」。点「工作照片」查看全部照片，双击缩略图切换大图。",
+        "caption": "红果绿叶样片的扫描预览。预览区右上角的图标用于追加照片和查看工作照片。",
         "steps": [
-            ("选一张照片", "把照片拖入图库，选中缩略图，点「选材料，创建工作…」。想先用样图试一遍，可以在图库点「开始导览」。"),
-            ("用自己的照片挑胶片", "选择一款彩色负片，把预览从色卡切到首张来源照片，再点「以此材料创建工作」。第一次可以沿用推荐的冲洗和扫描设置。"),
-            ("保存第一张扫描", "将「观察与扫描」设为终点，预览满意后点击右下角的执行按钮，确认输出目录。默认结果保存在程序旁的 outputs 文件夹中。"),
+            ("选一张照片", "把照片拖入图库，选中后点「选材料，创建工作…」。使用内置样片时，点「开始导览」。"),
+            ("选择胶片与工艺", "选择一款彩色负片，把预览从色卡切到首张来源照片，再点「以此材料创建工作」。可保留推荐的冲洗和扫描设置。"),
+            ("保存扫描结果", "将「观察与扫描」设为终点，核对预览后点右下角的「冲洗并扫描」，确认输出目录。默认结果保存在程序旁的 outputs 文件夹中。"),
         ],
-        "tip": "想再调一次扫描？在图库打开已冲洗的底片，可从同一份底片另存扫描。",
+        "tip": "在图库打开已冲洗的底片，可以另存不同的扫描。<br/>分享配方时，短码超过 400 个字符就点「保存分享文件…」，把所选项目一起存为 .ffc2 文件。",
         "help": "F1  查看本页指南",
         "link": "完整桌面指南（在线）",
         "url": REPO + "/blob/main/docs/DESKTOP_GUIDE.md",
     },
     "en": {
-        "title": "Your first film scan",
-        "intro": "Extract the Windows base ZIP into a new folder. Double-click FilmFoundry.exe to open the library.",
-        "caption": "Click Add photos… above the preview, select library photos, then click Add to current work.",
+        "title": "Film scanning guide",
+        "intro": "Extract the base ZIP to a new folder. Open FilmFoundry.exe to see your library.",
+        "caption": "Scan preview. The icons at the upper right add photos and list the photos in this work.",
         "steps": [
-            ("Pick a photo", "Drag a photo into the library, select its thumbnail and click Choose material… to continue. To try a sample first, click Start tour in the library."),
-            ("Choose a film stock", "Pick a color negative and switch the preview from the color chart to your first source photo. Click Create work with this material. Keep the suggested bath and scanner for your first run."),
-            ("Save the scan", "Set Observe &amp; scan as the endpoint. When the preview looks right, click the action button at the lower right and confirm the output folder. By default, results go in outputs beside the app."),
+            ("Select a photo", "Drag a photo into the library. Select it and click Choose material… to create a work. Start tour uses the built-in photograph."),
+            ("Choose a film stock", "Select a color negative and switch the preview from the color chart to your first source photo. Click Create work with this material. Keep the suggested process and scanner."),
+            ("Save the scan", "Set Observe &amp; scan as the endpoint. Check the preview, click Develop &amp; scan at the lower right and confirm the output folder. By default, results go in outputs beside the app."),
         ],
-        "tip": "Want a different scan? Open the developed negative in the library and save a new scan from it.",
+        "tip": "Reopen the negative in the library to save another scan.<br/>If a recipe code exceeds 400 characters, click Save share file… to save the entire selection as one .ffc2 file.",
         "help": "F1  Open the page guide",
         "link": "Full desktop guide (online)",
         "url": REPO + "/blob/main/docs/DESKTOP_GUIDE.en.md",
@@ -75,13 +75,13 @@ def write_guide(lang, data, output):
     label(left, 41, "FILM FOUNDRY", "Helvetica-Bold", 12)
     pdf.setFont("Helvetica", 10)
     pdf.setFillColor(muted)
-    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.2")
+    pdf.drawRightString(width - left, height - 41, "Windows  /  0.5.3")
     pdf.setStrokeColor(HexColor("#BBAC8F"))
     pdf.line(left, height - 52, width - left, height - 52)
     label(left, 96, data["title"], heading, 33)
     paragraph(110, left, measure, data["intro"], 12, 16)
 
-    source = HERE.parent / "docs" / "images" / "desktop-0.5.1" / f"workbench.{lang}.png"
+    source = HERE.parent / "docs" / "images" / "desktop-0.5.3" / f"workbench.{lang}.png"
     with Image.open(source) as image:
         jpeg = BytesIO()
         image.convert("RGB").save(jpeg, "JPEG", quality=82, subsampling=0, optimize=True)

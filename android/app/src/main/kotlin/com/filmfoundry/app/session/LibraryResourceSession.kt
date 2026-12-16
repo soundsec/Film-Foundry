@@ -34,7 +34,11 @@ class LibraryResourceSession(private val library: FilmLibrary,private val storag
     }
     fun removePhoto(saved: SavedScan): Boolean {
         require(!library.hasActiveRollJob(saved.rollId)) { "Wait for the active roll job before removing photos" }
-        return removal.remove(listOf("scans/${saved.id}")) { scans.remove(saved.id) }
+        return scans.removeLayer(saved,false,removal)
+    }
+    fun removeSheet(saved: SavedScan): Boolean {
+        require(saved.hasSheet && saved.rollId.isEmpty())
+        return scans.removeLayer(saved,true,removal)
     }
     fun removeNegative(result: DevelopedResult): Boolean {
         idle(result.sourceRollId)

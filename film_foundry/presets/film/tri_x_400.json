@@ -1,0 +1,89 @@
+{
+  "mode": "bw_negative",
+  "film": {
+    "name": "Kodak TRI-X 400",
+    "medium_family": "film",
+    "medium_process": "negative",
+    "image_polarity": "negative",
+    "color_process": "monochrome",
+    "density_min": [
+      0.0015870759757094697,
+      0.0015870759757094697,
+      0.0015870759757094697
+    ],
+    "density_max": [
+      4,
+      4,
+      4
+    ],
+    "film_base_density_rgb": [
+      0.02,
+      0.02,
+      0.02
+    ],
+    "clear_support_density_rgb": [
+      0.02,
+      0.02,
+      0.02
+    ],
+    "hd_gamma": [
+      0.694030705196377,
+      0.694030705196377,
+      0.694030705196377
+    ],
+    "log_exposure_toe": [
+      -2.241795,
+      -2.241795,
+      -2.241795
+    ],
+    "log_exposure_shoulder": [
+      2.41093,
+      2.41093,
+      2.41093
+    ],
+    "hd_toe_width": 0.32,
+    "hd_shoulder_width": 0.2,
+    "contrast": 0.88,
+    "reaction_profile": {
+      "model": "film_bath_response_v2",
+      "composition": {
+        "sensitive_phase": "silver_halide",
+        "incorporated_couplers": "absent",
+        "basis": "design",
+        "source": "Kodak F-4017, 35 mm 400TX, D-76 at 20 C."
+      },
+      "reagents": {
+        "silver_developer": {
+          "developability_gamma": 1,
+          "silver_growth": {
+            "initial_rate_factor": 0.48215861050290093,
+            "silver_feedback_gain": 5.804352511894367
+          },
+          "source": "Reduced silver growth fitted to the outer published development times; working interpretation."
+        }
+      }
+    },
+    "recommended_ei": 400,
+    "recommended_develop_preset": "d76_stock",
+    "grain_strength": 0.025,
+    "grain_scales": [
+      0.0006,
+      0.0015,
+      0.004
+    ],
+    "grain_scale_weights": [
+      0.66,
+      0.27,
+      0.07
+    ],
+    "silver_grain_strength": 0.025,
+    "silver_grain_radius": 0.00092,
+    "silver_grain_clump_mix": 0.2,
+    "granularity_sigma": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "halation_strength": 0.05
+  }
+}

@@ -1,6 +1,6 @@
 """Bath conditions editor for the strict roll workflow."""
 from copy import deepcopy
-from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets, literal_caption
 from film_foundry.ui.numeric_row import NumericRow, ParameterNumber, polish_form
 from film_foundry.ui.curve_editor import text
 from film_foundry.app.darkroom_process import condition_driven_config,RAW_CONDITIONS,BATH_ACTIONS,editable_bath_rows
@@ -12,6 +12,7 @@ FIELDS=(('time_min','反应时间 min','Reaction time min'),('temperature_c','�
         ('developer_exhaustion','显影液疲劳','Developer exhaustion'),('fixer_exhaustion','定影液疲劳','Fixer exhaustion'),('bath_transfer_s','入浴变温时间 s','Bath temperature transition s'))
 ACTIONS={'develop_silver':('银显影','Silver development'),'develop_color':('彩色显影','Color development'),
          'condition_silver':('银像调节','Silver conditioning'),
+         'silver_dye_bleach':('银染料漂白','Silver dye bleach'),
          'rehalogenate_and_bleach_dye':('分层漂色与再卤化','Depth-controlled dye bleach and rehalogenation'),
          'activate_remaining_halide':('二次曝光／活化','Re-exposure / activation'),'bleach_silver':('漂白银','Silver bleach'),
          'fix_halide':('定影','Fix'),'remove_silver':('去银','Silver removal'),'remove_auxiliary':('清除附加层','Auxiliary clearing'),
@@ -39,9 +40,10 @@ class RollProcessDialog(QtWidgets.QDialog):
                 stages.append((label, program['objects']['working_baths'][name]['action']))
         return stages
 
-    def __init__(self,config,parent=None,*,principle_only=True,peek=None):
+    def __init__(self,config,parent=None,*,principle_only=True,peek=None,node_source=None,node_latent=False,frames=()):
         super().__init__(parent);self.setWindowTitle(text('折腾模式 · 药浴与步骤','Darkroom · Baths & steps'));self.resize(1080,720)
         self.principle_only=principle_only;self.peek=peek;self._peek_dialog=None
+        self.node_source, self.node_latent = node_source, node_latent
         self.custom_contains_native_damage=False
         self.actions=BATH_ACTIONS if principle_only else (*BATH_ACTIONS,'destroy_dye')
         self.config=condition_driven_config(config) if principle_only else deepcopy(config);recipe=self.config.chemistry
@@ -49,9 +51,13 @@ class RollProcessDialog(QtWidgets.QDialog):
         outer=QtWidgets.QVBoxLayout(self);self.tabs=QtWidgets.QTabWidget()
         scroll=QtWidgets.QScrollArea();scroll.setWidgetResizable(True)
         scroll.setWidget(self.tabs);outer.addWidget(scroll,1)
-        baths=QtWidgets.QWidget();self.tabs.addTab(baths,text('药浴','Baths'));layout=QtWidgets.QVBoxLayout(baths);form=QtWidgets.QFormLayout();layout.addLayout(form)
+        baths=QtWidgets.QWidget();self.tabs.addTab(baths,text('药浴','Baths'));layout=QtWidgets.QVBoxLayout(baths)
+        self.recipe_header = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(self.recipe_header)
+        form.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.recipe_header)
         from film_foundry.ui.process_operations_editor import ProcessOperationsEditor
-        self.operations=ProcessOperationsEditor(recipe.process_events,stages=self._named_stages());self.tabs.addTab(self.operations,text('操作与事故','Operations & incidents'))
+        self.operations=ProcessOperationsEditor(recipe.process_events,stages=self._named_stages());self.tabs.addTab(self.operations,literal_caption(text('操作与事故','Operations & incidents')))
         from film_foundry.ui.film_time_editor import TimeHistoryEditor
         self.latent_wait=TimeHistoryEditor('latent',recipe.latent_wait,config_provider=lambda:self.config);self.tabs.addTab(self.latent_wait,text('潜影等待','Latent waiting'))
         self.post_light=TimeHistoryEditor('light',recipe.post_process_light,config_provider=lambda:self.config);self.tabs.addTab(self.post_light,text('冲洗后受光','Light after processing'))
@@ -95,15 +101,45 @@ class RollProcessDialog(QtWidgets.QDialog):
         self.table=QtWidgets.QTableWidget(0,len(FIELDS)+3);self.table.setHorizontalHeaderLabels([text('步骤','Step')]+[text(zh,en) for _,zh,en in FIELDS]+[text('显影液','Developer'),text('定影液','Fixer')]);layout.addWidget(self.table,1)
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         bar=QtWidgets.QHBoxLayout();layout.addLayout(bar);self.row_buttons=[]
-        for zh,en,callback in (('添加药浴','Add bath',self.add_row),('移除','Remove',self.remove_row),('上移','Move up',lambda:self.move(-1)),('下移','Move down',lambda:self.move(1))):
-            button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);bar.addWidget(button);self.row_buttons.append(button)
+        for zh,en,callback in (('添加药浴','Add bath',lambda: self.insert_bath(append=True) if not self.row_buttons[0].menu() else None),('移除','Remove',self.remove_row),('上移','Move up',lambda:self.move(-1)),('下移','Move down',lambda:self.move(1))):
+            button=QtWidgets.QPushButton(text(zh,en));bar.addWidget(button);self.row_buttons.append(button)
+            button.clicked.connect(callback)
+        self.insert_menu = insert = QtWidgets.QMenu(self.row_buttons[0])
+        insert.addAction(text('复制所选药浴','Duplicate selected bath'), lambda: self.insert_bath(duplicate=True))
+        insert.addSeparator()
+        for key in self.actions:
+            insert.addAction(text(*ACTIONS[key]), lambda checked=False, k=key: self.insert_bath(action=k))
+        insert.setToolTip(text('插在所选步骤后。复制只带药浴条件，关联操作保留在原步骤。',
+                               'Insert after selection. Duplicates leave operations on the original bath.'))
+        attach = QtWidgets.QPushButton(text('关联操作','Attach operation'))
+        operations = QtWidgets.QMenu(attach)
+        operations.aboutToShow.connect(lambda: self.sequence_view.blocks.fill_operations(operations))
+        attach.setMenu(operations)
+        bar.addWidget(attach)
         capability=QtWidgets.QPushButton(text('药液能力…','Solution capability…'));capability.clicked.connect(self.edit_solution);bar.addWidget(capability);self.row_buttons.append(capability)
         capability.setToolTip(text('编辑所选药浴的独立反应能力和硬化组分；未启用时沿用旧配方。','Edit the selected bath reaction and hardener capabilities; disabled baths retain legacy kinetics.'))
         self.native_button=QtWidgets.QPushButton(text('单浴条件…','Individual bath…'));self.native_button.clicked.connect(self.edit_native_bath);bar.addWidget(self.native_button)
-        bar.addStretch();self.status=QtWidgets.QLabel();self.status.setWordWrap(True);outer.addWidget(self.status)
-        self.peek_button=QtWidgets.QPushButton(text('作弊预览…','Cheat preview…'));self.peek_button.setVisible(peek is not None)
-        self.peek_button.clicked.connect(self.open_peek);outer.addWidget(self.peek_button)
-        buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(self.apply);buttons.rejected.connect(self.reject);outer.addWidget(buttons)
+        from film_foundry.ui.status_label import StatusLabel
+        bar.addStretch()
+        self.status=StatusLabel(lines=1)
+        outer.addWidget(self.status)
+        self.preview_frame = QtWidgets.QComboBox()
+        self.peek_button = QtWidgets.QPushButton(text('整格成片预览…','Preview whole frame…'))
+        self.peek_button.clicked.connect(self.open_peek)
+        if peek is not None:
+            for frame in frames:
+                self.preview_frame.addItem(text(f'第 {frame} 格', f'Frame {frame}'), frame)
+            self.preview_frame.setAccessibleName(text('试算用潜影','Preview exposure'))
+            if frames:
+                bar.addWidget(self.preview_frame)
+            bar.addWidget(self.peek_button)
+        standard = QtWidgets.QDialogButtonBox.StandardButton
+        buttons = QtWidgets.QDialogButtonBox(standard.Ok | standard.Cancel)
+        buttons.button(standard.Ok).setText(text('确定', 'OK'))
+        buttons.button(standard.Cancel).setText(text('取消', 'Cancel'))
+        buttons.accepted.connect(self.apply)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
         from film_foundry.core.film_process.recipe import program_from_develop_recipe
         native=program_from_develop_recipe(recipe,mode=self.config.mode,material_process=self.config.film.medium_process)
         from film_foundry.core.process_operations import source_bath_rows
@@ -190,15 +226,17 @@ class RollProcessDialog(QtWidgets.QDialog):
         if recipe.program_key!=self.config.chemistry.program_key:
             recipe.bath_overrides=None;self.config.chemistry.bath_overrides=None;self.config.chemistry.program_key=recipe.program_key
         program=program_from_develop_recipe(recipe,mode=self.config.mode,material_process=self.config.film.medium_process)
-        self.table.setRowCount(0)
-        from film_foundry.core.process_operations import source_bath_rows
-        config=deepcopy(self.config);config.chemistry=recipe
-        for index,row in enumerate(editable_bath_rows(config,program),1):
-            if row['action'] in self.actions and not (recipe.program_key=='color_negative_bleach_bypass' and not recipe.bath_overrides and row['action']=='bleach_silver'):
-                self.add_row(row, source_bath=index)
-                self.table.setVerticalHeaderItem(self.table.rowCount()-1,QtWidgets.QTableWidgetItem(str(index)))
-        self.set_row_editability(False)
-        self.table.setCurrentCell(max(0,min(previous_row,self.table.rowCount()-1)),0)
+        with QtCore.QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            from film_foundry.core.process_operations import source_bath_rows
+            config=deepcopy(self.config);config.chemistry=recipe
+            for index,row in enumerate(editable_bath_rows(config,program),1):
+                if row['action'] in self.actions and not (recipe.program_key=='color_negative_bleach_bypass' and not recipe.bath_overrides and row['action']=='bleach_silver'):
+                    self.add_row(row, source_bath=index)
+                    self.table.setVerticalHeaderItem(self.table.rowCount()-1,QtWidgets.QTableWidgetItem(str(index)))
+            self.set_row_editability(False)
+            self.table.setCurrentCell(max(0,min(previous_row,self.table.rowCount()-1)),0)
+        self.sequence_view.refresh()
 
     def add_row(self,row=None,*,source_bath=None):
         row=row if isinstance(row,dict) else {'action':'develop_silver'}
@@ -271,8 +309,62 @@ class RollProcessDialog(QtWidgets.QDialog):
         from film_foundry.ui.inline_editor import present_inline_editor
         present_inline_editor(self,dialog,apply)
 
+    def source_bath(self, row):
+        return row + 1 if self.custom.isChecked() else self.table.cellWidget(row, 0).property('source_bath')
+
+    def replace_rows(self, rows, selected):
+        with QtCore.QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            for row in rows:
+                self.add_row(row)
+            self.table.setCurrentCell(selected, 0)
+        self.set_row_editability(True)
+        self.sequence_view.refresh()
+
+    def _rearrange(self, order, selected, new_row=None):
+        from film_foundry.app.darkroom_process import remap_bath_events
+        if not self.custom.isChecked():
+            return
+        if not 1 <= len(order) <= 32:
+            self.status.setText(text('保留 1 到 32 个步骤', 'Keep 1 to 32 steps'))
+            return
+        self.operations.commit()
+        try:
+            rows = self.rows()
+        except ValueError:
+            self.status.setText(text('先修正无效数字','Correct invalid numbers first'))
+            return
+        try:
+            events = remap_bath_events(self.operations.rows, order)
+        except ValueError:
+            self.status.setText(text('请先在操作与事故中移动或移除关联操作',
+                                     'Move or remove attached operations first'))
+            return
+        if None in order and new_row is None:
+            new_row = deepcopy(rows[selected-1])
+        updated = [rows[n-1] if n is not None else new_row for n in order]
+        self.operations.rows = events
+        self.operations.refresh(self.operations.current)
+        self.sequence_view.canvas.remap_baths(order)
+        self.replace_rows(updated, selected)
+        if self.sequence_view.canvas.isVisible():
+            self.sequence_view.canvas.reveal()
+        self.status.clear()
+
+    def insert_bath(self, *, action='develop_silver', duplicate=False, append=False):
+        order = list(range(1, self.table.rowCount()+1))
+        target = len(order) if append else self.table.currentRow()+1
+        if duplicate and not target:
+            return
+        order.insert(target, None)
+        self._rearrange(order, target, None if duplicate else {'action': action})
+
     def remove_row(self):
-        if self.table.currentRow()>=0:self.table.removeRow(self.table.currentRow())
+        current = self.table.currentRow()
+        if current >= 0:
+            order = list(range(1, self.table.rowCount()+1))
+            order.pop(current)
+            self._rearrange(order, min(current, len(order)-1))
 
     def move(self,delta):
         current=self.table.currentRow();target=current+delta
@@ -285,20 +377,21 @@ class RollProcessDialog(QtWidgets.QDialog):
             except ValueError as exc:
                 self.status.setText(str(exc))
                 return
-            source = self.table.cellWidget(current,0).property('source_bath')
-            destination = self.table.cellWidget(target,0).property('source_bath')
-            swap_coating_stages(recipe, source, destination)
+            direction = 1 if delta > 0 else -1
+            for row in range(current, target, direction):
+                swap_coating_stages(recipe, self.source_bath(row), self.source_bath(row+direction))
             self.operations.stages = self._named_stages()
             self.operations.rows = deepcopy((recipe.process_events or {}).get('events', []))
+            order = list(range(1, self.table.rowCount()+1))
+            order.insert(target, order.pop(current))
+            self.sequence_view.canvas.remap_baths(order)
             self.operations.refresh(self.operations.current)
             self.native_rows()
             self.table.setCurrentCell(target,0)
             return
-        try:rows=self.rows()
-        except ValueError:self.status.setText(text('先修正无效数字','Correct invalid numbers first'));return
-        rows[current],rows[target]=rows[target],rows[current];self.table.setRowCount(0)
-        for row in rows:self.add_row(row)
-        self.table.setCurrentCell(target,0)
+        order = list(range(1, self.table.rowCount()+1))
+        order.insert(target, order.pop(current))
+        self._rearrange(order, target)
 
     def read_config(self):
         config=deepcopy(self.config)
@@ -327,11 +420,33 @@ class RollProcessDialog(QtWidgets.QDialog):
         except (ValueError,TypeError) as exc:self.status.setText(str(exc))
 
     def open_peek(self):
-        if self.peek is None or self._peek_dialog is not None:return
+        if self.peek is not None:
+            self._show_preview(self._roll_request)
+
+    def _roll_request(self, config):
+        index = self.preview_frame.currentData()
+        return self.peek(config) if index is None else self.peek(config, index)
+
+    def open_node_preview(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        from film_foundry.app.bath_preview import BathPreview
+        self._show_preview(lambda config: BathPreview(
+            config, self.source_bath(row), self.table.cellWidget(row, 0).currentText(),
+            source=self.node_source, latent=self.node_latent,
+            roll=self._roll_request(config) if self.peek else None))
+
+    def _show_preview(self, build):
+        if self._peek_dialog is not None:
+            return
         try:
-            config=self.read_config()
             from film_foundry.ui.roll_peek import RollPeekDialog
-            dialog=RollPeekDialog(self.peek(config),self)
+            request = build(self.read_config())
+            nodes = [(self.source_bath(i), self.table.cellWidget(i, 0).currentText())
+                     for i in range(self.table.rowCount())]
+            dialog=RollPeekDialog(request, self, nodes=nodes)
+            self.status.clear()
         except Exception as exc:self.status.setText(str(exc));return
         self._peek_dialog=dialog
         self.tabs.setEnabled(False);self.peek_button.setEnabled(False)

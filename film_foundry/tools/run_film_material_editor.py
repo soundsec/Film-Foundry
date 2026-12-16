@@ -397,6 +397,7 @@ class FilmMaterialEditor:
         from film_foundry.ui.coating_editor import CoatingEditButton
         self.coatings = CoatingEditButton(self._edit_coatings)
         medium_row._ensure_pack_layout("left").addWidget(self.coatings)
+        ui.Button(medium_row, text=local_text("特种制备…","Special preparation…"), command=self._edit_roll_artwork).pack(side="left")
         header.columnconfigure(1, weight=1)
         header.set_tooltip(local_text("编辑银盐负片与反转片；拍立得、撕拉片和银版从图库选择介质后进入。", "Edit silver-halide negatives and reversal film; choose instant, peel-apart or plate from the library."))
         add_apply_button(header, self, row=4)
@@ -437,6 +438,7 @@ class FilmMaterialEditor:
         tools.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QtWidgets.QMenu(tools)
         menu.addAction(local_text('工艺响应…', 'Process response…'), self._edit_process_response)
+        menu.addAction(local_text('乳剂起伏与干燥…', 'Emulsion relief and drying…'), self._edit_relief_response)
         menu.addAction(local_text('时间响应与储存…', 'Time response and storage…'), self._edit_time_history)
         menu.addAction(local_text('构建材料…', 'Compose material…'), self._compose_material)
         tools.setMenu(menu)
@@ -706,7 +708,7 @@ class FilmMaterialEditor:
         preview_layout = QtWidgets.QVBoxLayout(preview.qt)
         preview_layout.setContentsMargins(0,0,0,0);preview_layout.addWidget(self.preview_tabs)
 
-        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), wraplength=980).pack(fill="x", side="bottom")
+        ui.Label(self.root, textvariable=self.status, padding=(12, 0, 12, 8), status_lines=2).pack(fill="x", side="bottom")
         self.controls_scroller.bind_mousewheel()
         localize_widget_tree(self.root, MATERIAL_EDITOR_EN)
         from film_foundry.ui.editor_navigator import install_editor_navigator, install_editor_splitter
@@ -979,6 +981,29 @@ class FilmMaterialEditor:
         dialog=MaterialDesignDialog(self._config_from_controls(),self.root.qt)
         from film_foundry.ui.inline_editor import present_inline_editor
         present_inline_editor(self.root.qt,dialog,lambda:self._set_controls_from_config(dialog.config))
+
+    def _edit_roll_artwork(self):
+        from film_foundry.ui.roll_artwork import RollArtworkEditor
+        from film_foundry.ui.inline_editor import present_inline_editor
+        config = self._config_from_controls()
+        from film_foundry.core.roll_coating import design_gate, EXTRA_GATES
+        gate = design_gate(config.film_border, config.chemistry.frame_size)
+        dialog = RollArtworkEditor(config.film, self.root.qt, frame_mm=EXTRA_GATES[gate][:2] if gate in EXTRA_GATES else None)
+        def apply():
+            if self._base_config is None:
+                self._base_config = config
+            self._base_config.film.halide_pattern = dialog.value
+            self._refresh_curve()
+        present_inline_editor(self.root.qt, dialog, apply)
+
+    def _edit_relief_response(self):
+        from film_foundry.ui.relief_controls import ReliefResponseDialog
+        from film_foundry.ui.inline_editor import present_inline_editor
+        dialog = ReliefResponseDialog(self._config_from_controls().film, self.root.qt)
+        def apply():
+            self._base_config.film.relief_response = dialog.response()
+            self._refresh_curve()
+        return present_inline_editor(self.root.qt, dialog, apply)
 
     def _edit_process_response(self):
         from film_foundry.ui.process_operations_editor import ProcessResponseDialog

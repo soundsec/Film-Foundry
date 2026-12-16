@@ -24,7 +24,7 @@ object ProcessingWork {
     fun observe(observer: (ProcessingState.Snapshot)->Unit): ()->Unit {
         observers.add(observer);observer(snapshot);return { observers.remove(observer) }
     }
-    private fun publish() { val value=snapshot;observers.forEach { runCatching { it(value) } } }
+    internal fun refresh() { val value=snapshot;observers.forEach { runCatching { it(value) } } }
     fun launch(context: Context,owner: Any,title: String,cancel: ()->Unit,body: ()->Result<String>,complete: (Result<String>)->Unit,allowBrowsing: Boolean=false) {
         check(Looper.myLooper()==Looper.getMainLooper())
         val job=synchronized(this) {
@@ -33,7 +33,7 @@ object ProcessingWork {
         }
         try {
             context.applicationContext.startForegroundService(Intent(context.applicationContext,ProcessingService::class.java).putExtra("job_id",job.id))
-            publish()
+            refresh()
         } catch(error: Exception) { finish(job,Result.failure(error)) }
     }
     internal fun claim(id: Long)=work?.takeIf { it.id==id && it.claimed.compareAndSet(false,true) }
@@ -47,6 +47,6 @@ object ProcessingWork {
             check(state.finish(job.id,result.fold({ it },{ it.message.orEmpty() })))
             work=null
         }
-        try { job.complete(result) } finally { publish() }
+        try { job.complete(result) } finally { refresh() }
     }
 }

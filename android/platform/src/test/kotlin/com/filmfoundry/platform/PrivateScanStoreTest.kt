@@ -6,6 +6,40 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class PrivateScanStoreTest {
+    @Test fun deletingParentKeepsSheetAndPathOnTheChild() {
+        val storage=MemoryStorageAdapter()
+        val store=PrivateScanStore(storage)
+        val image=StillPixels(8,6,FloatArray(144){(it%8)*.12f})
+        val glass=ExperimentalMaterialShot.develop(image,"wet",7,false)
+        val source=store.saveSheet("wet",8,6,glass.products) { it.write(1) }
+        val print=SheetExposure.sheet(store.readSheet(source),source.id,"wet","wet_negative").expose("paper",1.0,23)
+        val child=store.saveSheet("paper",8,6,print.products) { it.write(2) }
+        store.remove(source.id)
+        val restored=PrivateScanStore(storage).listNewest().single()
+        assertEquals(child,restored)
+        assertFalse(restored.hasSilverPlate)
+        assertEquals(source.id,restored.sheet!!.steps.single().sourceId)
+        assertEquals(restored.sheet,SheetHistory.from(store.readSheet(restored)))
+    }
+
+    @Test fun silverSurfaceAndPhotoCommitTogetherAndLegacyPrintStaysStatic() {
+        val memory=MemoryStorageAdapter()
+        val scans=PrivateScanStore(memory)
+        val sheet=ExperimentalMaterialShot.develop(StillPixels(3,2,FloatArray(18){.25f}),"silver",4)
+        val plate=checkNotNull(sheet.silverPlate)
+        val legacy=scans.saveSheet("silver",3,2,null) { it.write(1) }
+        assertThrows(java.io.IOException::class.java) {
+            scans.saveSheet("silver",3,2,plate) { throw java.io.IOException("cancel photo") }
+        }
+        assertEquals(listOf(legacy),scans.listNewest())
+        val saved=scans.saveSheet("silver",3,2,plate) { it.write(1) }
+        val rotated=scans.rotateClockwise(saved.id)
+        assertTrue(rotated.hasSilverPlate)
+        assertTrue(scans.ownsPath(saved.platePath))
+        assertEquals(3,scans.readSilverPlate(rotated).bodies.single().width)
+        assertTrue(scans.listNewest().first().hasSilverPlate)
+        assertFalse(scans.listNewest().last().hasSilverPlate)
+    }
     @Test fun rotationPersistsWithoutRewritingPixelsOrInvalidatingOwnedTaskAndFailedWriteKeepsDirection() {
         val memory=MemoryStorageAdapter();var fail=false
         val storage=object: StorageAdapter by memory { override fun writePrivate(relative: String,bytes: ByteArray) {

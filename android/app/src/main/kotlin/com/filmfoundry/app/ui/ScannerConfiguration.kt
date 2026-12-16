@@ -45,10 +45,12 @@ class ScannerConfiguration(private val activity: ComponentActivity,private val s
         val title=EditText(activity).apply { setText(name);setSingleLine(true) };shell.field(panel,title,c("预设名称（1–64字）","Preset name (1–64 characters)"))
         val fields=linkedMapOf<String,EditText>()
         val ranges=mapOf("transmission_light_ev" to -8.0..8.0,"transmission_light_temperature_k" to 1000.0..20000.0,
+            "sensor_gain_ev" to -16.0..16.0,
             "scan_saturation" to 0.0..3.0,"scan_normalize_strength" to 0.0..1.0,"scan_black_percentile" to 0.0..100.0,"scan_white_percentile" to 0.0..100.0)
         for((key,zh,en) in listOf(
             Triple("transmission_light_ev","光源曝光补偿 · EV（−8–8）","Light exposure · EV (−8–8)"),
             Triple("transmission_light_temperature_k","光源色温 · K（1000–20000）","Light temperature · K (1000–20000)"),
+            Triple("sensor_gain_ev","传感器增益 · EV（−16–16）","Sensor gain · EV (−16–16)"),
             Triple("scan_saturation","饱和度 · 倍率（0–3）","Saturation · multiplier (0–3)"),
             Triple("scan_normalize_strength","影调归一化强度（0–1）","Tone normalization strength (0–1)"),
             Triple("scan_black_percentile","黑点 · 百分位（0–100）","Black point · percentile (0–100)"),

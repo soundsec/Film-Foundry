@@ -7,7 +7,8 @@ import inspect
 import json
 from film_foundry.app.material_lab_session import MaterialLabSession
 from film_foundry.core import sheet_common
-from film_foundry.ui.qt import QtCore,QtWidgets,_application
+from film_foundry.ui.qt import QtCore,QtWidgets,_application, literal_caption
+from film_foundry.ui.status_label import StatusLabel, reserve_when_hidden
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.i18n import current_language
 from film_foundry.ui.image_view import ImageView
@@ -212,13 +213,17 @@ class SheetLabWindow(MaterialLabWindow):
         self.config_tabs=QtWidgets.QTabWidget();self.left.addWidget(self.config_tabs)
         self.config_tabs.setTabBarAutoHide(True)
         self.material_group=QtWidgets.QGroupBox(text('材料 · 开始后冻结','Material · frozen after starting'))
-        material_layout=QtWidgets.QVBoxLayout(self.material_group);self.material_sections=QtWidgets.QToolBox();material_layout.addWidget(self.material_sections)
-        self.material_controls={};definition=self.session.material_type()
-        self.material_rows={};known=set();sections=list(design.SECTIONS[kind])
+        from .medium_artwork import ArtworkButton
+        material_layout=QtWidgets.QVBoxLayout(self.material_group)
+        self.material_controls={"artwork":ArtworkButton(self)}
+        material_layout.addWidget(self.material_controls["artwork"])
+        self.material_sections=QtWidgets.QToolBox();material_layout.addWidget(self.material_sections)
+        definition=self.session.material_type()
+        self.material_rows={};known={"artwork"};sections=list(design.SECTIONS[kind])
         for _,_,keys in sections:known.update(keys)
         sections.append(('感光响应与身份','Response & identity',tuple(f.name for f in fields(definition) if f.name not in known)))
         for zh,en,keys in sections:
-            page=QtWidgets.QWidget();form=self._form(page);self.material_sections.addItem(page,text(zh,en))
+            page=QtWidgets.QWidget();form=self._form(page);self.material_sections.addItem(page,literal_caption(text(zh,en)))
             for key in keys:
                 control=self._control(form,key,getattr(definition,key));self.material_controls[key]=control;self.material_rows[key]=(form,control)
         self.seed=QtWidgets.QDoubleSpinBox();self.seed.setDecimals(0);self.seed.setRange(0,4294967295);form.addRow(text('片张身份','Sheet identity'),self.seed)
@@ -259,7 +264,7 @@ class SheetLabWindow(MaterialLabWindow):
         self.empty_page=self.operation_stack.addWidget(QtWidgets.QWidget())
         self.execute_button=QtWidgets.QPushButton(text('执行此步','Run this step'));process_layout.addWidget(self.execute_button)
         self.execute_button.setObjectName('primaryAction')
-        self.step_note=QtWidgets.QLabel();self.step_note.setWordWrap(True);process_layout.addWidget(self.step_note)
+        self.step_note=StatusLabel();process_layout.addWidget(self.step_note)
         self.execute_button.clicked.connect(lambda:self.process(self.operation_choice.currentData()))
         self.standard_button=QtWidgets.QPushButton(text('按当前参数完成标准流程','Complete reference process'));process_layout.addWidget(self.standard_button)
         self.standard_button.setToolTip(text('用于尚未开始的片张。按材料声明的步骤顺序执行，使用各步骤当前设置；误开、碱损伤和指纹需单独施加。','For a fresh sheet. Uses the family reference sequence and current step settings. Opening, alkali damage and handling are separate actions.'))
@@ -296,8 +301,9 @@ class SheetLabWindow(MaterialLabWindow):
             button=QtWidgets.QPushButton(text(zh,en));save_bar.addWidget(button,i//2,i%2,1,2 if key=='png' else 1);button.clicked.connect(lambda checked=False,k=key:self.save_dialog(k));self.save_buttons[key]=button
             if key=='png':button.setObjectName('primaryAction')
         self.history_toggle=self.inspector.history_button;self.history=self.inspector.history
-        self.status=QtWidgets.QLabel();layout.addWidget(self.status)
+        self.status=StatusLabel();layout.addWidget(self.status)
         self.progress=QtWidgets.QProgressBar();self.progress.setRange(0,0);layout.addWidget(self.progress);self.progress.hide()
+        reserve_when_hidden(self.progress)
         self.preview_timer=QtCore.QTimer(self);self.preview_timer.setSingleShot(True);self.preview_timer.setInterval(120);self.preview_timer.timeout.connect(self.refresh_preview)
         self.view_ev.valueChanged.connect(self.request_preview)
         self.inspection.currentIndexChanged.connect(self.request_preview)

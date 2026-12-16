@@ -14,6 +14,7 @@ REAGENT_LABELS = {
     "silver_developer": ("银显影剂", "Silver developer"),
     "color_developer": ("通用彩显剂", "Generic color developer"),
     "rehalogenating_bleach": ("再卤化漂白液", "Rehalogenating bleach"),
+    "iodizing_dye_bleach": ("碘化型染料漂白剂", "Iodizing dye bleach"),
     "reversal_silver_bleach": ("反转去银漂白液", "Reversal silver-removal bleach"),
     "thiosulfate_fixer": ("硫代硫酸盐定影液", "Thiosulfate fixer"),
 }
@@ -184,6 +185,10 @@ class BathSolutionDialog(QtWidgets.QDialog):
         if not self.enabled.isChecked():
             return None
         payload={'model':MODEL,'action':self.action,**{key:self.original_values.get(key,1.) if control.value()==self.display_values[key] else control.value() for key,control in self.controls.items()}}
+        # An omitted hardener activity inherits the bath activity when a hardener is added.
+        key = 'hardener_activity_remaining'
+        if key not in self.original_values and self.controls[key].value() == self.display_values[key]:
+            payload.pop(key)
         if self.coupled.isChecked():
             payload.update(model=MODEL_V2,secondary={'action':'fix_halide',**{key:self.original_values.get('secondary',{}).get(key,DEFAULTS.get(key,1.)) if control.value()==self.secondary_display[key] else control.value() for key,control in self.secondary.items()}})
         if self.action == 'fix_halide' or 'secondary' in payload:

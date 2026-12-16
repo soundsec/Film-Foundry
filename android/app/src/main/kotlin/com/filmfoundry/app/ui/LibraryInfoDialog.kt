@@ -28,6 +28,7 @@ class LibraryInfoDialog(private val activity: ComponentActivity,private val shel
                     summary.text=LibraryInfoPresentation.brief(content.facts,shell.copy("zh","en")=="en",content.photo,content.material)+content.note?.let { "\n$it" }.orEmpty()
                     val buttons=mutableListOf<Button>()
                     fun select(index: Int) {
+                        if(buttons[index].isSelected) return
                         val section=content.sections[index]
                         text.typeface=if(section.description!=null) android.graphics.Typeface.DEFAULT else android.graphics.Typeface.MONOSPACE
                         text.text=section.description ?: if(section.values.isEmpty()) shell.copy("未记录此项配置","This configuration was not recorded") else formatted[index]

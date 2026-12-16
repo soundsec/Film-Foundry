@@ -51,40 +51,71 @@ def _vector(value,*,direction=False):
     return v
 
 
-def observe_surface(medium,view=ViewingConditions()):
-    """Front illumination plus a dim transmitted background; returns linear RGB.
-
-    Angles affect a bounded specular/diffuse lobe, not the stored grain or
-    chemistry. No final-image tint and no re-running development are involved.
-    """
-    response=surface_response(medium)
-    if medium.optical_density_rgb is None:raise ValueError('Reflection requires an authoritative optical master')
-    light=_vector(view.illuminant_rgb);background=_vector(view.background_rgb)
-    l=_vector(view.light_direction,direction=True);v=_vector(view.view_direction,direction=True)
-    if v[2]<.05:raise ValueError('Viewing direction must face the emulsion within 87 degrees of normal')
-    if not math.isfinite(view.exposure_ev) or not -20<=view.exposure_ev<=20:raise ValueError('Invalid viewing exposure')
-    reflected_direction=np.array([-l[0],-l[1],l[2]])
-    alignment=float(np.clip(reflected_direction@v,0.,1.))
-    rough=response['surface_silver_roughness'];directionality=response['surface_silver_directionality']
-    exponent=max(0.,2/(rough*rough)-2)
-    angular=max(l[2],0.)*((1-directionality)+directionality*alignment**exponent)
+def surface_blocks(medium, view, row_slice, white_backing, *, pixels=500000):
+    """Prepare the direction-independent surface once for all incident rays in a tile."""
     from film_foundry.core.process_operations import sample_control_rows
-    mass=medium.process_surface['surface_silver_mg_m2'];optical=medium.optical_density_rgb
-    h,w=optical.shape[:2];result=np.empty_like(optical,dtype=np.float32)
-    rows=max(1,500000//w);path_length=1/v[2]
-    for start in range(0,h,rows):
-        stop=min(h,start+rows)
-        sampled=sample_control_rows(mass,(h,w),start,stop)
-        _,reflected=silver_transfer(sampled,response,path_length)
-        if 'backing_front_mg_m2' in medium.process_surface:
-            audit=medium.metadata['film_process_model']['process_surface']
-            front=sample_control_rows(medium.process_surface['backing_front_mg_m2'],(h,w),start,stop)
-            # v3 treats redeposited carbon as an outer absorbing deposit.
-            # Light traverses it both before and after silver reflection.
-            reflected*=np.power(10.,-front[...,None]*audit['carbon_backing']['density_per_mg_m2']*(path_length+1/max(l[2],.05)))
-        transmitted=np.power(10.,-np.maximum(optical[start:stop],0.)*path_length)
-        # Old structure-density proxies can be locally negative. The assembled
-        # observer still cannot reflect more light than the stack extinguishes.
-        np.minimum(reflected,1-transmitted,out=reflected)
-        result[start:stop]=(reflected*(light*angular)+transmitted*background)*(2**view.exposure_ev)
+    response = surface_response(medium)
+    optical = medium.optical_density_rgb
+    if optical is None:
+        raise ValueError("Reflection requires an authoritative optical master")
+    v = _vector(view.view_direction, direction=True)
+    light = _vector(view.illuminant_rgb)
+    background = _vector(view.background_rgb)
+    if v[2] < .05:
+        raise ValueError("Viewing direction must face the emulsion within 87 degrees of normal")
+    if not math.isfinite(view.exposure_ev) or not -20 <= view.exposure_ev <= 20:
+        raise ValueError("Invalid viewing exposure")
+    path = 1/v[2]
+    rough = response["surface_silver_roughness"]
+    directionality = response["surface_silver_directionality"]
+    exponent = max(0., 2/(rough*rough)-2)
+    mass = medium.process_surface["surface_silver_mg_m2"]
+    carbon = medium.process_surface.get("backing_front_mg_m2")
+    h, w = optical.shape[:2]
+    first, last, step = (row_slice or slice(None)).indices(h)
+    if step != 1 or first >= last:
+        raise ValueError("Expected contiguous surface rows")
+    stride = max(1, pixels//w)
+    for start in range(first, last, stride):
+        stop = min(last, start+stride)
+        sampled = sample_control_rows(mass, (h,w), start, stop)
+        _, reflected = silver_transfer(sampled, response, path)
+        density = np.maximum(optical[start:stop], 0.)
+        transmitted = np.power(10., -density*path)
+        front = None
+        if carbon is not None:
+            audit = medium.metadata["film_process_model"]["process_surface"]
+            front = sample_control_rows(carbon, (h,w), start, stop)[..., None]*audit["carbon_backing"]["density_per_mg_m2"]
+        else:
+            np.minimum(reflected, 1.-transmitted, out=reflected)
+
+        def observe(l, surface=reflected, coating=front, d=density, t=transmitted):
+            alignment = np.clip(-l[0]*v[0]-l[1]*v[1]+l[2]*v[2], 0., 1.)
+            gain = np.maximum(l[2], 0.)*((1-directionality)+directionality*alignment**exponent)
+            mu = l[2]
+            if np.ndim(mu):
+                mu, gain = mu[..., None], gain[..., None]
+            if coating is not None:
+                # Carbon is traversed on both legs. Limit the total reflected power
+                # after attenuation so the original per-ray budget is retained.
+                surface = surface.copy()
+                surface *= np.power(10., -coating*(path+1/np.maximum(mu, .05)))
+                np.minimum(surface, 1.-t, out=surface)
+            back = np.power(10., -d/mu)*(light*mu) if white_backing else background
+            return ((surface*(light*gain)+t*back)*(2**view.exposure_ev)).astype(np.float32)
+
+        yield slice(start, stop), observe, transmitted
+
+
+def observe_surface(medium, view=ViewingConditions(), *, row_slice=None, white_backing=False, incident=None):
+    """Front illumination plus a dim transmitted background, in linear RGB."""
+    direction = _vector(view.light_direction, direction=True)
+    if incident is None and white_backing and direction[2] < .05:
+        raise ValueError("Backed reflection requires front illumination")
+    h, w = medium.frame_shape[:2]
+    first, last, _ = (row_slice or slice(None)).indices(h)
+    result = np.empty((max(0,last-first), w, 3), np.float32)
+    for rows, observe, _ in surface_blocks(medium, view, row_slice, white_backing):
+        local = slice(rows.start-first, rows.stop-first)
+        result[local] = observe(direction if incident is None else tuple(x[local] for x in incident))
     return result

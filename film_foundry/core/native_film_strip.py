@@ -9,25 +9,37 @@ from .emulsion_integrity import mix_density
 
 
 def bands(height, rows):
-    return ((slice(0, rows), slice(0, rows)),
-            (slice(height-rows, height), slice(rows, 2*rows)))
+    """Map disjoint physical belts to a compact top-then-bottom buffer."""
+    top, bottom = rows
+    if top:
+        yield slice(0, top), slice(0, top)
+    if bottom:
+        yield slice(height-bottom, height), slice(top, top+bottom)
 
 
 def expose_strip(image, config, layout):
     border = config.film_border
-    rows = layout.image_rect[1]
+    _, start, _, span = layout.image_rect
     actual_image = image
     vertical = border.transport_axis == "vertical"
     if vertical:
         image = np.rot90(image)
-    scene = image if border.formation_mode == "sprocket_panorama" else image[rows:-rows]
+    scene = image if border.formation_mode == "sprocket_panorama" else image[start:start+span]
     if vertical:
         scene = np.rot90(scene, -1)
     imprinted, imprint = apply_edge_imprint_to_linear(scene, border)
     scene[:] = imprinted
+    if border.edge_optics is not None:
+        from .edge_optics import transport_fields
+        _, holes, light, rows = transport_fields(border, layout, factory_label(border, config.film))
+        for target, belt in bands(len(image), rows):
+            image[target] += light[belt]
+        for target, belt in bands(len(image), layout.edge_rows):
+            image[target] *= 1-holes[belt, :, None]
+        return actual_image, imprint, holes
     dose, holes, glow = _strip_fields(border, layout, factory_label(border, config.film), with_glow=True)
     lamp = np.asarray(border.factory_light_color_rgb, np.float32)*(1.8*2**border.factory_exposure_ev)
-    for target, belt in bands(len(image), rows):
+    for target, belt in bands(len(image), layout.edge_rows):
         if border.factory_mark_type in ("hard", "laser"):
             image[target] += dose[belt, :, None]*lamp
         if glow is not None:
@@ -36,24 +48,27 @@ def expose_strip(image, config, layout):
     return actual_image, imprint, holes
 
 
-def punch_latent(state, holes, start=0, full_height=None, *, vertical=False):
+def punch_latent(state, holes, start=0, full_height=None, *, vertical=False, edge_rows=None):
     count = state.halide.shape[0]
+    if edge_rows is None:
+        edge_rows = (len(holes)//2,)*2
     def clear(target, air):
         if state.non_imaging_pools is not None:
             if not np.any(air):
                 return
             from .film_process.non_imaging import expand_pools
             expand_pools(state)
-        for field in (state.halide, state.developability, state.original_developability, state.coupler, state.non_imaging_pools):
+        for field in (state.halide, state.developability, state.original_developability, state.coupler,
+                      state.non_imaging_pools, *(state.bath_dyes or {}).values()):
             if field is not None:
                 field[target][air] = 0.
     if vertical:
-        rows = len(holes)//2
-        local = np.rot90(holes[:, start:start+count], -1) >= 1.
-        clear((slice(None), slice(0, rows)), local[:, :rows])
-        clear((slice(None), slice(-rows, None)), local[:, rows:])
+        width = state.halide.shape[1]
+        for target, belt in bands(width, edge_rows):
+            air = np.rot90(holes[belt, start:start+count], -1) >= 1.
+            clear((slice(None), slice(width-target.stop, width-target.start)), air)
     else:
-        for target, belt in bands(full_height or count, len(holes)//2):
+        for target, belt in bands(full_height or count, edge_rows):
             a, b = max(start, target.start), min(start+count, target.stop)
             if a < b:
                 offset = belt.start-target.start
@@ -61,19 +76,43 @@ def punch_latent(state, holes, start=0, full_height=None, *, vertical=False):
     return state
 
 
-def finish_strip(medium, config, border, dose, holes):
+def _printed_support(window, pattern, target, material, intact, density):
+    """Recover the print only where emulsion was lost but the support remains."""
+    from .roll_coating import sample_field
+    for local, u, v in window.blocks(target.start, target.stop-target.start):
+        y, x = np.nonzero((intact[local] < 1.) & (material[local] > 0.))
+        if not len(y):
+            continue
+        if density is None:
+            density = np.zeros((*intact.shape, 3), np.float32)
+        density[local][y, x] += sample_field(u[0, x], v[y, 0], pattern, "base")
+    return density
+
+
+def finish_strip(medium, config, border, dose, holes, layout):
     """Retain the developed strip; remove punched support and etched emulsion."""
-    rows = len(dose)//2
     etched = border.factory_mark_type == "laser_etched"
     ink = border.factory_mark_type == "ink"
+    if not etched and not ink and not layout.sprocket_holes:
+        return medium
     support = None
+    print_window = None
     from .formed_film_border import sprocket_wear_field
-    wear = sprocket_wear_field(border, holes)
+    edge_rows = layout.edge_rows
+    wear = sprocket_wear_field(border, holes, edge_rows=edge_rows, layout=layout)
     if etched or wear is not None:
         from .film_process.integration import _base_and_mask_density
         base, _ = _base_and_mask_density(config.film)
-        remaining = medium.metadata["film_process_model"]["pool_totals"]["auxiliary_remaining"]
+        model = medium.metadata["film_process_model"]
+        remaining = model["pool_totals"]["auxiliary_remaining"]
         support = np.asarray(base) + np.asarray(config.film.auxiliary_layer_density_rgb)*remaining
+        if model.get("artwork_base") == "printed_support_v1":
+            from .roll_coating import RollWindow
+            print_window = RollWindow.from_record(model["roll_window"])
+            if print_window.vertical:
+                # Match the rotated view used by strip() without rotating a full print raster.
+                print_window = replace(print_window, vertical=False,
+                                       height=print_window.width, width=print_window.height)
     optical = medium.optical_density_rgb.copy()
     fields = {}
     for name in ("density_cmy", "density_grain"):
@@ -107,7 +146,7 @@ def finish_strip(medium, config, border, dose, holes):
         from .film_process.non_imaging import optical_density
         passive = np.broadcast_to(passive, (*medium.frame_shape[:2], *passive.shape[2:])).copy()
         fields["non_imaging_pools"] = passive
-    for target, belt in bands(len(strip(optical)), rows):
+    for target, belt in bands(len(strip(optical)), edge_rows):
         material = 1-holes[belt]
         intact = 1-np.clip(dose[belt], 0, 1) if etched else 1.
         if wear is not None:
@@ -123,6 +162,9 @@ def finish_strip(medium, config, border, dose, holes):
             passive_density = optical_density(pools, medium.metadata["film_process_model"]["non_imaging_layers"])
             pools *= material[..., None, None]
         if etched or wear is not None:
+            if print_window is not None:
+                passive_density = _printed_support(print_window, model["halide_pattern"], target,
+                                                   material, intact, passive_density)
             bare = support if passive_density is None else support + passive_density
             strip(optical)[target] = mix_density(strip(optical)[target], bare, intact)
             if coverage is not None:
@@ -149,6 +191,27 @@ def finish_strip(medium, config, border, dose, holes):
     return replace(medium, optical_density_rgb=optical, bath_dyes=dyes or None, **fields)
 
 
+def _blank_belts(border, layout, film):
+    label = factory_label(border, film)
+    if border.edge_optics is not None:
+        from .edge_optics import transport_fields
+        _, holes, light, rows = transport_fields(border, layout, label)
+        # Match the incident-light coverage used by expose_strip before the
+        # physical holes are cleared in the unexposed slot's material pools.
+        for target, belt in bands(len(light), layout.edge_rows):
+            light[target] *= 1-holes[belt, :, None]
+        return holes, light, rows
+    dose, holes, glow = _strip_fields(border, layout, label, with_glow=True)
+    if border.factory_mark_type in ("hard", "laser"):
+        lamp = np.asarray(border.factory_light_color_rgb, np.float32)*(1.8*2**border.factory_exposure_ev)
+        light = dose[..., None]*lamp
+    else:
+        light = np.zeros((*dose.shape, 3), np.float32)
+    if glow is not None:
+        light += glow[..., None]*(border.rebate_glow*REBATE_STRAY_RGB)
+    return holes, light, layout.edge_rows
+
+
 def expose_preflashed_blank(blank, border, film):
     """Expose the factory pattern and any rebate lamp on an otherwise unused slot."""
     from .film_border import resolve_film_border_layout
@@ -158,13 +221,7 @@ def expose_preflashed_blank(blank, border, film):
     holes = belt_light = None
     if border is not None:
         layout = resolve_film_border_layout(border, blank.halide.shape, formed_shape=True, strip_coordinates=True)
-        dose, holes, glow = _strip_fields(border, layout, factory_label(border, film), with_glow=True)
-        belt_light = np.zeros((*dose.shape, 3), np.float32)
-        if border.factory_mark_type in ("hard", "laser"):
-            lamp = np.asarray(border.factory_light_color_rgb, np.float32)*(1.8*2**border.factory_exposure_ev)
-            belt_light[:] = dose[..., None]*lamp
-        if glow is not None:
-            belt_light += glow[..., None]*(border.rebate_glow*REBATE_STRAY_RGB)
+        holes, belt_light, light_rows = _blank_belts(border, layout, film)
     material = _exposure_material(film)
     for rows, u, v in window.blocks(0, window.height):
         length = rows.stop-rows.start
@@ -172,20 +229,22 @@ def expose_preflashed_blank(blank, border, film):
         if belt_light is not None:
             if window.vertical:
                 strip = np.rot90(light)
-                for target, belt in bands(len(strip), window.rebate):
+                for target, belt in bands(len(strip), light_rows):
                     strip[target] = belt_light[belt, rows]
             else:
-                for target, belt in bands(window.height, window.rebate):
+                for target, belt in bands(window.height, light_rows):
                     a, b = max(rows.start, target.start), min(rows.stop, target.stop)
                     if a < b:
                         offset = belt.start-target.start
                         light[a-rows.start:b-rows.start] = belt_light[a+offset:b+offset]
-        active = np.any(light > 0, axis=-1) | np.any(sample_field(u,v,film.halide_pattern,"flash") > 0, axis=-1)
+        factory = window.flash(film.halide_pattern, u, v)
+        active = np.any(light > 0, axis=-1) | np.any(factory > 0, axis=-1)
         if active.any():
-            state = _material_latent_state(light, film, material, roll_window=window, row_start=rows.start)
+            state = _material_latent_state(light, film, material, roll_window=window, row_start=rows.start,
+                                           factory_dose=factory)
             blank.developability[rows][active] = state.developability[active]
     if holes is not None:
-        punch_latent(blank, holes, vertical=window.vertical)
+        punch_latent(blank, holes, vertical=window.vertical, edge_rows=layout.edge_rows)
 
 
 def expose_unused_plate(blank, border, film):
@@ -194,17 +253,12 @@ def expose_unused_plate(blank, border, film):
     from .film_border import resolve_film_border_layout
     from film_foundry.model.config import DarkroomConfig
     layout = resolve_film_border_layout(border, blank.halide.shape, formed_shape=True, strip_coordinates=True)
-    dose, holes, glow = _strip_fields(border, layout, factory_label(border, film), with_glow=True)
-    exposed = border.factory_mark_type in ("hard","laser")
-    if (exposed and np.any(dose)) or glow is not None:
-        lamp = np.asarray(border.factory_light_color_rgb, np.float32)*(1.8*2**border.factory_exposure_ev)
+    holes, light, light_rows = _blank_belts(border, layout, film)
+    if np.any(light):
         stock = DarkroomConfig(film=film, enable_grain=False, enable_halation=False, enable_mtf=False)
-        light = dose[...,None]*lamp if exposed else np.zeros((*dose.shape,3),np.float32)
-        if glow is not None:
-            light += glow[...,None]*(border.rebate_glow*REBATE_STRAY_RGB)
         stamp = expose_linear_to_latent(light, stock, np.random.default_rng(0))
         developability = np.rot90(blank.developability) if border.transport_axis == "vertical" else blank.developability
-        for target, belt in bands(len(developability), len(holes)//2):
+        for target, belt in bands(len(developability), light_rows):
             active = np.any(light[belt] > 0, axis=-1)
             developability[target][active] = stamp.developability[belt][active]
-    punch_latent(blank, holes, vertical=border.transport_axis == "vertical")
+    punch_latent(blank, holes, vertical=border.transport_axis == "vertical", edge_rows=layout.edge_rows)

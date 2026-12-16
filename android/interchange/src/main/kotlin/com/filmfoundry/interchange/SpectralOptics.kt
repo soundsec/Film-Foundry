@@ -1,5 +1,8 @@
 package com.filmfoundry.interchange
 
+/** The component array is per intact area. Coverage is H×W, not a singleton RGB plane. */
+data class SpectralArea(val coverage: FloatNd, val coveredDensityRgb: FloatNd? = null)
+
 /** Portable definitions. Pool units are independent of the legacy RGB master. */
 object SpectralOptics {
     const val MATERIAL_KEY = "spectral_material_profile"
@@ -8,6 +11,9 @@ object SpectralOptics {
     const val OBSERVER_KEY = "spectral_observation_profile"
     const val POST_PROCESS_KEY = "spectral_post_process_density_rgb"
     const val POST_PROCESS_MODEL = "piecewise_rgb_density_overlay_v1"
+    const val COVERAGE_KEY = "spectral_emulsion_coverage"
+    const val COVERED_KEY = "spectral_covered_density_rgb"
+    const val AREA_MODEL = "emulsion_area_mixture_v1"
 
     fun postProcessWeights(wave: Double): DoubleArray = when {
         wave <= 450.0 -> doubleArrayOf(0.0, 0.0, 1.0)
@@ -49,13 +55,27 @@ object SpectralOptics {
     }
 
     fun validateMedium(metadata: Map<String, Any?>, amounts: FloatNd?, shape: IntArray,
-                       postProcess: FloatNd? = null) {
+                       postProcess: FloatNd? = null, area: SpectralArea? = null) {
         val definition = metadata[MEDIUM_KEY]
-        if (definition == null && amounts == null && postProcess == null) return
+        if (definition == null && amounts == null && postProcess == null && area == null) return
         val map = objectValue(definition)
         val required = setOf("profile", "base_component_amounts")
-        if (map.keys !in listOf(required, required + "post_process_model") || amounts == null)
-            throw InterchangeException("spectral medium requires paired definition and component array.")
+        if (!map.keys.containsAll(required) ||
+            (map.keys - required - setOf("post_process_model", "emulsion_model", "covered_density_model")).isNotEmpty() ||
+            amounts == null) throw InterchangeException("spectral medium requires paired definition and component array.")
+        if (("emulsion_model" in map) != (area != null) ||
+            (area != null && map["emulsion_model"] != AREA_MODEL))
+            throw InterchangeException("spectral coverage must be paired with its area model.")
+        val covered = area?.coveredDensityRgb
+        if (("covered_density_model" in map) != (covered != null) ||
+            (covered != null && map["covered_density_model"] != POST_PROCESS_MODEL))
+            throw InterchangeException("covered density must be paired with its model and coverage.")
+        if (area != null && (!area.coverage.shape.contentEquals(intArrayOf(shape[0], shape[1])) ||
+            area.coverage.values.any { it !in 0f..1f }))
+            throw InterchangeException("spectral coverage must be HxW in [0,1].")
+        if (covered != null && (!covered.shape.contentEquals(intArrayOf(shape[0], shape[1], 3)) ||
+            covered.values.any { !it.isFinite() }))
+            throw InterchangeException("covered spectral density must be finite signed HxWx3.")
         val declared = "post_process_model" in map
         if (declared != (postProcess != null) || (declared && map["post_process_model"] != POST_PROCESS_MODEL))
             throw InterchangeException("spectral post-process model and density array must be paired and supported.")

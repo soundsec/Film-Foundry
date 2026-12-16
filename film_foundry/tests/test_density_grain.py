@@ -24,6 +24,32 @@ from film_foundry.core.random_fields import standard_normal_float32
 from film_foundry.model.config import ChemistryConfig, FilmStockConfig
 
 
+def test_zero_positive_grain_preserves_clipping_ownership_and_rng():
+    film = FilmStockConfig(granularity_sigma=(0., 0., 0.),
+                           grain_scales=(.001, .004), grain_scale_weights=(.7, .3))
+    original = np.linspace(-.12, 2., 79 * 53 * 3, dtype=np.float32).reshape(79, 53, 3)
+
+    def apply(consume, edge):
+        rng = np.random.default_rng(4040)
+        source = original.copy()
+        result = apply_density_grain(
+            source, film, ChemistryConfig(), rng, image_polarity="positive",
+            component_scope="emulsion", work_long_edge=edge,
+            consume_input_as_effective_delta=consume, spatial_scale_factor=.92,
+        )
+        assert np.shares_memory(result, source) == consume
+        if not consume:
+            np.testing.assert_array_equal(source, original)
+        return result, rng.random(32)
+
+    for consume, edge in ((False, None), (True, 37)):
+        actual, following = apply(consume, edge)
+        with execution_topology(REFERENCE_TOPOLOGY):
+            expected, next_draws = apply(consume, edge)
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(following, next_draws)
+
+
 def test_developer_clump_factor_only_reweights_declared_grain_scales():
     film = FilmStockConfig(
         grain_scales=(0.001, 0.004, 0.012),

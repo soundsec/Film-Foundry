@@ -9,6 +9,26 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class StreamingArchiveTest {
+    @Test fun compressedSheetPartsReleaseInOrderAndOnCancellation(@org.junit.jupiter.api.io.TempDir root: File) {
+        val data=ByteArray(37) { it.toByte() }
+        fun staged()=CompressedSheetParts(root,11).apply {
+            use { it.write(data,0,6);it.write(data,6,31) }
+            assertEquals(listOf(4L,11L,11L,11L),root.listFiles()!!.map { it.length() }.sorted())
+        }
+        val chunks=staged()
+        val output=ByteArrayOutputStream()
+        chunks.emit(output,37,ByteArray(5)) {}
+        assertArrayEquals(data,output.toByteArray())
+        assertTrue(root.listFiles()!!.isEmpty())
+        val abort=staged()
+        assertThrows(InterruptedException::class.java) {
+            try { abort.emit(output,37,ByteArray(8)) {
+                if(root.listFiles()!!.size==3) throw InterruptedException()
+            } } finally { abort.discard() }
+        }
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
     @Test fun finiteBoundariesKeepExactBitsAndRejectNonfiniteOnEveryCodecPath() {
         val values=floatArrayOf(-Float.MAX_VALUE,-java.lang.Float.MIN_NORMAL,-Float.MIN_VALUE,-0f,
             0f,Float.MIN_VALUE,java.lang.Float.MIN_NORMAL,Float.MAX_VALUE)

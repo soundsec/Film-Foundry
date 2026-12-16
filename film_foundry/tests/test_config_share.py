@@ -23,6 +23,75 @@ def test_offline_v1_vectors_restore_the_pinned_recipe_and_collection():
         decode_config_share(changed[:-1])
 
 
+def test_ascii_special_pairs_and_damage():
+    from film_foundry.app.preset_exchange import read_items, encode_items, social_shares
+    from film_foundry.contracts.short_share import _ascii_bases, encode
+    items = read_items(encode(_ascii_bases()['I']))
+    items[0]['payload']['film']['recommended_ei'] = 80
+    items[1]['payload']['develop']['coating_program']['objects']['working_baths']['cyan_developer']['equivalents_per_pixel'] = 2.8
+    full = encode_items(items)
+    part, = social_shares(full)
+    assert part.fits and part.short.startswith('FFS2:') and part.short.isascii()
+    assert read_items(part.short) == items == read_items(full_share_code(part.short))
+    for broken in (part.short[:-1], part.short + '=', 'FFS2:!' + part.short[6:]):
+        with pytest.raises(ValueError):
+            read_items(broken)
+
+
+def test_material_fragments_preserve_custom_coatings_and_full_file(tmp_path, capsys):
+    from film_foundry.app.preset_exchange import current_items, encode_items, read_items, social_shares
+    from film_foundry.contracts.config_share import _document_bytes
+    from film_foundry.contracts import short_share
+
+    stock = DarkroomConfig.from_json(workflow.film_preset_path('portrait_color_negative'))
+    stock.film.name = 'My test'
+    stock.film.grain_strength = .044
+    stock.film.halation_strength = .09
+    code = encode_items([current_items(stock)[0]])
+    short = offline_share_code(code)
+    assert short.isascii() and len(short) <= 200
+    assert short[5] in short_share._material_blocks()
+    assert social_shares(short)[0].full == code
+    assert _document_bytes(short) == _document_bytes(code)
+    for broken in (short[:-2], 'FFS2:!' + short[6:], short[:8] + ('A' if short[8] != 'A' else 'B') + short[9:]):
+        with pytest.raises(ValueError):
+            read_items(broken)
+
+    layers = [dict(kind='emulsion', record='BGR'[(i - 1) % 3], id=f'层-{i}', amount=.2,
+                   speed_ev=(i * 13 % 27) / 8.77 - 1.5, development_rate=.7 + .25 * (i * 83 % 178) / 99,
+                   density_rgb=[.01 + .002 * (i * j * 29 % 17) for j in (1, 2, 3)])
+              for i in range(1, 16)]
+    stack = dict(model='ordered_coatings_v1', layers=layers)
+    film = DarkroomConfig.from_dict({'film': {'coating_stack': stack}})
+    original = encode_items([current_items(film)[0]])
+    part, = social_shares(original)
+    assert not part.fits and part.stage == 'all' and part.full == original
+    raw = _document_bytes(original)
+    assert part.short is None
+    with pytest.raises(ValueError, match='ffc2'):
+        offline_share_code(original)
+    historical = short_share.encode(raw)
+    assert _document_bytes(historical) == raw
+    assert read_items(historical) == read_items(original)
+    assert social_shares(historical)[0].short is None
+    scanner = dict(kind='scanner', name='Lamp', payload={'scanner': {'scan_saturation': 1.15}})
+    mixed = encode_items([current_items(film)[0], scanner])
+    bundle, = social_shares(mixed)
+    assert bundle.short is None and bundle.full == mixed
+    assert main(['share-config', 'shorten', mixed]) != 0
+    result = capsys.readouterr()
+    assert '--save-ffc2' in result.err and not result.out
+    destination = tmp_path / 'whole.ffc2'
+    assert main(['share-config', 'shorten', mixed, '--save-ffc2', str(destination)]) == 0
+    assert destination.read_text('utf-8') == mixed
+    assert main(['share-config', 'shorten', mixed, '--stage', 'scanner']) == 0
+    assert [i['kind'] for i in read_items(capsys.readouterr().out.strip())] == ['scanner']
+    columns = short_share._layer_columns(raw)
+    assert short_share._expand_layers(columns) == raw
+    with pytest.raises(ValueError):
+        short_share._expand_layers(b'header\0' + b'x' * 90000 + b'\1\0tail\0a\0b\0c')
+
+
 def _custom_recipe() -> DarkroomConfig:
     config = DarkroomConfig()
     config.film.name = "Pocket Custom"
@@ -180,8 +249,12 @@ def test_cli_share_config_encode_decode_custom_json(tmp_path, capsys):
     rc = main(["share-config", "encode", str(source)])
     assert rc == 0
     code = capsys.readouterr().out.strip()
-    assert code.startswith(CONFIG_SHARE_PREFIX)
+    assert code.startswith((CONFIG_SHARE_PREFIX, "FFS2:", "FFS1:")) and len(code) <= 400
     assert "clear_modern_negative" not in code
+    saved = tmp_path / "full.ffc2"
+    assert main(["share-config", "encode", str(source), "--save-ffc2", str(saved)]) == 0
+    assert saved.read_text("utf-8") == full_share_code(code)
+    assert not capsys.readouterr().out
 
     rc = main(["share-config", "decode", code])
     assert rc == 0

@@ -9,6 +9,8 @@ import numpy as np
 from film_foundry.core.color import luminance, linear_to_srgb
 from film_foundry.core.color_mixer import apply_color_mixer
 from film_foundry.core.execution_topology import reference_execution_enabled
+from film_foundry.core.scan_sensor import scatter_light, read_sensor
+from film_foundry.core import scan_slab
 from film_foundry.model.config import (
     FilmStockConfig,
     SCANNER_COLOR_RESPONSE_MODELS,
@@ -369,6 +371,8 @@ def capture_transmitted_medium(
     invert a negative, or write back to the developed medium.
     """
     total_density_rgb = negative_total_density_rgb(density_cmy, film)
+    if scanner is not None and scanner.film_optics in scan_slab.MODELS:
+        total_density_rgb = scan_slab.slab_for(scanner, reflected=False).effective_density(total_density_rgb)
     return capture_optical_density(
         total_density_rgb,
         scanner,
@@ -382,6 +386,9 @@ def capture_optical_density(
     *,
     illuminant_rgb: np.ndarray | tuple[float, float, float] | None = None,
     _out: np.ndarray | None = None,
+    encode_device: bool = True,
+    meter=None,
+    picture_border: int = 0,
 ) -> np.ndarray:
     """Capture an already formed RGB optical-density field.
 
@@ -411,22 +418,28 @@ def capture_optical_density(
     if illuminant_rgb is None:
         illuminant_rgb = scanner.scanner_light_color
     light = np.asarray(illuminant_rgb, dtype=np.float32).reshape(1, 1, 3)
-    response = np.asarray(scanner.scanner_response_matrix, dtype=np.float32).reshape(3, 3)
     transmittance *= light
+    return capture_radiance(transmittance, scanner, encode_device=encode_device, meter=meter,
+                            picture_border=picture_border)
+
+
+def capture_radiance(radiance, scanner, *, encode_device=True, meter=None, picture_border=0):
+    """Consume an owned linear RGB light buffer at the scanner sensor."""
+    scatter_light(radiance, scanner, picture_border)
+    response = np.asarray(scanner.scanner_response_matrix, dtype=np.float32).reshape(3, 3)
     if _is_identity_rgb_matrix(response):
-        # The illuminated transmittance is already a private sampling buffer.
-        # Multiplication by an exact identity matrix is value-preserving, so
-        # keep the same buffer rather than performing a full RGB contraction.
-        raw = transmittance
+        raw = radiance
     else:
-        raw = np.einsum("...c,rc->...r", transmittance, response).astype(
+        raw = np.einsum("...c,rc->...r", radiance, response).astype(
             np.float32,
             copy=False,
         )
     # scanner_raw is a normalized sensor signal. Saturation belongs here so
     # the image and its clear-base reference clip under the same exposure.
-    np.clip(raw, 1e-6, 1.0, out=raw)
-    return apply_scanner_device_response_rgb(raw, scanner, consume_input=True)
+    read_sensor(raw, scanner)
+    if meter is not None:
+        meter.observe(raw)
+    return apply_scanner_device_response_rgb(raw, scanner, consume_input=True) if encode_device else raw
 
 
 def render_negative_image(
@@ -534,17 +547,158 @@ def _transmission_light_parameters(scanner: ScannerConfig) -> tuple[float, float
     return float(ev), float(temperature_k)
 
 
-def scanner_light_exposure_record(scanner: ScannerConfig) -> dict:
+def validate_reflection_angles(scanner):
+    if scanner.reflection_lighting not in ("directional", "diffuse", "free"):
+        raise ValueError("Reflection lighting must be directional, diffuse or free")
+    if scanner.reflection_lighting == "free" or scanner.reflection_lights:
+        from film_foundry.contracts.light_layout import lights
+        lights(scanner.reflection_lights)
+    for name in ("transmission_light_ev", "reflection_light_ev"):
+        ev = getattr(scanner, name)
+        if ev is not None and (type(ev) not in (int, float) or not -32 <= ev <= 32):
+            raise ValueError(f"scanner.{name} must be between -32 and 32")
+    for name in ("transmission_light_temperature_k", "reflection_light_temperature_k"):
+        k = getattr(scanner, name)
+        if k is not None and (type(k) not in (int, float) or not np.isfinite(k) or k <= 0):
+            raise ValueError(f"scanner.{name} must be positive and finite")
+    for angle in (scanner.reflection_light_angle, scanner.reflection_view_angle):
+        if type(angle) not in (int, float) or not -80 <= angle <= 80:
+            raise ValueError("Reflection angles must be between -80 and 80 degrees")
+
+
+def reflection_view(scanner, *, illuminant=(1., 1., 1.), background=(0., 0., 0.)):
+    """The same signed, in-plane directions for all registered surface observers."""
+    from .material_family import ViewingConditions
+    validate_reflection_angles(scanner)
+
+    def direction(degrees):
+        radians = np.deg2rad(degrees)
+        return (float(np.sin(radians)), 0., float(np.cos(radians)))
+
+    return ViewingConditions(
+        illuminant_rgb=tuple(float(x) for x in illuminant), background_rgb=background,
+        light_direction=direction(scanner.reflection_light_angle),
+        view_direction=direction(scanner.reflection_view_angle),
+    )
+
+
+def is_transmission_capture(model):
+    return model in ("transmission_illuminant_sensor_v2", scan_slab.TRANSMISSION)
+
+
+def scan_capture_model(scanner, medium):
+    from .media import capture_geometry, reflection_only
+    opaque = reflection_only(getattr(medium, "view_mode", None), getattr(medium, "base_type", None))
+    requested = capture_geometry(scanner.capture_geometry, opaque=opaque)
+    slab = scanner.film_optics in scan_slab.MODELS
+    if opaque:
+        if slab:
+            raise ValueError("平行片算子只用于透光胶片 / Slab optics require transparent film")
+        return "normal_reflection_capture_v1"
+    if medium is not None and requested == "reflection":
+        from .film_surface_optics import MODEL
+        surface = (getattr(medium, "metadata", {}).get("film_process_model", {}).get("process_surface") or {})
+        if surface.get("observation") == MODEL:
+            if slab:
+                raise ValueError("沉银反射请选原有表面算子 / Surface silver reflection requires effective optics")
+            if scanner.spectral_observation_profile is not None:
+                raise ValueError("表面银反射仅支持 RGB 采集 / Surface silver reflection requires RGB capture")
+            return "silver_surface_backed_reflection_v1"
+        return scan_slab.REFLECTION if slab else "white_backed_reflection_v1"
+    if slab:
+        return scan_slab.REFLECTION if requested == "reflection" else scan_slab.TRANSMISSION
+    return "transmission_illuminant_sensor_v2"
+
+
+def reflection_light_parameters(scanner, *, backed):
+    """Recover legacy white-card and reflective-stock lamp settings independently."""
+    ev, kelvin = _transmission_light_parameters(scanner) if backed else (0., 6500.)
+    if (backed and scanner.reflection_light_ev is None and scanner.emulsion_relief
+            and scanner.film_optics in scan_slab.MODELS and scanner.reflection_lighting == "directional"):
+        # A clear sheet over the card returns both the diffuse and specular beams.
+        # Reserve sensor headroom before readout, independently of image content.
+        from .film_relief import scanner_relief
+        slab = scan_slab.slab_for(scanner, reflected=True)
+        white = float(slab.throughput(0.)) + scanner_relief(scanner).flat(slab)
+        if white > 1.:
+            ev = min(ev, -float(np.log2(white)))
+    return (ev if scanner.reflection_light_ev is None else scanner.reflection_light_ev,
+            kelvin if scanner.reflection_light_temperature_k is None else scanner.reflection_light_temperature_k)
+
+
+def reflection_illuminant_rgb(scanner, *, backed, nominal=False):
+    ev, kelvin = reflection_light_parameters(scanner, backed=backed)
+    color = np.asarray(scanner.scanner_light_color, np.float32)
+    if scanner.spectral_observation_profile is None and scanner.reflection_lighting != "free":
+        tint = color_temperature_rgb(kelvin)
+        if not backed:
+            # Native reflective masters historically used the calibrated lamp RGB.
+            tint /= color_temperature_rgb(6500.)
+        color = color * tint
+    return color * (1. if nominal else 2. ** ev)
+
+
+def reflection_light_record(scanner, model, *, backed):
+    ev, kelvin = reflection_light_parameters(scanner, backed=backed)
+    record = dict(model=model, stage="reflection_capture", lighting=scanner.reflection_lighting,
+                  light_angle=scanner.reflection_light_angle if scanner.reflection_lighting == "directional" else None,
+                  view_angle=scanner.reflection_view_angle, effective_ev=ev, calibration_ev=0.,
+                  lamp_ev=ev, temperature_k=kelvin if scanner.spectral_observation_profile is None else None,
+                  illuminant_rgb=reflection_illuminant_rgb(scanner, backed=backed).tolist())
+    if scanner.reflection_lighting == "free":
+        from .reflection_rig import record as rig_record
+        record["rig"] = rig_record(scanner.reflection_lights)
+        record["rig"]["spectrum"] = ("observation_profile" if scanner.spectral_observation_profile is not None
+                                    else "lamp_or_global_kelvin")
+    if model == scan_slab.REFLECTION:
+        transfer = scan_slab.slab_for(scanner, reflected=True)
+        record.update(film_optics=transfer.record(spectral=scanner.spectral_observation_profile is not None),
+                      backing_reflectance_rgb=[transfer.backing] * 3)
+    elif backed:
+        record.update(passes=2, backing_reflectance_rgb=[1., 1., 1.])
+    return record
+
+
+def scanner_light_exposure_record(scanner: ScannerConfig, medium=None) -> dict:
     """Record the desktop capture-stage EV; this is not print/scan gain."""
-    ev, _ = _transmission_light_parameters(scanner)
-    return {
+    model = scan_capture_model(scanner, medium)
+    if not is_transmission_capture(model):
+        record = reflection_light_record(scanner, model, backed=model != "normal_reflection_capture_v1")
+        if "rig" in record and medium is not None:
+            from .reflection_rig import record as rig_record
+            record["rig"].update(rig_record(scanner.reflection_lights, medium))
+            process = medium.metadata.get("film_process_model") or {}
+            if model == "normal_reflection_capture_v1" and process.get("support_reflectance_rgb") is None:
+                record["rig"]["strip_integration"] = "projected_solid_angle"
+        if model == scan_slab.REFLECTION and scanner.emulsion_relief and medium is not None:
+            from .film_relief import scanner_relief, MODEL
+            record["film_optics"]["front_specular"] = MODEL
+            record["emulsion_relief"] = scanner_relief(scanner).record(medium)
+        return record
+    ev, kelvin = _transmission_light_parameters(scanner)
+    record = {
         "model": "nominal_base_capture_ev_v2",
         "parameter": "scanner.transmission_light_ev",
         "stage": "transmission_capture",
         "lamp_ev": ev,
+        "temperature_k": kelvin if scanner.spectral_observation_profile is None else None,
         "effective_ev": ev,
         "calibration_ev": 0.0,
     }
+    if model == scan_slab.TRANSMISSION:
+        record["film_optics"] = scan_slab.slab_for(scanner, reflected=False).record(
+            spectral=scanner.spectral_observation_profile is not None)
+    return record
+
+
+def medium_scan_illuminant(scanner: ScannerConfig, medium, *, nominal=False) -> np.ndarray:
+    model = scan_capture_model(scanner, medium)
+    if not is_transmission_capture(model):
+        return reflection_illuminant_rgb(scanner, backed=model != "normal_reflection_capture_v1", nominal=nominal)
+    if nominal:
+        from dataclasses import replace
+        scanner = replace(scanner, transmission_light_ev=0.)
+    return transmission_illuminant_rgb(scanner)
 
 
 def transmission_illuminant_rgb(scanner: ScannerConfig | None = None) -> np.ndarray:

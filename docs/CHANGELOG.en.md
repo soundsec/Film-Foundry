@@ -1,47 +1,75 @@
 # Changelog
 
+[中文](CHANGELOG.md) · [Project home](../README.en.md)
+
+[Windows 0.5.3](#windows-053) · [Android 0.2.2](#android-022) · [Windows 0.5.2](#windows-052) · [0.5.1 / 0.2.1](#patch051021) · [0.5.0 / 0.2.0](#v050) · [0.4.0 / 0.1.0](#v040) · [0.3.1 & 0.3 Series](#v031)
+
+> Historical release notes reflect the capabilities and limits of each respective version. For current usage, see the [Desktop Guide](DESKTOP_GUIDE.en.md) and [Mobile Guide](MOBILE_GUIDE.en.md).
+
+---
+
+## Windows 0.5.3 / Android 0.2.2
+
+<a id="windows-053"></a>
+
+### Windows 0.5.3
+
+- **Materials and processes.** Added Kodak TRI-X 400 with D-76, FOMA Ortho 400 with Microphen, Silver Stripe 135 and Ilfochrome Classic paper with P30 for printing slides.
+- **Reference photographs.** The first tour uses Red fruit and leaves. The three-scene view also includes Eaves bell and City at night. The project team took all three photographs.
+- **Bath editor.** The list, vertical blocks and zoomable workbench share one draft. Probes placed on connections show density and the silver image after each bath. Processing can branch from checkpoints. Developed frames can be printed onto paper or other receiving materials.
+- **Film preparation.** Presets store coating masks, base printing, pre-exposure and edge lettering. Settings can be overridden for each workspace. The 135 and 120 templates provide separate controls for margins, perforations, wear, light leaks, glowing edge lettering and barcode length. Edge imprints can include capture settings and frame dimensions.
+- **Viewing and scanning.** Transparent media support transmission and backed reflection. Reflection settings include illumination and viewing angles, shadowless lighting, free lamp placement, parallel-slab optics and material-dependent emulsion relief. Rescanning preserves the developed master.
+- **Recipe sharing.** If a short code exceeds 400 characters, **Save share file…** stores the entire selection in one `.ffc2` file. Individual stages can also be selected for sharing.
+- **Workspace and languages.** Updated stock previews and reduced layout shifts during loading. Video and motion-picture preparation controls are hidden. Japanese, French and German interfaces are available and marked as AI translations.
+- **Development and grain.** Fixed missing grain in dyes supplied by K-14-type baths and updated the affected stock previews. Existing masters are unchanged. Developing a saved latent image again applies the fix.
+
+<a id="android-022"></a>
+
+### Android 0.2.2
+
+- **Roll camera.** Set Simple or Pro as the default and switch temporarily in the finder menu. Simple includes EV, white balance, tap-to-focus and global, center or spot metering. Pro adds Auto, S and M. Slide up on **Focus** for a nearer subject or down for a more distant one. Tap to open the vertical ring or double-tap the original control to restore autofocus.
+- **Single exposures.** Swipe between peel-apart film, integral instant film, daguerreotype, paper, wet plate, cyanotype and platinum/palladium. The default aspect ratio is 4∶3. Set the aspect ratio, capture format, dimensions and output long edge before making a proof or queuing a job. Unloading a pack discards only the unused sheets in that pack.
+- **Gallery and masters.** Transfers are grouped by source so each exposure can be traced. A saved positive/negative master supports separate scans and transfers from the receiving positive and recovered silver negative. Deleting a photo keeps its master. Deleting a master removes all its image surfaces and preserves separately saved photos and subsequent transfers.
+- **Viewing and scanning.** Enable Relief in live transmission and tap ↻ to set the current orientation as the front view. Tilt the phone to see reflections and return to this orientation for transmission alone. The separate relief and daguerreotype viewers support manual angles. Reflection scans support adjustable illumination and viewing angles or shadowless lighting.
+- **Materials and processes.** Added 11 Kodachrome-like stocks with matching processes and Ilfochrome Classic paper with P30.
+- **Recipe sharing.** Short codes are generated in the background. When a code exceeds 400 characters, the full selection can be saved as one `.ffc2` file. The bath editor can open recipe files directly. Android validates stock and process compatibility before applying a recipe and can forward the original code if the recipe cannot run locally.
+- **Film formation.** New rolls use updated exposure sampling and development. The lightweight model reuses one set of grain samples and computes a separate response for each of the three records. Existing rolls keep the model chosen at loading.
+- **Text size and language.** Set text size independently and follow the system language or select a language manually. Switching languages preserves recipe drafts. Japanese, French and German interfaces are available and marked as AI translations.
+
+**Compatibility.** Both platforms exchange ASCII short codes (`FFS2:`), full recipes (`FFC2:`) and edge layouts (`FFPL2:`). Both can still read `FFS1:` codes. Send the full recipe if the receiving version lacks the matching dictionary. Phone captures can be exported as latent images or optical masters for further processing on the desktop. See the [Desktop Guide](DESKTOP_GUIDE.en.md) and [Mobile Guide](MOBILE_GUIDE.en.md).
+
+---
+
 <a id="windows-052"></a>
 
-### Windows 0.5.2
+## Windows 0.5.2
 
-- Personal settings and presets persist across upgrades. Select their location and a separate thumbnail cache, back up or restore a profile, and manage remembered gallery paths.
-- Choose from 11 stocks in the Kodachrome-like family. Expose at the recommended EI and compare seven process recipes, including K-11, K-12, K-14 and K-14M.
-- Record storage intervals and conditions for film and solutions, then track each split bottle separately. Saved work restores its lot history. Hardener and developing-agent activity are tracked separately.
-- Silver-deposition recipes now specify silver concentration and reducing equivalents. Older files retain their deposition setting. Zero silver concentration or zero reducing equivalents yields no new surface silver.
+- **Personal data and backup**: Settings and user presets persist across upgrades, with independent profile and thumbnail-cache paths, `.ffbackup` archive/restore, and remembered gallery-path cleanup.
+- **Kodachrome-like stocks and processes**: Adds 11 Kodachrome-like stocks in the chooser, exposing at the recommended EI across seven companion processes including K-11, K-12, K-14, and K-14M.
+- **Storage and lot history**: Records storage intervals and conditions for rolls and solutions, tracking split bottles separately; reopening work restores lot history, with hardener and developing-agent activity computed independently.
+- **Silver-deposition parameters**: Silver-deposition recipes now record bath silver concentration and reducing equivalents. Older files retain their deposition strength; zero silver concentration or zero reducing equivalents produces no new surface silver.
+
+---
 
 <a id="patch051021"></a>
 
+## Windows 0.5.1 / Android 0.2.1
+
 ### Windows 0.5.1
 
-- Review missing numeric values and out-of-range settings before accepting corrections to shared presets. Unknown fields block import.
-
-- Check shared preset versions and required fields on import. A darkroom preset enters the library after it previews successfully.
-
-- Select the 1024-colour gradient grid to compare adjacent colours. Its red, green, blue and black corners blend into a white centre. Open darkroom presets from the material chooser sidebar and compare materials in the preview column.
-
-- Set halation, emulsion MTF and digital artifact suppression on the exposure page. Black-and-white negative mode is under Material & format. Bath variation is in Process controls.
-
-- Append photos from the library. Share the film workflow as a .ffroom preset and preview it on your photos before creating work.
-- Add photos directly from the film preview. Open Work photos to switch frames or remove photos from the current work.
-- Filter the material chooser by variant family and inspect its image records or coating layers and recommended process.
-- Global grain in material-pool development now follows the local image silver or dye. Existing masters can be rescanned. To reproduce the previous global grain, set `legacy_optical_artifacts=true` in the development configuration.
-- Share an offline FFS1 code for a custom recipe. Codes over 400 characters offer separate film, process and scan entries. Use FFC2 with earlier versions.
-- Choose Blue Phoenix (HARMAN Phoenix II D55) and standard color negative processing. Its spectral response, base and warm halation come from the 0.5.0 D55 reference recipe.
-- Positive images from custom five-bath processing reopen as positives. Flat strips use direct transmission. Existing 0.5.0 masters retain their saved direction; select an interpretation manually or redevelop a saved latent. Archived chromogenic monochrome latents recover their monochrome dye and base from the material snapshot.
+- **Preset validation and import**: Shared imports verify format versions and required fields, list missing or out-of-range numeric values with proposed corrections before confirmation, and reject payloads containing unknown fields. External darkroom presets (`.ffroom`) enter the local library only after previewing successfully.
+- **Material chooser and workspace actions**: Adds a 1024-colour gradient grid (red, green, blue, and black corners blending into a white centre) for adjacent colour checks; the chooser filters by variant family, inspects image records or coating structures and recommended processes, opens darkroom presets from the sidebar, and places A/B comparison in the preview column. Photos can be appended from the library or large preview and managed under **Work photos**.
+- **Exposure and development controls**: Halation threshold, strength, edge compensation, emulsion MTF, and digital artifact suppression are placed on the exposure page; black-and-white negative mode sits under **Material & format**, and random bath variation under **Process controls**.
+- **Material and rendering fixes**: Global grain in material-pool development now follows local image silver or dye (existing masters rescan normally; set `legacy_optical_artifacts=true` in development config to reproduce earlier global grain). Positive outputs from custom five-bath runs reopen as positives and flat strips view in direct transmission; 0.5.0 masters keep their saved direction, and archived chromogenic monochrome latents recover monochrome dye and base from the material snapshot.
+- **Blue Phoenix and short codes**: Adds Blue Phoenix (HARMAN Phoenix II D55) using the 0.5.0 D55 reference spectral response, base, and warm halation with standard colour negative processing. Custom recipes support `FFS1` offline short codes, splitting into film, process, and scan entries above 400 characters while preserving `FFC2` compatibility for older versions.
 
 ### Android 0.2.1
 
-- Share an offline FFS1 code for a custom recipe. Codes over 400 characters offer separate film, process and scan entries. Use FFC2 with earlier versions.
-- Load Blue Phoenix into a new roll. The phone processes the shared D55 spectral definition with its reduced kernel.
-- Restored group, option and advance-direction labels in the edge lettering dialog. Desktop 0.5.1 masters with undetermined polarity can be viewed in direct transmission.
+- **Short codes**: Custom recipes copy as `FFS1` offline short codes, splitting by film, process, and scan above 400 characters while keeping `FFC2` for earlier versions.
+- **Blue Phoenix**: Available when loading a new roll using the shared D55 spectral definition under the mobile reduced kernel.
+- **Edge labels and viewing compatibility**: Restores group, option, and advance-direction labels in the edge lettering dialog and supports direct transmission viewing for desktop 0.5.1 masters with undetermined polarity.
 
-**Compatibility**　Windows 0.5.0 and Android 0.2.0 cannot open new masters with undetermined polarity.
-
-[0.5.0 Release Summary](#v050) · [Android 0.2.0](#android020) · [0.4.0 Release Summary](#v040) · [Android 0.1.0](#android010) · [Desktop 0.4.0 Highlights](#v040-desktop) · [0.3.1 & 0.3 Series](#v031)
-
-[中文](CHANGELOG.md) · [Project home](../README.en.md)
-
-> Historical release notes reflect the capabilities and limits of each respective version. For current usage, see the [Desktop Guide](DESKTOP_GUIDE.en.md) and [Mobile Guide](MOBILE_GUIDE.en.md).
+**Compatibility**: Windows 0.5.0 and Android 0.2.0 cannot open newly generated masters with undetermined polarity.
 
 ---
 

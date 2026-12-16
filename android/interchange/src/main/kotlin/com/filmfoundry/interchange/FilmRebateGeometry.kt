@@ -48,6 +48,7 @@ object FilmRebateGeometry {
         return Layout(width,height,maxOf(1,Math.rint(height*if(holes==0) .075 else .23).toInt()),holes,format=="110" && single110)
     }
     fun forStock(config: Map<*,*>, sourceWidth: Int, sourceHeight: Int, formed: Boolean=false): Layout {
+        require(!EdgeComposition.requiresDesktop(config)) { "This film border requires desktop formation" }
         val mode = config["formation_mode"] ?: "attached"
         require(mode in listOf("attached","native","sprocket_panorama"))
         val pano = mode == "sprocket_panorama"
@@ -85,11 +86,14 @@ object FilmRebateGeometry {
         require(record["model"]==MODEL)
         if((record["transport_axis"]=="vertical")!=columns) return 0 until height
         val original=(record["image_height"] as Number).toInt()
-        val rebate=(record["rebate_rows"] as Number).toInt()
-        require(original>0 && rebate>0)
-        val total=original.toDouble()+2*rebate
-        val start=kotlin.math.ceil(height*rebate/total).toInt().coerceIn(0,height-1)
-        val end=kotlin.math.floor(height*(rebate+original)/total).toInt().coerceIn(start+1,height)
+        val top=(record["rebate_rows"] as Number).toInt()
+        val bottom=(record["rebate_bottom_rows"] as? Number)?.toInt() ?: top
+        require(original>0 && top>=0 && bottom>=0 && height>0)
+        // Rotating a strip clockwise puts its lower margin on the displayed left.
+        val leading=if(columns) bottom else top
+        val total=original.toDouble()+top+bottom
+        val start=kotlin.math.ceil(height.toDouble()*leading/total).toInt().coerceIn(0,height-1)
+        val end=kotlin.math.floor(height.toDouble()*(leading.toDouble()+original)/total).toInt().coerceIn(start+1,height)
         return start until end
     }
 }

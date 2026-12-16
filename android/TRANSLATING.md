@@ -1,6 +1,6 @@
 # Translating Film Foundry for Android
 
-在手机 **设置 → 外观与语言 → 导入语言包…** 选择 UTF-8 JSON，应用会安装并切换语言。也可以直接把 `<code>.json` 放进 `Android/data/com.filmfoundry.mobile/files/languages/` 后重启并选择语言。普通用户可用系统文件选择器从「下载」导入。个人导入优先于目录挂载，同一代码再次导入即可更新，单包上限 8 MiB。
+在手机 **设置 → 外观与语言 → 界面语言 → 导入语言包…** 选择 UTF-8 JSON，应用会安装并切换语言。也可以直接把 `<code>.json` 放进 `Android/data/com.filmfoundry.mobile/files/languages/` 后重启并选择语言。普通用户可用系统文件选择器从「下载」导入。个人导入优先于目录挂载，同一代码再次导入即可更新，单包上限 8 MiB。
 
 ## Try a translation on a phone
 
@@ -19,11 +19,11 @@ Fill in as many entries under `translations` as you want to test—even two entr
 }
 ```
 
-On a build with runtime language support, open **Settings → Appearance & language → Import language pack…** and select the working JSON from Downloads. Importing a replacement activates it immediately. For directory installation, copy `<code>.json` into `Android/data/com.filmfoundry.mobile/files/languages/`, restart the app and select its native name. Imported copies take precedence over directory packs, which take precedence over bundled assets.
+Open **Settings → Appearance & language → Display language → Import language pack…** and select the working JSON from Downloads. Importing a replacement activates it immediately. For directory installation, copy `<code>.json` into `Android/data/com.filmfoundry.mobile/files/languages/`, restart the app and select its native name. Imported copies take precedence over directory packs, which take precedence over bundled assets.
 
-- With **System** selected, the app checks the primary system locale and then its parent locales (for example, `fr_CA` then `fr`). Locales without a matching pack fall back to Chinese for Chinese locales and English otherwise.
+- **System** checks the full locale and its parent codes first. A device set to Canadian French uses `fr_CA`, then `fr`, then the bundled `fr_FR`. The same rule applies to German and Japanese variants. Chinese locales default to Chinese and other unmatched locales to English.
 - Within a selected pack, blank or missing entries fall back to its declared `fallback` (`en_US` or `zh_CN`).
-- By default, `pack` writes to `android/app/src/debug/assets/languages/<code>.json` (debug builds only). To bundle a translation in a custom distribution build, pass `--out-dir android/app/src/main/assets/languages`. Stock builds ship Chinese, English, and System.
+- By default, `pack` writes to `android/app/src/debug/assets/languages/<code>.json` (debug builds only). To bundle a translation in a custom distribution build, pass `--out-dir android/app/src/main/assets/languages`. Stock builds include Chinese, English, Japanese, French and German. The last three are marked as AI translations. Set the optional top-level field `ai_translated` to `true` in a machine-translated dictionary to keep the label when importing.
 
 ## Maintain a dictionary or reuse a desktop translation
 

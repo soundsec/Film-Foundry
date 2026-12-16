@@ -18,13 +18,15 @@ KEY_CALL = re.compile(r'\bmessage\s*\(\s*"([a-z][a-z0-9_.]*)"\s*,\s*$')
 
 def catalog():
     result = {}
+    workflow = ANDROID / "workflow/src/main/kotlin/com/filmfoundry/workflow"
     files = [*sorted((SOURCE / "ui").glob("*.kt")), SOURCE / "ProcessHostActivity.kt",
-             SOURCE / "session/ProcessingService.kt"]
+             SOURCE / "session/ProcessingService.kt", SOURCE / "session/SheetProcessing.kt",
+             workflow / "BuiltinSheetMaterials.kt", workflow / "ExperimentalMaterialShot.kt"]
     for path in files:
         source = path.read_text(encoding="utf-8-sig")
         tokens = list(TOKEN.finditer(source))
         for left, right in zip(tokens, tokens[1:]):
-            if source[left.end():right.start()].strip() not in {",", "to"}:
+            if source[left.end():right.start()].strip() not in {",", "to", "else", ", en ="}:
                 continue
             if not HAN.search(left[0]) or HAN.search(right[0]) or "$" in left[0] + right[0]:
                 continue
@@ -72,6 +74,8 @@ def compact(pack, reference):
     if pack.get("fallback") not in {"en_US", "zh_CN"} or not isinstance(pack.get("translations"), dict):
         raise ValueError("Expected fallback en_US or zh_CN and a translations object")
     result = {k: pack[k] for k in ("format", "version", "code", "name", "fallback")}
+    if pack.get("ai_translated") is True:
+        result["ai_translated"] = True
     translations = {}
     for key, value in pack["translations"].items():
         if not key.startswith(("key:", "text:")) or not isinstance(value, str):

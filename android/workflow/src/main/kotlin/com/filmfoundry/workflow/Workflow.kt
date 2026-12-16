@@ -216,5 +216,5 @@ fun WorkflowResult.requireLatentArchive(): LatentArchive {
 fun WorkflowResult.requireOpticalArchive(): DevelopedOpticalArchive {
     val value = optical ?: throw WorkflowException("runtime_failure", "develop did not return an optical master")
     return DevelopedOpticalArchive(value.opticalDensityRgb, value.metadata, value.clearBaseOpticalDensityRgb,
-        value.spectralComponentAmounts, value.spectralPostProcessDensityRgb)
+        value.spectralComponentAmounts, value.spectralPostProcessDensityRgb, value.emulsionGeometry, value.spectralArea)
 }

@@ -26,6 +26,10 @@ object NativeCameraCatalog {
     data class Lens(val cameraId: String,val physicalId: String?,val info: CameraInfo,val characteristics: android.hardware.camera2.CameraCharacteristics,
         val front: Boolean,val logical: Boolean,val equivalentMm: Double?) {
         val key get()="$cameraId|${physicalId.orEmpty()}"
+        fun finderLabel(): String {
+            val id=physicalId ?: cameraId
+            return equivalentMm?.let { String.format(java.util.Locale.ROOT,"%s · ≈%.0f mm",id,it) } ?: id
+        }
         fun label(zh: Boolean): String {
             val side=if(front) (if(zh) "前摄" else "Front") else (if(zh) "后摄" else "Rear")
             val mode=if(logical && physicalId==null) (if(zh) "自动镜头" else "Auto lenses") else equivalentMm?.let { String.format(java.util.Locale.ROOT,if(zh) "约 %.0fmm" else "~%.0fmm",it) } ?: (if(zh) "镜头" else "Lens")
@@ -33,16 +37,20 @@ object NativeCameraCatalog {
         }
         fun selector(): CameraSelector=CameraSelector.Builder().addCameraFilter { infos -> infos.filter { Camera2CameraInfo.from(it).cameraId==cameraId } }
             .apply { physicalId?.let(::setPhysicalCameraId) }.build()
-        fun sizes(format: Int=ImageFormat.JPEG): List<Pair<Int,Int>> = characteristics.get(C.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(format).orEmpty()
-            .map { it.width to it.height }.filter { it.first>0 && it.second>0 }.distinct().sortedByDescending { it.first.toLong()*it.second }
+        // Capabilities belong to this camera snapshot, not to each redraw of the finder.
+        private val streams=mutableMapOf<Int,List<Pair<Int,Int>>>()
+        @Synchronized fun sizes(format: Int=ImageFormat.JPEG): List<Pair<Int,Int>> = streams.getOrPut(format) {
+            characteristics.get(C.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(format).orEmpty()
+                .map { it.width to it.height }.filter { it.first>0 && it.second>0 }.distinct().sortedByDescending { it.first.toLong()*it.second }
+        }
         fun fps(): List<Pair<Int,Int>> = characteristics.get(C.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty().map { it.lower to it.upper }.distinct()
         val raw get()=(characteristics.get(C.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()).contains(C.REQUEST_AVAILABLE_CAPABILITIES_RAW)
-        val rawCapture get()=physicalId==null && raw && runCatching {
-            ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW)
-        }.getOrDefault(false)
-        val ultraHdr get()=physicalId==null && android.os.Build.VERSION.SDK_INT>=34 && runCatching {
-            ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
-        }.getOrDefault(false)
+        private val supportedFormats by lazy {
+            runCatching { ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats }.getOrNull().orEmpty()
+        }
+        val rawCapture get()=physicalId==null && raw && ImageCapture.OUTPUT_FORMAT_RAW in supportedFormats
+        val ultraHdr get()=physicalId==null && android.os.Build.VERSION.SDK_INT>=34 &&
+            ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in supportedFormats
         fun metadata(): Map<String,Any?> = mapOf("model" to "phone_native_camera_selection_v1","camera_id" to cameraId,
             "requested_physical_id" to physicalId,"logical_auto" to (logical && physicalId==null),"front" to front,"reference_equivalent_mm" to equivalentMm)
     }

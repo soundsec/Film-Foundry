@@ -1,28 +1,30 @@
-Film Foundry 0.5.2 | Windows x64
+Film Foundry 0.5.3 | Windows x64
 
 中文
-把基础包完整解压到一个新文件夹，双击 FilmFoundry.exe 打开图库。
-第一次使用请打开 docs/Quickstart.zh.pdf，一页走完选图、选材和扫描。程序中按 F1 可查看当前页面的操作说明。
+将基础包完整解压至新文件夹，运行 FilmFoundry.exe 打开图库。
+初次使用可查阅 docs/Quickstart.zh.pdf（涵盖选图、选材与扫描流程）。程序中按 F1 可查看当前页面的操作说明。
 
 本版更新
-- 选材页新增 Kodachrome-like 族的 11 款材料。可按推荐 EI 曝光，选择推荐工艺，或换用 K-11、K-12、K-14、K-14M 等共七套风味工艺比较结果。
-- 可记录胶卷和药液的保存时段与条件，给分装瓶单独续记。重新打开工作时会恢复批次记录；硬膜剂和主剂分别计算剩余活性。
-- 沉银事故配方现在记录供液的银浓度和还原当量。旧文件保留沉银强度，供银浓度或还原当量为零时，片面不会形成新的沉银。
+- 在片材制备中配置图案、预曝光与片边，支持分别设定两侧齿孔、边字与条码，并在当前工作中临时覆盖。
+- 在药浴工作台拖动节点，点击连线放置探针并展开预览；原有顺序列表保留可用。
+- 扫描前先选择透射或反射光路并设定照明，再调整扫描器增益；支持在斜射光下观察对应材料的乳剂浮雕。
+- 设置页提供中文、英语及标为 AI 翻译的日语、法语、德语界面。
 
-全局设置 → 个人资料与备份可分别选择设置与预设目录、缩略图缓存目录。默认资料位于 %LOCALAPPDATA%\FilmFoundry\user_presets。换版时可继续使用原目录，也可导出 .ffbackup，在另一台电脑恢复。 原图、工作文件和 outputs/ 成片请另行保留。
-移动程序时请一起复制 _internal/。使用可选加速时，关闭程序，把整个 FilmFoundry-CUDA/ 放在 FilmFoundry.exe 旁，在「全局设置 → 计算」选择 CUDA 后重启。
+在「全局设置 → 个人资料与备份」中可分别指定设置与预设目录、缩略图缓存目录。默认资料位于 %LOCALAPPDATA%\FilmFoundry\user_presets。升级时可沿用原目录，或导出 .ffbackup 在其他设备恢复。原图、工作文件和 outputs/ 成片需另行备份。
+移动程序时请一并保留 _internal/、languages/ 和 docs/。如需启用可选 GPU 加速，关闭程序后将整个 FilmFoundry-CUDA/ 文件夹置于 FilmFoundry.exe 同级，在「全局设置 → 计算」中选择 CUDA 并重启。
 
 English
 Extract the entire base ZIP into a new folder and open FilmFoundry.exe.
 Open docs/Quickstart.en.pdf for a one-page guide to your first scan. Press F1 in the app for help with the current page.
 
 What's new
-- Choose from 11 stocks in the Kodachrome-like family. Expose at the recommended EI and compare seven process recipes, including K-11, K-12, K-14 and K-14M.
-- Record storage intervals and conditions for film and solutions, then track each split bottle separately. Saved work restores its lot history. Hardener and developing-agent activity are tracked separately.
-- Silver-deposition recipes now specify silver concentration and reducing equivalents. Older files retain their deposition setting. Zero silver concentration or zero reducing equivalents yields no new surface silver.
+- Set patterns, pre-exposure and film edges during preparation. Design perforations, labels and barcodes for each edge and override the preset in your current work.
+- Arrange baths on the canvas. Click a connection to place a probe, then click its eye to preview that stage. The ordered list remains available.
+- Choose transmission or reflection and set the light before adjusting scanner gain. On supported materials, angled light can reveal emulsion relief.
+- Choose Chinese, English or one of the AI translations in Japanese, French and German.
 
 In Global settings → Personal data & backup, choose separate folders for settings and presets, and for thumbnail caches. The default profile is %LOCALAPPDATA%\FilmFoundry\user_presets. Reuse an existing profile after an upgrade, or export an .ffbackup to restore on another computer. Keep original photos, saved work files and outputs/ separately.
-Keep _internal/ with the executables. To add GPU acceleration, close the app, place the whole FilmFoundry-CUDA/ folder beside FilmFoundry.exe, select CUDA in Settings → Compute and restart.
+Keep _internal/, languages/ and docs/ with the executables. To add GPU acceleration, close the app, place the whole FilmFoundry-CUDA/ folder beside FilmFoundry.exe, select CUDA in Settings → Compute and restart.
 
 命令行 / CLI                  FilmFoundryCLI.exe --help
 项目仓库 / Repository         https://github.com/soundsec/Film-Foundry

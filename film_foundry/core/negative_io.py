@@ -24,7 +24,7 @@ _observation_header_cache = FileRevisionCache(32, include_sidecar=True)
 _scan_layout_cache = FileRevisionCache(32)
 
 
-def probe_scan_archive_memory(path: str | Path) -> tuple[int, int, int, int] | None:
+def probe_scan_archive_memory(path: str | Path, *, include_relief=False) -> tuple[int, int, int, int] | None:
     """Return dimensions and allocation sizes for the current archive revision."""
     return _scan_layout_cache.get(path, _read_scan_archive_memory)
 
@@ -32,15 +32,24 @@ def probe_scan_archive_memory(path: str | Path) -> tuple[int, int, int, int] | N
 def _read_scan_archive_memory(path: Path) -> tuple[int, int, int, int] | None:
     """Read NPY headers only; return width, height, resident and decode bytes.
 
-    Mirrors the optical-only loader's field selection, including spectral
-    components. The full loader remains responsible for values and metadata.
+    Count all bodies loaded by a material envelope. For film, include spectral
+    components and conservatively reserve any silver surface control grids.
     Opaque legacy object archives return None and keep their opt-in loader.
     """
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         master = "optical_density_rgb" if "optical_density_rgb.npy" in names else "density_grain"
         selected = [master] if master == "optical_density_rgb" else ["density_cmy", "density_grain"]
+        if "emulsion_geometry.npy" in names:
+            selected.append("emulsion_geometry")
         selected += [key for key in ("spectral_component_amounts", "spectral_post_process_density_rgb", "spectral_emulsion_coverage", "spectral_covered_density_rgb") if key + ".npy" in names]
+        product = "manifest.npy" in names
+        if product:
+            selected = [name[:-4] for name in names if name.startswith("body_") and name.endswith(".npy")]
+            if not selected:
+                return None
+        elif "process_surface_surface_silver_mg_m2.npy" in names:
+            selected += [name[:-4] for name in names if name.startswith("process_surface_") and name.endswith(".npy")]
         geometry = None
         resident = largest_decode = 0
         for key in selected:
@@ -56,20 +65,34 @@ def _read_scan_archive_memory(path: Path) -> tuple[int, int, int, int] | None:
                     return None  # Leave other NPY versions to NumPy's loader.
                 if dtype.hasobject:
                     return None
-                coverage_field=key=="spectral_emulsion_coverage"
-                if min(shape,default=0)<=0 or (len(shape)!=2 if coverage_field else len(shape)!=3 or shape[2]!=(9 if key=="spectral_component_amounts" else 3)):
+                surface = key.startswith("process_surface_")
+                if product:
+                    valid = len(shape) in (2, 3)
+                elif key == "emulsion_geometry":
+                    valid = len(shape) == 3 and shape[2] == 2
+                elif surface or key == "spectral_emulsion_coverage":
+                    valid = len(shape) == 2
+                else:
+                    valid = len(shape) == 3 and shape[2] == (9 if key == "spectral_component_amounts" else 3)
+                if not valid or min(shape) <= 0:
                     raise ValueError(f"{path}: invalid scan field geometry for {key}: {shape}")
-                if geometry is None:
+                if geometry is None or (product and shape[0] * shape[1] > geometry[0] * geometry[1]):
                     geometry = shape[:2]
-                elif geometry != shape[:2]:
+                elif not (product or surface) and geometry != shape[:2]:
                     raise ValueError(f"{path}: scan fields have inconsistent geometry")
-                count = int(shape[0]) * int(shape[1]) * (1 if coverage_field else int(shape[2]))
+                count = int(shape[0]) * int(shape[1]) * (1 if len(shape) == 2 else int(shape[2]))
                 encoded = count * dtype.itemsize
                 if archive.getinfo(key + ".npy").file_size - stream.tell() != encoded:
                     raise ValueError(f"{path}: truncated or inconsistent NPY size for {key}")
                 resident += count * 4
                 largest_decode = max(largest_decode, encoded + count * 4)
         height, width = geometry
+        if include_relief and not product and "emulsion_geometry" not in selected:
+            pools = [archive.getinfo(k).file_size for k in names
+                     if k.startswith("bath_dye_pool_") and k.endswith(".npy")]
+            if pools:
+                resident += width * height * 4
+                largest_decode = max(largest_decode, max(pools) + width * height * 4)
         return width, height, resident, resident + largest_decode
 
 
@@ -164,17 +187,24 @@ def has_formed_film_rebate(path: Path) -> bool:
 
 def companion_observation_fields(path: Path) -> tuple[bool, str | None]:
     """Read gate presence and recorded polarity once per selected archive revision."""
+    return companion_capture_fields(path)[:2]
+
+
+def companion_capture_fields(path: Path) -> tuple[bool, str | None, bool]:
+    """Read the master's gate, polarity and reflection requirement without its pixels."""
     return _observation_header_cache.get(path, _read_companion_observation_fields)
 
 
-def _read_companion_observation_fields(path: Path) -> tuple[bool, str | None]:
+def _read_companion_observation_fields(path: Path) -> tuple[bool, str | None, bool]:
     from film_foundry.contracts.data_kernel import FORMED_FILM_REBATE_KEY
+    from .media import reflection_only
 
     descriptor = _read_developed_medium_metadata_from_npz(path)
     if not descriptor and path.with_suffix(path.suffix + ".json").is_file():
         # Legacy archives can carry their entire material descriptor in the sidecar.
         _, descriptor, _ = _load_medium_metadata(path)
-    return bool(descriptor.get(FORMED_FILM_REBATE_KEY)), descriptor.get("image_polarity")
+    opaque = reflection_only(descriptor.get("view_mode"), descriptor.get("base_type"))
+    return bool(descriptor.get(FORMED_FILM_REBATE_KEY)), descriptor.get("image_polarity"), opaque
 
 
 def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -204,15 +234,16 @@ def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
     polarity = str(kwargs.get("image_polarity", "")).lower()
     compatible = tuple(kwargs.get("compatible_interpreters", ()))
     if not polarity:
-        if "positive_transparency_scan" in compatible:
+        if "positive_transparency_scan" in compatible or "reflective_scan" in compatible:
             polarity = "positive"
             kwargs["image_polarity"] = polarity
         elif "negative_scan" in compatible:
             polarity = "negative"
             kwargs["image_polarity"] = polarity
     if polarity == "undetermined":
-        if compatible != ("transmission_scan",) or kwargs.get("view_mode") != "transmissive":
-            raise ValueError(f"{path}: undetermined film polarity requires direct transmission")
+        backed = kwargs.get("base_type") == "opaque_reflecting_support" and kwargs.get("view_mode") == "reflective"
+        if compatible != ("transmission_scan",) or (kwargs.get("view_mode") != "transmissive" and not backed):
+            raise ValueError(f"{path}: undetermined film polarity requires a direct density reading")
     elif polarity and polarity not in {"negative", "positive"}:
         raise ValueError(f"{path}: unsupported developed image polarity {polarity!r}")
     if polarity == "positive":
@@ -221,6 +252,10 @@ def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
         kwargs.setdefault("view_mode", "transmissive")
         kwargs.setdefault("base_type", "clear_base")
         kwargs.setdefault("color_system", "positive_dye")
+        if kwargs["view_mode"] == "reflective":
+            # Older layered prints recorded the transparency interpreter for their positive polarity.
+            if not compatible or "positive_transparency_scan" in compatible:
+                kwargs["compatible_interpreters"] = ("reflective_scan",)
         kwargs.setdefault("compatible_interpreters", ("positive_transparency_scan",))
         compatible = tuple(kwargs["compatible_interpreters"])
     elif polarity == "negative":
@@ -231,8 +266,10 @@ def _metadata_kwargs(payload: dict[str, Any], path: Path) -> dict[str, Any]:
         kwargs.setdefault("color_system", "color_negative_dye")
         kwargs.setdefault("compatible_interpreters", ("negative_scan",))
         compatible = tuple(kwargs["compatible_interpreters"])
-    if polarity == "positive" and compatible and "positive_transparency_scan" not in compatible:
-        raise ValueError(f"{path} 的正片 metadata 没有兼容的 positive_transparency_scan 解释器。")
+    if polarity == "positive" and compatible:
+        expected = "reflective_scan" if kwargs["view_mode"] == "reflective" else "positive_transparency_scan"
+        if expected not in compatible:
+            raise ValueError(f"{path} 的正片 metadata 没有兼容的 {expected} 解释器。")
     if polarity == "negative" and compatible and "negative_scan" not in compatible:
         raise ValueError(f"{path} 的负片 metadata 没有兼容的 negative_scan 解释器。")
     return kwargs
@@ -399,6 +436,8 @@ def load_developed_negative_npz(
         process_surface=load_surface_fields(data,metadata)
         from .film_process.dye_archive import read as read_dyes
         bath_dyes = read_dyes(data, metadata, load=True)
+        from .emulsion_geometry import read_geometry
+        geometry = read_geometry(data, metadata)
         from .film_process.masking import read as read_mask
         colored_coupler_amounts = read_mask(data, metadata, load=True)
         non_imaging_pools = _archived_non_imaging(data, metadata, load=True)
@@ -417,6 +456,7 @@ def load_developed_negative_npz(
         process_surface=process_surface,
         non_imaging_pools=non_imaging_pools,
         bath_dyes=bath_dyes,
+        emulsion_geometry=geometry,
         colored_coupler_amounts=colored_coupler_amounts,
         density_grain=density_grain,
         optical_density_rgb=optical_density_rgb,
@@ -449,7 +489,8 @@ def load_developed_medium_for_scan(
     path: str | Path,
     *,
     allow_legacy_pickle: bool | None = None,
-    include_process_surface: bool = False,
+    include_process_surface: bool | None = False,
+    include_relief: bool = False,
 ) -> DevelopedNegative:
     """Load the smallest exact medium representation required by a scanner.
 
@@ -459,7 +500,7 @@ def load_developed_medium_for_scan(
     to :func:`load_developed_negative_npz`, preserving the complete legacy
     reconstruction path. No saved data or scan formula is changed.
     ``include_process_surface`` additionally loads the small frozen surface
-    fields for reflection observers; ordinary scanners leave them compressed.
+    fields for reflection observers. None selects only registered silver optics.
     """
     path = Path(path)
     if not path.is_file() or path.stat().st_size <= 0:
@@ -500,10 +541,18 @@ def load_developed_medium_for_scan(
                 surface_header=surface_archive_header(data,metadata)
                 from .film_process.dye_archive import read as read_dyes
                 read_dyes(data, metadata, load=False)
+                relief_dye_load = None
+                from .emulsion_geometry import read_geometry
+                geometry = read_geometry(data, metadata)
+                if include_relief and geometry is None:
+                    from .film_relief import read_dye_load
+                    relief_dye_load = read_dye_load(data, metadata, optical_density_rgb.shape[:2])
                 from .film_process.masking import read as read_mask
                 read_mask(data, metadata, load=False)
                 _archived_non_imaging(data, metadata, load=False)
-                if include_process_surface:
+                from .film_surface_optics import MODEL as silver_model
+                if include_process_surface or (include_process_surface is None and
+                                                (surface_header or {}).get("observation") == silver_model):
                     from film_foundry.core.process_operations import load_surface_fields
                     process_surface=load_surface_fields(data,metadata)
                 else:process_surface=None
@@ -538,4 +587,6 @@ def load_developed_medium_for_scan(
         metadata=metadata,
         spectral_medium=spectral_medium,
         process_surface=process_surface,
+        relief_dye_load=relief_dye_load,
+        emulsion_geometry=geometry,
     )

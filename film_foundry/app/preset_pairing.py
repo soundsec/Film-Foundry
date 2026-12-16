@@ -8,11 +8,20 @@ PAIRS={
     'color_reversal_soft':'positive_transparency_bright',
 }
 
+def neutral_material_scanner(contract):
+    if contract['image_polarity'] == 'positive':
+        return 'paper_reflection_scan' if contract['view_mode'] == 'reflective' else 'positive_transparency_scan'
+    return 'neutral_scan'
+
+
 def recommended_scanner(material_key,config):
     from film_foundry.core.media import developed_medium_contract
     from film_foundry.app.workflow import material_polarity_category,material_color_category
-    polarity=developed_medium_contract(config)['image_polarity']
+    contract = developed_medium_contract(config)
+    polarity=contract['image_polarity']
     monochrome=material_color_category(config)=='monochrome'
+    if contract['view_mode'] == 'reflective' and polarity == 'positive':
+        return neutral_material_scanner(contract)
     if polarity!=material_polarity_category(config):
         return 'positive_transparency_scan' if polarity=='positive' else 'bw_neutral_scan' if monochrome else 'neutral_scan'
     if material_key in PAIRS:return PAIRS[material_key]

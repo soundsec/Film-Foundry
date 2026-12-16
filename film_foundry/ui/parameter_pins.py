@@ -343,6 +343,9 @@ class CommonControls(QtWidgets.QGroupBox):
               'scanner.scan_normalize_strength': 'scan_strength',
               'scanner.scan_saturation': 'saturation',
               'scanner.transmission_light_ev': 'light_table_ev',
+              'scanner.reflection_light_ev': 'reflection_light_ev',
+              'scanner.reflection_light_temperature_k': 'reflection_light_temperature_k',
+              'scanner.sensor_gain_ev': 'sensor_gain_ev',
               'scanner.transmission_light_temperature_k': 'light_table_temperature',
               'seed_strategy': 'seed_strategy'}
 

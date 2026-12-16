@@ -8,15 +8,18 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
 
 import numpy as np
 
 from film_foundry.core.electronic_negative import scanner_raw_export_border_width
 from film_foundry.core.scanner import (
+    is_transmission_capture,
     negative_total_density_rgb,
-    transmission_illuminant_rgb,
+    medium_scan_illuminant, scan_capture_model,
 )
+from film_foundry.core.scan_lighting import reflected_density, reflection_paths, surface_return
+from film_foundry.core import scan_slab
+from film_foundry.core.scan_perforations import aperture_fraction
 from film_foundry.core.spectral_optics import spectral_observation_density
 from film_foundry.core.states import DevelopedNegative
 from film_foundry.model.config import DarkroomConfig
@@ -109,19 +112,13 @@ def _clear_base_scanner_sample(
     from film_foundry.core import engine as _host
     capture_optical_density = _host.capture_optical_density
     _clear_base_optical_density_rgb = _host._clear_base_optical_density_rgb
-    if config.scanner.spectral_observation_profile is not None:
-        clear_density = spectral_observation_density(
-            None if medium is None else medium.spectral_medium,
-            config.scanner.spectral_observation_profile, clear_base=True,
-        )
-    else:
-        clear_density = _clear_base_optical_density_rgb(config, medium).reshape(1, 1, 3)
+    clear_density = _clear_base_optical_density_rgb(config, medium).reshape(1, 1, 3)
     return capture_optical_density(
         clear_density,
         config.scanner,
         # A nominal-exposure reference removes support density, without also
         # dividing away the user's lamp exposure change.
-        illuminant_rgb=transmission_illuminant_rgb(replace(config.scanner, transmission_light_ev=0.0)),
+        illuminant_rgb=medium_scan_illuminant(config.scanner, medium, nominal=True),
     ).reshape(1, 1, 3)
 
 
@@ -129,20 +126,66 @@ def _clear_base_optical_density_rgb(
     config: DarkroomConfig,
     medium: DevelopedNegative | None = None,
 ) -> np.ndarray:
+    model = scan_capture_model(config.scanner, medium)
     if config.scanner.spectral_observation_profile is not None:
-        return spectral_observation_density(None if medium is None else medium.spectral_medium,
-            config.scanner.spectral_observation_profile, clear_base=True).reshape(3)
+        return _spectral_density(medium, config.scanner, model, clear_base=True).reshape(3)
     if medium is not None and medium.clear_base_optical_density_rgb is not None:
-        return np.asarray(
-            medium.clear_base_optical_density_rgb,
-            dtype=np.float32,
-        ).reshape(3)
-    clear_layer_density = np.asarray(config.film.density_min, dtype=np.float32).reshape(
-        1,
-        1,
-        3,
-    )
-    return negative_total_density_rgb(clear_layer_density, config.film).reshape(3)
+        base = np.asarray(medium.clear_base_optical_density_rgb, dtype=np.float32).reshape(3)
+    else:
+        layers = np.asarray(config.film.density_min, dtype=np.float32).reshape(1, 1, 3)
+        base = negative_total_density_rgb(layers, config.film).reshape(3)
+    return _observe_density(base, medium, config.scanner, model)
+
+
+def _surface_port(density, medium, scanner, slab, *, picture, row_slice):
+    if slab.backing is None or not scanner.emulsion_relief:
+        return density
+    from .film_relief import combine_density, scanner_relief
+    relief = scanner_relief(scanner)
+    front = relief.surface(medium, slab, row_slice) if picture else relief.flat(slab)
+    return combine_density(density, front)
+
+
+def _observe_density(density, medium, scanner, model, *, picture=False, row_slice=None):
+    if scanner is not None and scanner.reflection_lighting == "free" and not is_transmission_capture(model):
+        from .reflection_rig import scan_return
+        support = (medium.metadata.get("film_process_model") or {}).get("support_reflectance_rgb") if medium else None
+        result = scan_return(density, scanner, backed=model != "normal_reflection_capture_v1",
+                             medium=medium if picture else None, row_slice=row_slice, support=support)
+        return -np.log10(np.maximum(result, np.float32(1e-35)))
+    if model in (scan_slab.TRANSMISSION, scan_slab.REFLECTION):
+        slab = scan_slab.slab_for(scanner, reflected=model == scan_slab.REFLECTION)
+        observed = slab.effective_density(density, aperture_fraction(medium, row_slice) if picture else None)
+        return _surface_port(observed, medium, scanner, slab, picture=picture, row_slice=row_slice)
+    if model in ("white_backed_reflection_v1", "silver_surface_backed_reflection_v1"):
+        return reflected_density(density, scanner, backed=True)
+    if model == "normal_reflection_capture_v1":
+        process = medium.metadata.get("film_process_model") or {}
+        return reflected_density(density, scanner, backed=False, support=process.get("support_reflectance_rgb"))
+    return density
+
+
+def _spectral_density(medium, scanner, model, **kwargs):
+    spectral = None if medium is None else medium.spectral_medium
+    profile = scanner.spectral_observation_profile
+    if scanner.reflection_lighting == "free" and model in (scan_slab.REFLECTION, "white_backed_reflection_v1"):
+        from .reflection_rig import spectral_density
+        return spectral_density(medium, scanner, **kwargs)
+    if model in (scan_slab.TRANSMISSION, scan_slab.REFLECTION):
+        slab = scan_slab.slab_for(scanner, reflected=model == scan_slab.REFLECTION)
+        aperture = None if kwargs.get("clear_base") else aperture_fraction(medium, kwargs.get("row_slice"))
+        observed = spectral_observation_density(spectral, profile, slab=slab, aperture=aperture, **kwargs)
+        # An achromatic dielectric surface commutes with normalized observer integration.
+        return _surface_port(observed, medium, scanner, slab, picture=not kwargs.get("clear_base"),
+                             row_slice=kwargs.get("row_slice"))
+    if model == "white_backed_reflection_v1":
+        from .spectral_optics import capture_spectral_medium
+        response = sum(weight * capture_spectral_medium(spectral, profile, passes=length, **kwargs)
+                       for length, weight in reflection_paths(scanner))
+        return -np.log10(np.maximum(response, np.float32(1e-35)))
+    density = spectral_observation_density(spectral, profile, **kwargs)
+    return _observe_density(density, medium, scanner, model, picture=not kwargs.get("clear_base"),
+                            row_slice=kwargs.get("row_slice"))
 
 
 def _optical_density_with_optional_reference_border(
@@ -221,6 +264,9 @@ def _config_from_developed_medium_identity(negative: DevelopedNegative) -> Darkr
     if interpreters == ("transmission_scan",):
         _align_interpreter_to_medium(config, negative)
         return config
+    if "reflective_scan" in interpreters:
+        _align_interpreter_to_medium(config, negative)
+        return config
     if "positive_transparency_scan" in interpreters or (
         str(getattr(negative, "image_polarity", "")) == "positive"
         and str(getattr(negative, "view_mode", "")) == "transmissive"
@@ -247,15 +293,35 @@ def _medium_optical_density_rgb(
     scanner=None,
 ) -> np.ndarray:
     """Return authoritative RGB density, falling back to the portable CMY master."""
+    model = scan_capture_model(scanner, medium) if scanner is not None else None
+    if model == "silver_surface_backed_reflection_v1":
+        from .film_surface_optics import observe_surface
+        # Unit illumination here. Lamp colour, response and sensor clipping
+        # still belong to the shared density capture path, including in tiles.
+        if scanner.reflection_lighting == "free":
+            from .reflection_rig import silver_return
+            from .scanner import reflection_light_parameters
+            ratio = silver_return(medium, scanner.reflection_lights, reflection_light_parameters(scanner, backed=True)[1],
+                                  scanner.reflection_view_angle, row_slice=row_slice, white_backing=True)
+        else:
+            ratio = surface_return(scanner, lambda view: observe_surface(
+                medium, view, row_slice=row_slice, white_backing=True))
+        np.maximum(ratio, np.finfo(np.float32).tiny, out=ratio)
+        np.log10(ratio, out=ratio)
+        return np.negative(ratio, out=ratio)
     if scanner is not None and scanner.spectral_observation_profile is not None:
+        if model != "transmission_illuminant_sensor_v2":
+            return _spectral_density(medium, scanner, model, row_slice=row_slice)
         from .observation_reuse import observe_density
         return observe_density(medium.spectral_medium, scanner.spectral_observation_profile,
                                row_slice, spectral_observation_density)
     if medium.optical_density_rgb is not None:
         optical = np.asarray(medium.optical_density_rgb, dtype=np.float32)
-        return optical if row_slice is None else optical[row_slice]
-    density = medium.density_grain if row_slice is None else medium.density_grain[row_slice]
-    return negative_total_density_rgb(density, film)
+        optical = optical if row_slice is None else optical[row_slice]
+    else:
+        density = medium.density_grain if row_slice is None else medium.density_grain[row_slice]
+        optical = negative_total_density_rgb(density, film)
+    return _observe_density(optical, medium, scanner, model, picture=True, row_slice=row_slice)
 
 
 def _resolve_scan_interpretation_config(
@@ -308,10 +374,10 @@ def _align_interpreter_to_medium(config: DarkroomConfig, medium: DevelopedNegati
         config.scanner.output_polarity = "same_as_input"
         config.scanner.target_medium_process = "transmissive"
         config.scanner.scan_method = "direct_transmission"
-    elif key == "positive_transparency_scan":
+    elif key in ("positive_transparency_scan", "reflective_scan"):
         config.scanner.remove_base_mask = False
         config.scanner.invert_transmission = False
-        config.scanner.scan_method = "positive_transparency"
+        config.scanner.scan_method = "reflection" if medium.view_mode == "reflective" else "positive_transparency"
     elif key == "negative_scan":
         config.scanner.remove_base_mask = True
         config.scanner.invert_transmission = True

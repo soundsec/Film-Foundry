@@ -16,6 +16,18 @@ from film_foundry.core.latent_io import LATENT_JSON_KEY, LATENT_KIND, LATENT_STA
 
 def _metadata(path):
     with np.load(path, allow_pickle=False) as archive:
+        if 'manifest' in archive.files:
+            manifest = strict_json_loads(str(archive['manifest'].item()))
+            if not isinstance(manifest, dict):
+                raise ValueError('Invalid material manifest')
+            if manifest.get('kind') == 'products':
+                info = {'kind': 'products', 'bodies': manifest['bodies']}
+                if 'artwork_frame_mm' in manifest:
+                    from film_foundry.contracts.roll_coating import sheet_artwork, vector
+                    definition = strict_json_loads(manifest["provenance_json"])["material"]
+                    info["artwork"] = sheet_artwork(definition.get("artwork"))
+                    info["artwork_frame_mm"] = vector(manifest["artwork_frame_mm"], 2, 1.e-6, 1000., "frame")
+                return info
         key = LATENT_JSON_KEY if LATENT_JSON_KEY in archive.files else 'developed_medium_metadata'
         if key not in archive.files:return {}
         value = strict_json_loads(str(archive[key].item()))
@@ -31,6 +43,47 @@ def available_latent(path):
         value = _metadata(path)
         return value.get('kind') == LATENT_KIND and value.get('stage') == LATENT_STAGE and not value.get('consumed', False)
     except (ValueError, OSError, KeyError, zipfile.BadZipFile):return False
+
+
+def raw_scan_source(path):
+    """Return the file's physical role and the polarity actually recorded with it."""
+    from film_foundry.core.sidecar import load_scanner_raw_sidecar, raw_source_polarity, transmission_raw_source_kind
+    from film_foundry.app.workflow import is_scanner_raw_tiff
+    path = Path(path)
+    if not is_scanner_raw_tiff(path) or not path.is_file():
+        return None
+    sidecar = load_scanner_raw_sidecar(path) or {}
+    kind = transmission_raw_source_kind(path, sidecar)
+    polarity = (sidecar.get("developed_medium") or {}).get("image_polarity")
+    return kind, raw_source_polarity(kind, polarity)
+
+
+def initial_scan_settings(path, metadata):
+    """Choose an initial display for a newly opened archive, never a saved scan version."""
+    from film_foundry.core.media import reflection_only
+    from film_foundry.core.sidecar import load_scanner_raw_sidecar, raw_source_polarity, transmission_raw_source_kind
+    from film_foundry.app.workflow import is_scanner_raw_tiff
+    path = Path(path)
+    if is_scanner_raw_tiff(path):
+        sidecar = load_scanner_raw_sidecar(path) or {}
+        metadata = sidecar.get('developed_medium') or {}
+        fallback = raw_source_polarity(transmission_raw_source_kind(path, sidecar))
+    elif path.suffix.lower() == '.npz':
+        fallback = 'positive' if path.name.lower().endswith('.darkroom_positive.npz') else 'negative'
+    else:
+        return None
+    if metadata.get('bodies'):
+        return None
+    polarity = metadata.get('image_polarity')
+    if not polarity and set(metadata.get('compatible_interpreters', ())) & {'positive_transparency_scan', 'reflective_scan'}:
+        polarity = 'positive'
+    negative = (polarity or fallback) == 'negative'
+    if negative:
+        preset = 'bw_neutral_scan' if metadata.get('color_system') in ('silver_bw', 'monochrome_dye', 'silver_on_color_material') else 'neutral_scan'
+    else:
+        opaque = reflection_only(metadata.get('view_mode'), metadata.get('base_type'))
+        preset = 'paper_reflection_scan' if opaque else 'positive_transparency_scan'
+    return preset, negative
 
 
 def _reference(value, parent):
@@ -49,6 +102,8 @@ def film_task_context(path, catalog=None):
     sidecar_path = path.with_suffix(path.suffix + '.json')
     sidecar = strict_json_load(sidecar_path) if sidecar_path.is_file() else {}
     if not isinstance(sidecar, dict):raise ValueError('Invalid film sidecar')
+    if not metadata and isinstance(sidecar.get('developed_medium'), dict):
+        metadata = sidecar['developed_medium']
     record = None; stack_id = None; parents = []
     if catalog is not None:
         for stack in catalog.results:
@@ -150,7 +205,17 @@ def scan_version_context(path, catalog=None):
         medium = parents[0]
         if not medium.is_file():return dict(context, problem='missing_medium')
         from film_foundry.app.catalog_assets import inspect_archive
-        if medium.suffix.lower() != '.npz' or inspect_archive(medium).get('kind') != 'medium':
+        if medium.suffix.lower() != '.npz':
+            return dict(context, problem='unsupported_source')
+        archive = inspect_archive(medium)
+        if archive['kind'] == 'material':
+            metadata = value.get('scan_metadata')
+            capture = metadata.get('material_capture') if isinstance(metadata, dict) else None
+            matches = [body for body in archive['bodies'] if body['role'] == config['scanner'].get('material_role')]
+            if (not isinstance(capture, dict) or archive['group_id'] != capture.get('group_id') or len(matches) != 1
+                    or matches[0]['body_id'] != capture.get('body_id')):
+                return dict(context, problem='unsupported_source')
+        elif archive['kind'] != 'medium':
             return dict(context, problem='unsupported_source')
         return dict(context, medium=str(medium), config=deepcopy(config))
     except (ValueError, TypeError, OSError, KeyError, zipfile.BadZipFile) as exc:

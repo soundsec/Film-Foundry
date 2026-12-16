@@ -363,6 +363,10 @@ def export_plate_set(
     paths["postprocess_density_delta_layer"] = legacy_delta_path
     del density_delta
 
+    # A reopened archive can contain the finished density but no exposure-stage images.
+    if not after_mtf.size or not after_halation.size:
+        return paths
+
     # Preview and fixed-scale plates are two interpretations of the same
     # halation luma map; compute the full-frame RGB difference only once.
     halation_luma = _halation_luma(after_mtf, after_halation)
@@ -427,6 +431,8 @@ def export_layer_pack(
         medium_arrays.update(archive_fields(negative))
         from .film_process.dye_archive import archive_fields as dye_archive_fields
         medium_arrays.update(dye_archive_fields(negative))
+        if negative.emulsion_geometry is not None:
+            medium_arrays["emulsion_geometry"] = negative.emulsion_geometry
         from .film_process.masking import archive_fields as mask_archive_fields
         medium_arrays.update(mask_archive_fields(negative))
         if negative.process_surface is not None:
@@ -447,27 +453,28 @@ def export_layer_pack(
     if source_negative_path is not None and Path(source_negative_path).exists():
         paths["source_negative_npz"] = str(source_negative_path)
     if scanner_raw_path is not None and Path(scanner_raw_path).exists():
-        copied = output_dir / ("light_table_raw_linear_16bit.tiff" if is_positive else "scanner_raw_linear_16bit.tiff")
+        raw_kind = "light_table_raw_linear_16bit" if is_positive else "scanner_raw_linear_16bit"
+        if negative.view_mode == "reflective":
+            raw_kind = "reflection_raw_linear_16bit"
+        copied = output_dir / (raw_kind + ".tiff")
         atomic_copy2(scanner_raw_path, copied)
-        paths["light_table_raw_linear_16bit" if is_positive else "scanner_raw_linear_16bit"] = str(copied)
+        paths[raw_kind] = str(copied)
     if orange_preview_path is not None and Path(orange_preview_path).exists():
         copied = output_dir / ("positive_visual.png" if is_positive else "negative_visual_orange_base.png")
         atomic_copy2(orange_preview_path, copied)
         paths["positive_visual" if is_positive else "negative_visual_orange_base"] = str(copied)
 
-    paths.update(export_transparent_plate_set(
-        negative.density_grain,
-        film,
-        output_dir,
-        polarity=resolved_polarity,
-        optical_density_rgb=getattr(negative, "optical_density_rgb", None),
-        clear_base_optical_density_rgb=getattr(
-            negative,
-            "clear_base_optical_density_rgb",
-            None,
-        ),
-        _transactional=False,
-    ))
+    if negative.view_mode == "reflective":
+        path = output_dir / "reflection_linear_16bit.tiff"
+        save_linear_rgb_tiff(np.power(10., -negative.optical_density_rgb), path)
+        paths["reflection_linear_16bit"] = str(path)
+    else:
+        paths.update(export_transparent_plate_set(
+            negative.density_grain, film, output_dir, polarity=resolved_polarity,
+            optical_density_rgb=getattr(negative, "optical_density_rgb", None),
+            clear_base_optical_density_rgb=getattr(negative, "clear_base_optical_density_rgb", None),
+            _transactional=False,
+        ))
     paths.update(
         export_plate_set(
             negative.density_cmy,
@@ -510,6 +517,7 @@ def scanner_raw_with_clear_border(
     optical_density_rgb: np.ndarray | None = None,
     clear_base_optical_density_rgb: np.ndarray | tuple[float, float, float] | None = None,
     workers: int = 1,
+    meter=None,
 ) -> np.ndarray:
     """生成带未曝光片基边框的 scanner raw 负片图像。"""
     if optical_density_rgb is None:
@@ -519,14 +527,24 @@ def scanner_raw_with_clear_border(
         density = np.asarray(optical_density_rgb, dtype=np.float32)
         illuminant = transmission_illuminant_rgb(scanner)
         if reference_execution_enabled():
-            scanner_raw = capture_optical_density(density, scanner, illuminant_rgb=illuminant)
+            scanner_raw = capture_optical_density(density, scanner, illuminant_rgb=illuminant, meter=meter)
         else:
             from .material_parallel import run_rows
+            from .scan_sensor import neighbourhood
             scanner_raw = np.empty_like(density)
             def capture_rows(start, stop):
                 target = scanner_raw[start:stop]
-                captured = capture_optical_density(density[start:stop], scanner,
-                                                   illuminant_rgb=illuminant, _out=target)
+                if scanner.stray_light_fraction:
+                    rows, keep = neighbourhood(scanner, start, stop, density.shape[0])
+                    captured = capture_optical_density(density[rows], scanner,
+                                                       illuminant_rgb=illuminant, encode_device=False)[keep]
+                    if meter is not None:
+                        meter.observe(captured)
+                    from .scanner import apply_scanner_device_response_rgb
+                    captured = apply_scanner_device_response_rgb(captured, scanner, consume_input=True)
+                else:
+                    captured = capture_optical_density(density[start:stop], scanner,
+                                                       illuminant_rgb=illuminant, _out=target, meter=meter)
                 if not np.shares_memory(captured, target):
                     target[...] = captured
             run_rows(*density.shape[:2], capture_rows, chunk_pixels=256*density.shape[1], workers=workers)

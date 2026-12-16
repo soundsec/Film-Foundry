@@ -60,7 +60,7 @@ def load_recipe_file(path: Path, *, repairs=None):
     from film_foundry.app.preset_validation import checked_config, full_settings, text_file
     from film_foundry.contracts.json_text import strict_json_loads
     text = text_file(path).strip()
-    if text.startswith(("FFC2:", "FFS1:")):
+    if text.startswith(("FFC2:", "FFS1:", "FFS2:")):
         if repairs is None:
             return config_from_share_code(text)
         from film_foundry.contracts.config_share import decode_config_share

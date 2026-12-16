@@ -4,7 +4,7 @@ import numpy as np
 from film_foundry.contracts.data_kernel import FORMED_FILM_REBATE_KEY, FORMED_FILM_REBATE_MODEL
 from film_foundry.core.formed_film_border import aperture_coverage
 from film_foundry.core.color import linear_to_srgb
-from film_foundry.core.scanner import capture_optical_density, transmission_illuminant_rgb
+from film_foundry.core.scanner import capture_optical_density, medium_scan_illuminant
 
 
 def _legacy_windows(medium, record, width, height, rebate):
@@ -31,32 +31,23 @@ def _legacy_windows(medium, record, width, height, rebate):
     return windows
 
 
-def show_open_gate(output, medium, scanner):
-    """Composite only the aperture footprint before output crop/straightening."""
-    # In an inverted scan the stored zero-density aperture has already gone
-    # through the same base balance, inversion and print curve as the picture.
-    if medium is None or scanner.invert_transmission:
-        return output
+def _apertures(medium):
     record = medium.metadata.get(FORMED_FILM_REBATE_KEY) or medium.metadata.get(
         "developed_medium", {}).get(FORMED_FILM_REBATE_KEY)
     if not record or record.get("model") != FORMED_FILM_REBATE_MODEL or not record.get("holes_per_row"):
-        return output
+        return
     height, width = medium.frame_shape[:2]
     rebate = record["rebate_rows"]
     vertical = record.get("transport_axis") == "vertical"
-    if (width if vertical else height) != 2*rebate + record["image_height"]:
-        return output
+    if (width if vertical else height) != rebate + record.get("rebate_bottom_rows", rebate) + record["image_height"]:
+        return
     windows = record.get("perforation_windows_v1")
     shift = record.get("perforation_shift_frames", record.get("loading", {}).get("offset_frames", 0.))
     if windows is None:
         windows = _legacy_windows(medium, record, width, height, rebate)
         if "config" not in record:
             shift = 0.  # measured in the already registered optical master
-    lamp = linear_to_srgb(capture_optical_density(np.zeros((1, 1, 3), np.float32),
-                          scanner, illuminant_rgb=transmission_illuminant_rgb(scanner)))[0, 0]
-    dy, dx = (output.shape[0]-height)//2, (output.shape[1]-width)//2
     phone = "config" not in record
-    film_output = output[dy:dy+height, dx:dx+width]
     for left, top, right, bottom in windows:
         for wrap in (-1, 0, 1):
             dx, dy = (0, shift+wrap) if vertical else (shift+wrap, 0)
@@ -65,7 +56,45 @@ def show_open_gate(output, medium, scanner):
             footprint = aperture_coverage((x0, y0, x1, y1), width, height,
                                           rounding=.20 if phone else .18, hard_edges=phone)
             if footprint is not None:
-                ys, xs, alpha = footprint
-                region = film_output[ys, xs]
-                region += (lamp-region)*alpha[..., None]
+                yield footprint
+
+
+def aperture_fraction(medium, row_slice):
+    """Open area in the requested tile. A hole has no dielectric interfaces."""
+    height, width = medium.frame_shape[:2]
+    first, stop, step = (row_slice or slice(None)).indices(height)
+    result = None
+    for ys, xs, alpha in _apertures(medium):
+        if step != 1:
+            raise ValueError("Slab apertures require contiguous scan rows")
+        top, bottom = max(ys.start, first), min(ys.stop, stop)
+        if bottom <= top:
+            continue
+        if result is None:
+            result = np.zeros((stop-first, width), np.float32)
+        region = result[top-first:bottom-first, xs]
+        np.maximum(region, alpha[top-ys.start:bottom-ys.start], out=region)
+    return result
+
+
+def show_open_gate(output, medium, scanner):
+    """Legacy display overlay. The slab path observes apertures before the sensor."""
+    if medium is None or scanner.invert_transmission or scanner.film_optics != "effective":
+        return output
+    if scanner.capture_geometry == "reflection" and scanner.reflection_lighting == "free":
+        return output  # The spatial lamp field has already been captured at each aperture.
+    lamp = None
+    for ys, xs, alpha in _apertures(medium):
+        if lamp is None:
+            gate = np.zeros((1, 1, 3), np.float32)
+            if scanner.capture_geometry == "reflection":
+                from .scan_lighting import reflected_density
+                gate = reflected_density(gate, scanner, backed=True)
+            lamp = linear_to_srgb(capture_optical_density(gate, scanner,
+                                  illuminant_rgb=medium_scan_illuminant(scanner, medium)))[0, 0]
+            height, width = medium.frame_shape[:2]
+            dy, dx = (output.shape[0]-height)//2, (output.shape[1]-width)//2
+            film_output = output[dy:dy+height, dx:dx+width]
+        region = film_output[ys, xs]
+        region += (lamp-region)*alpha[..., None]
     return output

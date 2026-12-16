@@ -1,6 +1,7 @@
 {
   "film": {
     "name": "Phoenix II — D55 visual study",
+    "base_density_role": "support_only",
     "process_response": null,
     "carbon_backing": null,
     "coating_stack": {

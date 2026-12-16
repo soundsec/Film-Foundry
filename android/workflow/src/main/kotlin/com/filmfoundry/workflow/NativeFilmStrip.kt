@@ -44,7 +44,9 @@ internal class NativeFilmStrip private constructor(val plate: FormedFilmBorder, 
     fun finish(master: OpticalMaster,start: Int) = plate.finishNative(master,start,mode)
 
     fun exposureRecipe(recipe: Map<String,Any?>, width: Int, height: Int) =
-        plate.fullStripRecipe(RearExposure.frontRecipe(recipe),width,height)
+        plate.fullStripRecipe(RearExposure.frontRecipe(recipe),width,height).let { front ->
+            if (rear == null) front else front + ("phone_native_rear" to true)
+        }
 
     fun expose(kernel: ReducedKernel,input: RgbVolume,recipe: Map<String,Any?>): LatentState {
         val rows = source(workingRgbRows(input.width,input.height) { y,n ->
@@ -59,7 +61,7 @@ internal class NativeFilmStrip private constructor(val plate: FormedFilmBorder, 
             val config = recipe["film_border"] as? Map<*,*> ?: return null
             if(config["enabled"]!=true || config["formation_mode"] !in listOf("native","sprocket_panorama")) return null
             val plate=FormedFilmBorder.prepare(kernel,recipe,width,height,capture,formed) ?: return null
-            val snapshot=FormedFilmBorder.exposureSnapshot(recipe,plate.layout)
+            val snapshot=FormedFilmBorder.exposureSnapshot(recipe,plate.layout,capture)
             val ev=((recipe["look"] as? Map<*,*>)?.get("exposure_ev") as? Number)?.toDouble() ?: 0.0
             return NativeFilmStrip(plate,snapshot,2.0.pow(ev).toFloat(),if (formed) null else RearExposure.from(recipe,width,height))
         }

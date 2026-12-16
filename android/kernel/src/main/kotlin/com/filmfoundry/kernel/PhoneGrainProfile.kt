@@ -1,6 +1,7 @@
 package com.filmfoundry.kernel
 
 import com.filmfoundry.interchange.PhoneGrainModels
+import com.filmfoundry.interchange.PhoneFormationProfile
 
 /** Freeze the new multiscale grain definition at exposure; old latents have no such profile. */
 internal object PhoneGrainProfile {
@@ -24,8 +25,12 @@ internal object PhoneGrainProfile {
         val strength=if(recipe["enable_grain"] == false) 0f else number(film["grain_strength"],.025f,0f,.25f)*number(look["grain_multiplier"],1f,0f,4f)
         val model=recipe[PhoneGrainModels.EXPOSURE_OPTION] ?: MODEL
         require(model in listOf(MODEL,PREVIOUS_MODEL,PhoneGrainModels.LAYERED)) { "Unknown phone grain implementation" }
+        val sigma = if(recipe[PhoneFormationProfile.OPTION]==PhoneFormationProfile.LIGHTWEIGHT)
+            (film["granularity_sigma"] as? List<*>)?.also { require(it.size==3) }
+                ?.map { number(it,0f,0f,1f) } else null
         return mapOf("model" to model,"grain_strength" to strength,
             "scales" to parsed,"weights" to energy,"size_multiplier" to number(look["grain_size_multiplier"],1f,.1f,8f),
-            "midtone_mu" to number(film["grain_midtone_mu"],.48f,0f,1f),"midtone_sigma" to number(film["grain_midtone_sigma"],.22f,.01f,1f))
+            "midtone_mu" to number(film["grain_midtone_mu"],.48f,0f,1f),"midtone_sigma" to number(film["grain_midtone_sigma"],.22f,.01f,1f)) +
+            (if (sigma==null) emptyMap() else mapOf("granularity_sigma" to sigma))
     }
 }

@@ -3,7 +3,8 @@ from dataclasses import fields, is_dataclass
 from functools import lru_cache
 from math import isfinite
 from pathlib import Path
-from typing import get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import Union, get_args, get_origin, get_type_hints
 
 from film_foundry.model.config import DarkroomConfig
 
@@ -37,12 +38,19 @@ def field_types(cls):
 
 
 def check_value(value, hint, path):
-    args = get_args(hint)
-    if type(None) in args:
-        if value is None:
-            return
-        hint = next(t for t in args if t is not type(None))
     origin, args = get_origin(hint), get_args(hint)
+    if origin in (UnionType, Union):
+        if value is None and type(None) in args:
+            return
+        choices = [t for t in args if t is not type(None)]
+        if len(choices) == 1:
+            return check_value(value, choices[0], path)
+        for choice in choices:
+            try:
+                return check_value(value, choice, path)
+            except ValueError:
+                continue
+        raise ValueError(f'{path} 字段类型或数值无效 / Invalid type or value')
     if hint is float:
         try:
             valid = type(value) in (float, int) and isfinite(value)
@@ -92,8 +100,35 @@ def migrate_look_fields(data):
             look.setdefault(canonical, value)
     return data
 
-def required_fields(key, names, complete):
+
+# 0.5.2 room/settings files carry no application version. A complete
+# scanner or chemistry section predates the group or must contain it all.
+_AFTER_052 = {
+    'chemistry': {'form_emulsion_geometry', 'emulsion_dry_s'},
+    'scanner': {
+        'scan_fixed_range', 'base_reference_space', 'capture_geometry',
+        'reflection_light_angle', 'reflection_view_angle', 'reflection_lighting',
+        'reflection_light_ev', 'reflection_light_temperature_k', 'sensor_gain_ev',
+        'material_role', 'stray_light_fraction', 'stray_light_radius_px', 'dark_signal',
+        'readout_bits', 'film_optics', 'slab_refractive_index', 'slab_backing_reflectance',
+        'transmission_cone_deg', 'slab_quadrature_order', 'emulsion_relief',
+        'relief_height_um', 'relief_roughness', 'relief_azimuth_deg', 'reflection_lights',
+    },
+}
+
+
+def legacy_fields(key, section):
+    if key == 'film_border':
+        # Border options were introduced independently. Frame metadata is
+        # bound by the destination, never reconstructed from preset defaults.
+        return {'edge_design', 'film_size_mm', 'edge_optics', 'imprint_optics'} - section.keys()
+    added = _AFTER_052.get(key)
+    return added if added and added.isdisjoint(section) else set()
+
+
+def required_fields(key, names, complete, section):
     required = set(names)
+    required -= legacy_fields(key, section)
     if key == 'chemistry':
         if complete == 'room':
             required.discard('light_leak_mask_path')
@@ -101,11 +136,13 @@ def required_fields(key, names, complete):
             required.discard('legacy_optical_artifacts')
     # Complete 0.5.1 files predate these optional material and bath fields.
     if key == 'film':
-        required -= {'base_density_role', 'halide_pattern', 'optical_evidence',
+        required -= {'base_density_role', 'halide_pattern', 'optical_evidence', 'relief_response',
                      'reaction_profile', 'recommended_develop_preset', 'recommended_ei',
                      'stored_speed_remaining'}
     elif key == 'chemistry':
         required -= {'plating_silver_mg_l', 'plating_reducer_mmol_l', 'coating_program'}
+    elif key == 'film_border':
+        required.discard('frame_data')
     return required
 
 
@@ -135,7 +172,7 @@ def checked_config(data, *, complete=None):
         if not isinstance(raw, dict):
             raise ValueError(f'{path} 需要对象 / Expected an object')
         if complete:
-            object_fields(raw, path, names, required_fields(key, names, complete))
+            object_fields(raw, path, names, required_fields(key, names, complete, raw))
         # Legacy sparse aliases are migrated by from_dict; it rejects unknown
         # constructor fields after migration. Do not invent a second alias list.
         for name in raw.keys() & names.keys():
@@ -177,6 +214,8 @@ def material_file(path, family, *, repairs=None):
         raise ValueError(f'不支持的材料类别 / Unsupported material family: {family}')
     types = field_types(FAMILIES[family][1])
     material = data['material']
+    if isinstance(material, dict):
+        material.setdefault('artwork', None)
     if repairs is not None:
         object_fields(material, 'material', types)
         repairs.material(material, FAMILIES[family][1])

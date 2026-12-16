@@ -18,6 +18,10 @@ def binding_for(material, program, compatibility):
     # Compare the small complete execution description, including kinetics and
     # time histories. Display/audit program payloads intentionally omit fields.
     coefficients = asdict(material)
+    if coefficients["dissolution_factors"] is None:
+        del coefficients["dissolution_factors"]
+    if not coefficients["pore_barriers"]:
+        del coefficients["pore_barriers"]
     if not coefficients["masking_couplers"]:
         del coefficients["masking_couplers"]
     if coefficients["iodide_mole_fraction"] is None:
@@ -54,6 +58,8 @@ def binding_for(material, program, compatibility):
             step.pop("printing_light", None)
         if step.get("bath_coupler") is None:
             step.pop("bath_coupler", None)
+        else:
+            step["bath_coupler"] = source.bath_coupler.definition()
         if step.get("fix_targets") is None:
             step.pop("fix_targets", None)
         if step.get("reagent") is None:
@@ -63,6 +69,8 @@ def binding_for(material, program, compatibility):
         if step.get("reversal_transfer") is None:
             step.pop("reversal_transfer", None)
     pairing = asdict(compatibility)
+    if pairing["silver_dye_bleach"] == 1.:
+        del pairing["silver_dye_bleach"]
     if pairing["dye_records"] is None:
         del pairing["dye_records"]
     if pairing["reaction_profile"] is None:

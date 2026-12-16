@@ -39,7 +39,7 @@ class SpectrumLightPath(WetLightPath):
 
 
 def _line_layers(film, side, wave):
-    from .integration import _base_and_mask_density
+    from ..base_optics import base_and_mask_density as _base_and_mask_density
     basis = np.asarray(post_process_rgb_weights(wave))
     rows = film.coating_stack["layers"]
     support, _ = _base_and_mask_density(film)
@@ -121,7 +121,7 @@ def bind_wet_light(film, rgb, side, wavelength_nm=None, spectrum=None):
     layers = film.coating_stack["layers"]
     if side == "base" and not any(row["kind"] == "support" for row in layers):
         # An explicit support is already included at its position in optical_path.
-        from .integration import _base_and_mask_density
+        from ..base_optics import base_and_mask_density as _base_and_mask_density
         support, _ = _base_and_mask_density(film)
         relative *= np.power(10., -np.asarray(support, np.float32))
     for row, gain in optical_path(film, side, live_filters=True):
@@ -146,7 +146,8 @@ def expose_wet_state(state, material, path, rate, entry_density_rows=None):
             or {row.coating_id for row in path.layers if not row.response} != filters.keys()):
         raise ValueError("Wet light path and physical inventories name different coatings")
     scale = material.silver_density_per_layer or (1. / material.layer_count,) * material.layer_count
-    matrix = np.asarray(material.dye_absorption_matrix, np.float32) if state.dye is not None else None
+    matrix = (np.asarray(material.dye_absorption_matrix, np.float32)
+              if state.dye is not None and material.dye_absorption_matrix is not None else None)
     line = isinstance(path, LineLightPath)
     broadband = isinstance(path, SpectrumLightPath)
     weights = np.asarray(post_process_rgb_weights(path.wavelength_nm), np.float32) if line else None

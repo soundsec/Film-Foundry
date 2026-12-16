@@ -98,7 +98,7 @@ Spectral sources stay frozen: actual emulsion amount = source * coverage.
     h,w = optical.shape[:2]
     sampled_coverage = (coverage_override if coverage_override is not None else np.empty((h,w), np.float32)) if spectral_components is not None else None
     inverse = pseudoinverse_3x3(config.film.dye_absorption_matrix) if retain_layers else None
-    ordered=audit.get('primary_emulsion_model')=='ordered_pool_removal_v1'
+    ordered=audit.get('primary_emulsion_model')=='ordered_pool_removal_v1' or bool(audit.get('stock_coverage'))
     removed = np.zeros(9, np.float64)
     for start in range(0,h,max(1,500000//w)):
         stop = min(h,start+max(1,500000//w))

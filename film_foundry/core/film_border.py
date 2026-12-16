@@ -94,15 +94,16 @@ class FilmBorderLayout:
     imprint: FilmBorderImprintSpec | None
     pipeline_status: str = FILM_BORDER_PIPELINE_STATUS
     factory_edges: tuple[FactoryEdgeSpec, ...] = ()
+    edge_rows: tuple[int, int] = (0, 0)  # Transport coordinates, including overlap into the gate.
 
 
-def vertical_transport(config, width, height):
+def vertical_transport(config, width, height, *, gate=None):
     """In half frame the 18 mm edge follows transport; on full frame it is 36 mm."""
     if config.transport_axis == "short_edge":
         return width > height
     if config.transport_axis != "format":
         return config.transport_axis == "vertical"
-    return width > height if config.format_key in {"half_frame","6x4.5"} else height > width
+    return width > height if (gate or config.format_key) in {"half_frame","6x4.5"} else height > width
 
 
 def clockwise_window(rect):
@@ -125,13 +126,22 @@ def imprint_orientation(config,width,height):
     return orientation
 
 
-def picture_imprint_border(config):
-    """Use the selected film gauge when there is no explicit rebate geometry."""
-    border = config.film_border
+def picture_gate(border, frame_size):
+    """An explicit rebate or paired half-frame owns its transport geometry."""
     if (not border.enabled and border.format_key == '135' and border.imprint_pair_gate is None
-            and config.chemistry.frame_size == 'half_frame'):
-        return replace(border, format_key='half_frame')
-    return border
+            and frame_size in FILM_BORDER_FORMAT_KEYS):
+        return frame_size
+    return border.format_key
+
+
+def picture_imprint_border(config):
+    """Resolve the picture gate without writing it back to the dormant rebate."""
+    border = config.film_border
+    gate = picture_gate(border, config.chemistry.frame_size)
+    if gate == border.format_key:
+        return border
+    mode = "attached" if border.formation_mode == "sprocket_panorama" else border.formation_mode
+    return replace(border, format_key=gate, formation_mode=mode)
 
 
 def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
@@ -254,7 +264,20 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
         raise ValueError('Imprint scale must be within .25–3')
     if not math.isfinite(spread) or not 0 <= spread <= 3:
         raise ValueError("film_border.factory_mark_spread must be between 0 and 3.")
+    from film_foundry.contracts.edge_composition import normalize_film_size, normalize_frame_data
+    from .imprint_optics import normalize_imprint_optics
+    from film_foundry.contracts.edge_design import normalize_design
+    from film_foundry.contracts.edge_optics import normalize_edge_optics
+    design = normalize_design(config.edge_design)
+    optics = normalize_edge_optics(config.edge_optics)
+    if optics is not None and config.formation_mode == "attached":
+        raise ValueError("过片与散射需要原生片带 / Transport optics require a native strip")
+    if design is not None and config.formation_mode != "native":
+        raise ValueError("自由片边需要原生片带 / Custom edges require native formation")
     return FilmBorderConfig(
+        edge_design=design, film_size_mm=normalize_film_size(config.film_size_mm),
+        edge_optics=optics,
+        frame_data=normalize_frame_data(config.frame_data),
         enabled=bool(config.enabled),
         format_key=format_key,
         strip_layout=config.strip_layout, factory_repeat=config.factory_repeat, transport_axis=config.transport_axis, formation_mode=config.formation_mode, lettering_size=config.lettering_size,
@@ -289,6 +312,7 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
         rebate_glow_model=config.rebate_glow_model,
         rebate_pattern_seed=seed,
         imprint_style=imprint_style,
+        imprint_optics=normalize_imprint_optics(config.imprint_optics),
         imprint_gate_locked=config.imprint_gate_locked,
         imprint_source_orientation=config.imprint_source_orientation,
         imprint_pair_gate=config.imprint_pair_gate,
@@ -300,6 +324,48 @@ def validate_film_border_config(config: FilmBorderConfig) -> FilmBorderConfig:
         imprint_scale=float(config.imprint_scale),
         imprint_exposure_ev=float(config.imprint_exposure_ev),
     )
+
+
+def _edge_extents(design, height, formed_shape):
+    """Invert the integer padding rule when reopening a latent strip."""
+    sides = design["top"], design["bottom"]
+    def margins(gate):
+        return tuple(round(gate * side["margin"]) for side in sides)
+    if formed_shape:
+        # Gate + rounded margins is strictly increasing. Resized previews
+        # can fall between two possible integer sizes.
+        low, high = 1, height
+        while low < high:
+            mid = (low+high)//2
+            if mid + sum(margins(mid)) < height:
+                low = mid+1
+            else:
+                high = mid
+        gate = low
+        top = min(height-gate, margins(gate)[0])
+        bottom = height-gate-top
+    else:
+        gate = height
+        top, bottom = margins(gate)
+    inside = [round(gate * side["intrusion"]) for side in sides]
+    return gate, top, bottom, (top+inside[0], bottom+inside[1])
+
+
+def _designed_holes(design, canvas_h, edge_rows):
+    for idx, key in enumerate(("top", "bottom")):
+        row, span = design[key], edge_rows[idx]
+        count = row["count"]
+        if not count or not span:
+            continue
+        half = row["height"] / 2
+        centre = min(1-half, max(half, row["offset"]))
+        y0, y1 = (centre-half)*span/canvas_h, (centre+half)*span/canvas_h
+        if idx:
+            y0, y1 = 1-y1, 1-y0
+        for i in range(count):
+            x = i+.5+row["phase"]
+            yield SprocketHoleSpec(normalized_rect=((x-row["width"]/2)/count, y0,
+                                                      (x+row["width"]/2)/count, y1))
 
 
 def resolve_film_border_layout(
@@ -326,7 +392,11 @@ def resolve_film_border_layout(
         width, height = height, width
     ratio = validated.rebate_height_ratio
     panorama = validated.formation_mode == "sprocket_panorama"
-    if formed_shape or panorama:
+    design = validated.edge_design
+    if design is not None:
+        height, rebate, lower, spans = _edge_extents(design, height, formed_shape)
+        canvas_h = height + rebate + lower
+    elif formed_shape or panorama:
         if height < 3:
             raise ValueError("A film strip needs at least three pixel rows")
         canvas_h = height
@@ -341,7 +411,15 @@ def resolve_film_border_layout(
                             max(1, round(width*35.0/(canvas_h*4.75))))
     canvas_w = width
     image_rect = (0, rebate, width, height)
-    holes = _sprocket_holes(validated, canvas_w, canvas_h, rebate)
+    if design is None:
+        lower = rebate
+        spans = (rebate, rebate)
+        holes = _sprocket_holes(validated, canvas_w, canvas_h, rebate)
+        edges = _factory_edges(validated, canvas_w, canvas_h, rebate)
+    else:
+        holes = tuple(_designed_holes(design, canvas_h, spans))
+        edges = tuple(_factory_edges(validated, canvas_w, canvas_h, span, gate_height=height)[index]
+                      for index, span in enumerate(spans) if span and validated.factory_marks)
     imprint = _imprint_spec(validated, canvas_w, canvas_h, rebate)
     layout = FilmBorderLayout(
         format_key=validated.format_key,
@@ -350,27 +428,27 @@ def resolve_film_border_layout(
         sprocket_holes=holes,
         imprint=imprint,
         pipeline_status=FILM_BORDER_PIPELINE_STATUS,
-        factory_edges=_factory_edges(validated, canvas_w, canvas_h, rebate),
+        factory_edges=edges, edge_rows=spans,
     )
 
     if vertical and not strip_coordinates:
         if imprint is not None:
             x,y=imprint.origin_xy
             imprint=replace(imprint,origin_xy=(1-y,x))
-        return replace(layout, imprint=imprint, canvas_size=(canvas_h, canvas_w), image_rect=(rebate,0,height,width),
+        return replace(layout, imprint=imprint, canvas_size=(canvas_h, canvas_w), image_rect=(lower,0,height,width),
                        sprocket_holes=tuple(replace(h, normalized_rect=clockwise_window(h.normalized_rect)) for h in holes),
                        factory_edges=tuple(replace(e, normalized_rect=clockwise_window(e.normalized_rect)) for e in layout.factory_edges))
     return layout
 
 
-def _factory_edges(config, width, height, rebate):
+def _factory_edges(config, width, height, rebate, *, gate_height=None):
     if not config.factory_marks:
         return ()
     inner, outer = (0.12, 0.84) if config.format_key in ROLL_120_FORMATS else (0.72, 0.96)
     if config.lettering_size == "format_mm":
         # Nominal 1.25 mm of type on the stock, centred in the factory lane.
         gate_mm = 56. if config.format_key in ROLL_120_FORMATS else {"135":24., "half_frame":24., "120":56., "110":13.}[config.format_key]
-        pixels_per_mm = height/35. if config.formation_mode == "sprocket_panorama" else (height-2*rebate)/gate_mm
+        pixels_per_mm = height/35. if config.formation_mode == "sprocket_panorama" else (gate_height or (height-2*rebate))/gate_mm
         centre = (inner+outer)/2
         span = min(2*min(centre, 1-centre), (1.25*pixels_per_mm)/rebate)
         if config.format_key not in ROLL_120_FORMATS:
@@ -503,7 +581,15 @@ def apply_edge_imprint_to_linear(
     if mask is None or float(np.max(mask)) <= 1e-8:
         return image_linear, None
     flashed = image_linear.copy()
-    flashed += mask[..., None] * imprint_exposure_rgb(validated)
+    # Restrict the RGB product to the illuminated patch. The mask still has
+    # gate dimensions for consumers of the formation map.
+    if validated.imprint_style == "laser_dot" and validated.imprint_optics is not None:
+        rows = np.flatnonzero(np.any(mask, axis=1))
+        cols = np.flatnonzero(np.any(mask[rows[0]:rows[-1]+1], axis=0))
+        area = np.s_[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+        flashed[area] += mask[area][..., None] * imprint_exposure_rgb(validated)
+    else:
+        flashed += mask[..., None] * imprint_exposure_rgb(validated)
     return flashed, mask
 
 
@@ -529,7 +615,7 @@ def _render_imprint_mask(shape, config):
         pitch = width + 2 * margin
     if vertical and not config.imprint_gate_locked:
         # Compose in displayed coordinates, then cut the two physical windows.
-        mask = _render_gate_imprint((pitch * 2, height), config, 1)
+        mask = _render_gate_imprint((pitch * 2, height), config, 1, vertical_feed=True)
         if mask is not None:
             mask = np.rot90(mask)
     else:
@@ -552,12 +638,21 @@ def _render_gate_imprint(
     shape: tuple[int, int],
     config: FilmBorderConfig,
     orientation: int,
+    *,
+    vertical_feed: bool = False,
 ) -> np.ndarray | None:
     height, width = shape
     label = edge_imprint_label(config)
     if not label:
         return None
     if orientation>=5:height,width=width,height
+    if config.imprint_style == "laser_dot" and config.imprint_optics is not None:
+        from .imprint_optics import render_laser
+        from .io_utils import _apply_exif_orientation_array
+        if config.imprint_pair_gate is None:
+            vertical_feed = vertical_transport(config, shape[1], shape[0]) != (orientation >= 5)
+        mask = render_laser((height, width), config, label, _imprint_font, vertical=vertical_feed)
+        return _apply_exif_orientation_array(mask, orientation)
     font_size = max(8, int(round(min(height, width) * 0.045 * config.imprint_scale)))
     style = str(config.imprint_style)
     scale=4

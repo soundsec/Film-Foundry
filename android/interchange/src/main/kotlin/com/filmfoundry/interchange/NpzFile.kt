@@ -8,7 +8,8 @@ import java.util.zip.ZipOutputStream
 
 data class NpzReadLimits(val maxMembers: Int=Int.MAX_VALUE,val maxTotalBytes: Long=Long.MAX_VALUE,
     val maxStringBytes: Long=NpyCodec.MAX_BYTES,val maxRetainedBytes: Long=NpyCodec.MAX_BYTES,
-    val onMember: ((String,Long,Long)->Unit)?=null)
+    val onMember: ((String,Long,Long)->Unit)?=null,
+    val floatFields: Set<String> = emptySet())
 
 object NpzFile {
     fun read(bytes: ByteArray): Map<String, NpyValue> = read(ByteArrayInputStream(bytes))
@@ -57,7 +58,8 @@ object NpzFile {
                 val keep = retain(key)
                 val value = NpyCodec.readValue(limited, if (entry.size >= 0) entry.size else NpyCodec.MAX_BYTES, keep,
                     numericSink?.let { sink -> { shape, offset, values, count -> sink(key, shape, offset, values, count) } },
-                    maxStringBytes=limits.maxStringBytes,maxRetainedBytes=limits.maxRetainedBytes)
+                    maxStringBytes=limits.maxStringBytes,maxRetainedBytes=limits.maxRetainedBytes,
+                    requireFloat=key in limits.floatFields)
                 if (keep) out[key] = value!!
                 while (limited.read(drain) != -1) { }
                 zip.closeEntry()

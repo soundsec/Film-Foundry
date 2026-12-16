@@ -34,10 +34,96 @@ def source_imprint_orientation(path):
         return 1
 
 
-def bind_imprint_source(config,path):
+def _exposure_fields(entry, selected):
+    """Interpret EXIF rationals from Pillow and TIFF IFDs, without guessing defaults."""
+    from math import isfinite
+
+    def read(code, name, *, apex=None, iso=False):
+        try:
+            value = entry(code, name)
+            if isinstance(value, (tuple, list)):
+                value = value[0] if iso or len(value) == 1 else value[0] / value[1]
+            if not isinstance(value, (int, float)) and not hasattr(value, "numerator"):
+                return None
+            value = float(value)
+            if apex is not None:
+                value = 2. ** (apex * value)
+            if isfinite(value) and 1e-10 <= value <= 1e9 and not (iso and value == 65535):
+                return value
+        except (IndexError, TypeError, ValueError, ArithmeticError):
+            pass
+        return None
+
+    values = {}
+    if "aperture" in selected:
+        values["aperture"] = read(33437, "FNumber") or read(37378, "ApertureValue", apex=.5)
+    if "shutter" in selected:
+        values["shutter"] = read(33434, "ExposureTime") or read(37377, "ShutterSpeedValue", apex=-1.)
+    if "focal_length" in selected:
+        values["focal_length"] = read(37386, "FocalLength")
+    if "iso" in selected:
+        values["iso"] = (read(34855, "ISOSpeedRatings", iso=True)
+                         or read(34855, "PhotographicSensitivity", iso=True) or read(34867, "ISOSpeed"))
+    return {k: v for k, v in values.items() if v is not None}
+
+
+@lru_cache(maxsize=128)
+def _exposure_tags(path, mtime_ns, size, selected):
+    if path.suffix.lower() in (".tif", ".tiff", ".dng"):
+        import tifffile
+        with tifffile.TiffFile(path) as file:
+            tags = file.pages[0].tags
+            nested = tags.valueof(34665, default={})
+            def entry(code, name):
+                if isinstance(nested, dict) and name in nested:
+                    return nested[name]
+                return tags.valueof(code, default=None)
+            return _exposure_fields(entry, selected)
+    with Image.open(path) as image:
+        raw = image.info.get("exif")
+        if not raw:
+            return {}
+        tags = Image.Exif()
+        tags.load(raw)
+        nested = tags.get_ifd(34665) if 34665 in tags else {}
+        return _exposure_fields(lambda code, name: nested.get(code, tags.get(code)), selected)
+
+
+def _photo_fields(path, selected):
+    if path and selected:
+        try:
+            path = Path(path).resolve()
+            stat = path.stat()
+            return _exposure_tags(path, stat.st_mtime_ns, stat.st_size, selected).copy()
+        except (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError, ArithmeticError,
+                SyntaxError, struct.error, Image.DecompressionBombError):
+            pass
+    return {}
+
+
+def bind_border_fields(border, path, *, right_path=None):
+    """Bind only requested values on a private per-exposure copy, never on a preset."""
+    from dataclasses import replace
+    from film_foundry.contracts.edge_composition import EXIF_FIELDS
+    plate = border.factory_composition
+    data = None
+    if border.enabled and border.factory_marks and plate and plate.get("version") == 2:
+        fields = {slot[5] for side in ("top", "bottom") for slot in plate[side] if slot[0] == "field"}
+        if fields:
+            selected = frozenset(fields.intersection(EXIF_FIELDS))
+            data = _photo_fields(path, selected)
+            if right_path is not None:
+                data["right"] = _photo_fields(right_path, selected)
+            data = data or None
+    return border if data == border.frame_data else replace(border, frame_data=data)
+
+
+def bind_imprint_source(config,path, *, right_path=None):
     from .film_border import edge_imprint_is_active
     from dataclasses import replace
-    border = config.film_border
+    border = bind_border_fields(config.film_border, path, right_path=right_path)
+    if border is not config.film_border:
+        config = replace(config, film_border=border)
     if not path or not border.imprint_gate_locked or border.imprint_pair_gate is not None or not edge_imprint_is_active(border):
         return config
     orientation = source_imprint_orientation(path)

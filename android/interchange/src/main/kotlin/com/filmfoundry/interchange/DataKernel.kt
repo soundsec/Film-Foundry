@@ -16,6 +16,7 @@ object DataKernel {
     const val CONFIG_SHARE_VERSION = 2
     const val CONFIG_SHARE_PREFIX = "FFC2:"
     const val MATERIAL_GEOMETRY_KEY = "material_geometry"
+    const val EMULSION_GEOMETRY_KEY = "emulsion_geometry"
     const val MATERIAL_GEOMETRY_MODEL_ID = "reference_frame_physical_v1"
     const val SPECTRAL_EXPOSURE_PROFILE_KEY = "spectral_exposure_profile"
     const val SPECTRAL_EXPOSURE_MODEL_ID = "rgb_basis_spectral_exposure_v1"

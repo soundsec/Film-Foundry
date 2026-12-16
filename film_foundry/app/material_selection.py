@@ -94,7 +94,7 @@ def recommended_film_process(config):
     film = config.film
     recommended = workflow.recommended_standard_develop_preset(config)
     from film_foundry.app.preset_catalog import EXTERNAL_REVERSAL_PROCESSES
-    if recommended in EXTERNAL_REVERSAL_PROCESSES:
+    if recommended in EXTERNAL_REVERSAL_PROCESSES or recommended == 'p30_dye_bleach':
         return recommended
     if workflow.material_color_category(config) == 'color':
         composition = (film.reaction_profile or {}).get('composition', {})
@@ -109,6 +109,9 @@ def recommended_film_process(config):
 # or a technical process. Commercial fitting targets stay in internal records.
 FILM_VARIANT_TAGS = {
     **dict.fromkeys(KODACHROME_LIKE_STOCKS, 'Kodachrome-like'),
+    'ilfochrome_classic': 'Ilfochrome-like',
+    'tri_x_400': 'TRI-X-like',
+    'foma_ortho_400': 'FOMA Ortho-like',
     'clean_digital_like': 'Digital-like',
     'high_contrast_push': 'Push-like',
     'color_reversal_soft': 'Transparency-like',

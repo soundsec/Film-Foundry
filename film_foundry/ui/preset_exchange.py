@@ -2,6 +2,7 @@
 from copy import deepcopy
 from film_foundry.ui.preset_repair import reviewed
 from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.workflow_text import film_group_label
 from film_foundry.app.preset_catalog import film_catalog_sort_key
@@ -18,7 +19,8 @@ def detail(item):
     kind, data = item['kind'], item['payload']
     if kind == 'solution':
         from film_foundry.ui.roll_process_dialog import ACTIONS
-        return text(*ACTIONS.get(data['action'],(data['action'],data['action'])))
+        action = exchange.validate_solution(data)['action']
+        return text(*ACTIONS.get(action, (action, action)))
     if kind == 'develop':
         recipe = data.get('develop', {})
         count = len(recipe.get('process_steps') or ())
@@ -42,7 +44,7 @@ def detail(item):
 class SharePresetsDialog(QtWidgets.QDialog):
     def __init__(self, items, parent=None,*,select_all=False):
         super().__init__(parent);self.items=deepcopy(items)
-        self.setWindowTitle(text('分享预设 · FFC2','Share presets · FFC2'));self.resize(760,570)
+        self.setWindowTitle(text('分享预设','Share presets'));self.resize(760,570)
         layout=QtWidgets.QVBoxLayout(self)
         self.table=QtWidgets.QTableWidget(len(items),3)
         self.table.setHorizontalHeaderLabels([text('分享','Share'),text('类型','Type'),text('名称','Name')])
@@ -57,17 +59,16 @@ class SharePresetsDialog(QtWidgets.QDialog):
             self.table.setItem(row,2,QtWidgets.QTableWidgetItem(item['name']))
         if len(items)==1:self.checks[0].setChecked(True)
         layout.addWidget(self.table,1)
-        self.legacy=QtWidgets.QCheckBox(text('兼容旧版配方码','Legacy recipe compatibility'))
+        self.legacy=QtWidgets.QCheckBox(text('旧版单配方格式','Legacy single recipe'))
         self.legacy.setToolTip(text('仅每类一个材料／流程／扫描／曝光配置；不支持独立药水。新版合集可含多项，旧客户端需更新后才能接收；手机不支持的工艺不会自动补齐。',
             'One material/process/scanner/exposure per category; no standalone solutions. Collections require an updated client. Unsupported mobile operations are not added by importing.'))
         layout.addWidget(self.legacy)
         self.code=QtWidgets.QPlainTextEdit();self.code.setReadOnly(True);self.code.setMaximumHeight(130)
-        layout.addWidget(self.code);self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        layout.addWidget(self.code);self.status=StatusLabel();layout.addWidget(self.status)
         bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
         self.copy_button=QtWidgets.QPushButton(text('复制分享码','Copy code'));self.copy_button.clicked.connect(self.copy_code);bar.addWidget(self.copy_button)
-        self.short_button=QtWidgets.QPushButton(text('复制离线短码','Copy offline short code'))
-        self.short_button.clicked.connect(self.copy_short_code);bar.addWidget(self.short_button)
-        save=QtWidgets.QPushButton(text('保存分享文件…','Save share file…'));save.clicked.connect(self.save_code);bar.addWidget(save)
+        self.save_button=QtWidgets.QPushButton(text('保存分享文件…','Save share file…'))
+        self.save_button.clicked.connect(self.save_code);bar.addWidget(self.save_button)
         bar.addStretch();close=QtWidgets.QPushButton(text('关闭','Close'));close.clicked.connect(self.reject);bar.addWidget(close)
         for check in self.checks:check.toggled.connect(self.refresh)
         self.table.itemChanged.connect(self.refresh);self.legacy.toggled.connect(self.refresh);self.refresh()
@@ -75,59 +76,45 @@ class SharePresetsDialog(QtWidgets.QDialog):
     def selected(self):
         return [{**item,'name':self.table.item(row,2).text().strip()} for row,item in enumerate(self.items) if self.checks[row].isChecked()]
 
-    def refresh(self,*_):
+    def refresh(self, *_):
+        self._share = None
+        self.code.clear()
+        self.code.setPlaceholderText("")
         try:
-            selected=self.selected();code=exchange.legacy_code(selected) if self.legacy.isChecked() else exchange.encode_items(selected)
-            self.code.setPlainText(code);self.status.setText(text(f'{len(selected)} 项 · 不含图像、输出位置或运行质量设置',f'{len(selected)} entries · No images, output location or runtime quality'))
-        except (ValueError,TypeError) as exc:self.code.clear();self.status.setText(str(exc))
-        self.copy_button.setEnabled(bool(self.code.toPlainText()))
-        self.short_button.setEnabled(self.copy_button.isEnabled())
-
-    def copy_short_code(self):
-        try:
-            parts = exchange.social_shares(self.code.toPlainText())
+            selected = self.selected()
+            full = exchange.legacy_code(selected) if self.legacy.isChecked() else exchange.encode_items(selected)
+            self._share, = exchange.social_shares(full)
+            if self._share.fits:
+                self.code.setPlainText(self._share.short)
+                self.status.setText(text(f'{len(selected)} 项 · {len(self._share.short)} 字符',
+                                         f'{len(selected)} entries · {len(self._share.short)} characters'))
+            else:
+                self.code.setPlaceholderText(text('请通过 .ffc2 文件分享', 'Share as an .ffc2 file'))
+                self.status.setText(text('超过 400 字符，请保存完整配方文件。',
+                                         'Over 400 characters. Save the complete recipe as a file.'))
         except (ValueError, TypeError) as exc:
             self.status.setText(str(exc))
-            return
-        names = {'film': text('胶卷', 'Film'), 'develop': text('冲洗', 'Process'),
-                 'scanner': text('扫描', 'Scan'), 'all': text('完整配方', 'Full recipe')}
-        part = parts[0]
-        if part.stage != 'all':
-            choices = []
-            for item in parts:
-                action = (text('复制', 'Copy') if item.fits else text('保存此项文件', 'Save stage file'))
-                choices.append(f'{names[item.stage]} · {len(item.short)} · {action}')
-            choice, ok = QtWidgets.QInputDialog.getItem(
-                self, text('按工序分享', 'Share by stage'),
-                text('完整码超过 400 字符。选择一个可独立导入的工序。', 'Full code exceeds 400 characters. Choose a stage to share independently.'),
-                choices, 0, False)
-            if not ok:
-                return
-            part = parts[choices.index(choice)]
-        if not part.fits:
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, names[part.stage], f'{part.stage}.ffc2', 'FFC2 (*.ffc2)')
-            if path:
-                from film_foundry.core.atomic_io import atomic_write_bytes
-                try:
-                    atomic_write_bytes(path, part.full.encode('utf-8'))
-                    self.status.setText(text('已保存', 'Saved') + ' · ' + names[part.stage])
-                except OSError as exc:
-                    self.status.setText(str(exc))
-            return
-        QtWidgets.QApplication.clipboard().setText(part.short)
-        self.status.setText(text('已复制', 'Copied') + f' · {names[part.stage]} · {len(part.short)}')
+        self.copy_button.setEnabled(self._share is not None and self._share.fits)
+        self.save_button.setEnabled(self._share is not None)
 
     def copy_code(self):
-        QtWidgets.QApplication.clipboard().setText(self.code.toPlainText())
+        if self._share is None or not self._share.fits:
+            return
+        QtWidgets.QApplication.clipboard().setText(self._share.short)
         self.status.setText(text('已复制分享码','Share code copied'))
 
     def save_code(self):
-        if not self.code.toPlainText():return
-        path,_=QtWidgets.QFileDialog.getSaveFileName(self,text('保存分享码','Save share code'),'presets.ffc2','FFC2 (*.ffc2)')
+        if self._share is None:
+            return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, text('保存分享文件', 'Save share file'), 'presets.ffc2', 'FFC2 (*.ffc2)')
         if path:
             from film_foundry.core.atomic_io import atomic_write_bytes
-            try:atomic_write_bytes(path,(self.code.toPlainText()+'\n').encode('utf-8'))
-            except OSError as exc:self.status.setText(str(exc))
+            try:
+                atomic_write_bytes(path, self._share.full.encode('utf-8'))
+                self.status.setText(text('已保存完整配方文件', 'Complete recipe saved'))
+            except OSError as exc:
+                self.status.setText(str(exc))
 
 
 class ReceivePresetsDialog(QtWidgets.QDialog):
@@ -158,9 +145,9 @@ class ReceivePresetsDialog(QtWidgets.QDialog):
         self.table.setToolTip(text('流程内嵌药水始终跟随流程；取消保留独立药水只是不另存药水预设。重名自动另存，不覆盖已有文件。',
             'Embedded solutions stay with their process. Unchecking a standalone solution only skips its library entry. Name collisions are saved separately.'))
         layout.addWidget(self.table,1)
-        self.status=QtWidgets.QLabel(text('勾选“应用”会更新当前胶片配方。','Select Apply to update the current film recipe.')
+        self.status=StatusLabel(text('勾选“应用”会更新当前胶片配方。','Select Apply to update the current film recipe.')
             if on_apply else text('可先保留到预设库，打开胶片工作后再应用。','Save to the preset library and apply later in the film workbench.'))
-        self.status.setWordWrap(True);layout.addWidget(self.status)
+        layout.addWidget(self.status)
         buttons=QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText(text('确认接收','Receive'))
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(text('取消','Cancel'))
@@ -213,7 +200,7 @@ class PresetLibrary(QtWidgets.QWidget):
             button=QtWidgets.QPushButton(text(zh,en));button.clicked.connect(callback);actions.addWidget(button)
             if callback in (self.share_current,self.apply_selected):self.film_actions.append(button)
         self.set_film_target(True)
-        self.status=QtWidgets.QLabel();layout.addWidget(self.status)
+        self.status=StatusLabel();layout.addWidget(self.status)
         self.kind.currentIndexChanged.connect(lambda:self.refresh(reload=False));self.source.currentIndexChanged.connect(lambda:self.refresh(reload=False));self.search.textChanged.connect(lambda:self.refresh(reload=False))
         self.table.doubleClicked.connect(self.edit_selected);self.refresh()
 
@@ -263,7 +250,7 @@ class PresetLibrary(QtWidgets.QWidget):
             can_apply=self.can_apply,on_saved=self.received,keep=keep))
 
     def receive(self):
-        value,ok=QtWidgets.QInputDialog.getMultiLineText(self,text('输入分享码','Enter share code'),'FFC2 / FFS1')
+        value,ok=QtWidgets.QInputDialog.getMultiLineText(self,text('输入分享码','Enter share code'),'FFC2 / FFS2 / FFS1')
         if ok and value.strip():
             try:
                 items = reviewed(self, lambda plan: exchange.read_items(value, repairs=plan))

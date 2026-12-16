@@ -20,10 +20,12 @@ KODACHROME_LIKE_STOCKS = frozenset({
 
 CORE_FILM_PRESETS = (KODACHROME_LIKE_STOCKS - {"kodachrome_64_remjet_like"}) | frozenset({
     "clear_modern_negative",
+    "silver_stripe_135",
     "warm_consumer_negative",
     "portrait_color_negative",
     "harman_phoenix_ii_d55",
     "documentary_bw_negative",
+    "tri_x_400", "foma_ortho_400", "ilfochrome_classic",
     "vivid_balanced_negative",
     "cyan_shadow_warm_highlight_negative",
     "monochrome_push",
@@ -40,6 +42,8 @@ CORE_FILM_PRESETS = (KODACHROME_LIKE_STOCKS - {"kodachrome_64_remjet_like"}) | f
 
 # Catalog placement only. The stock keeps its native color process for development.
 SPECIAL_FILM_PRESETS = KODACHROME_LIKE_STOCKS | frozenset({
+    "ilfochrome_classic", "foma_ortho_400",
+    "silver_stripe_135",
     "cyan_shadow_warm_highlight_negative", "blue_highlight_negative", "red_rich_negative",
     "color_reversal_amber", "color_reversal_cobalt",
     "monochrome_ortho_negative", "monochrome_blue_sensitive_negative",
@@ -56,6 +60,7 @@ def film_catalog_sort_key(record):
 CORE_SCANNER_PRESETS = frozenset({
     "neutral_scan",
     "bw_neutral_scan",
+    "paper_reflection_scan",
     "warm_consumer_scan",
     "positive_transparency_scan",
     "chrome_saturated_scan",
@@ -72,6 +77,7 @@ ARCHIVED_SCANNER_PRESETS = frozenset({
 # Four standard programs and one explicitly nonstandard negative-to-positive
 # process. Other useful baths are opt-in variants, not deleted recipes.
 CORE_DEVELOP_PRESETS = frozenset({
+    "d76_stock", "microphen_stock", "p30_dye_bleach",
     *EXTERNAL_REVERSAL_PROCESSES,
     "standard_color_negative", "standard_bw_negative",
     "standard_color_reversal", "standard_bw_reversal",

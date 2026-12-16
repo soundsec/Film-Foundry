@@ -28,12 +28,12 @@ def load_print_source(asset, *, film_config=None, view=None):
                   'body_id': asset.get('body_id')}
     components = {}
     if kind == 'medium' and family == 'film' or kind == 'scanner_raw':
-        from film_foundry.app.workflow import observe_medium_file, load_developed_medium
+        from film_foundry.app.workflow import observe_medium_file, load_developed_medium, scan_uses_relief
         from film_foundry.model.config import DarkroomConfig
         from film_foundry.core.engine import scan_medium_output
         config = film_config or DarkroomConfig()
         if path.suffix.lower() == '.npz':
-            medium = load_developed_medium(path)
+            medium = load_developed_medium(path, include_relief=scan_uses_relief(config.scanner))
             scanned = scan_medium_output(medium, config, config.scanner.interpretation_mode or 'auto')
             for field in ('density_cmy', 'density_grain', 'optical_density_rgb'):
                 value = getattr(medium, field, None)

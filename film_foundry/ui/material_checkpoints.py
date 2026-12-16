@@ -7,6 +7,7 @@ from film_foundry.ui import material_workspace_state as drafts
 from film_foundry.ui.qt import QtCore, QtWidgets
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.work_dialog import WorkDialog
+from film_foundry.ui.connected_steps import StepCanvas, DATA, layout_switch
 
 _standalone=set()
 
@@ -50,15 +51,29 @@ class MaterialCheckpoints(WorkDialog):
         layout=QtWidgets.QVBoxLayout(self)
         note=QtWidgets.QLabel(text('选择已执行的工序可另开分支。保存当前检查点会保留曝光图、材料状态和参数。',
             'Choose an executed boundary to continue in an independent page. Saving the current checkpoint includes the exposure pixels, material state and settings.'))
-        note.setWordWrap(True);layout.addWidget(note)
-        self.steps=QtWidgets.QListWidget()
+        note.setWordWrap(True)
+        header = QtWidgets.QHBoxLayout()
+        header.addWidget(note, 1)
+        self.across = layout_switch(self, self._orient)
+        header.addWidget(self.across)
+        layout.addLayout(header)
+        self.steps = QtWidgets.QListWidget()
         self.steps.setObjectName('checkpointSteps')
         self.steps.setUniformItemSizes(True)
-        layout.addWidget(self.steps,1)
+        from film_foundry.ui.status_label import StatusLabel
+        self.canvas = StepCanvas(self.steps)
+        self.views = QtWidgets.QStackedWidget()
+        self.views.addWidget(self.steps)
+        self.views.addWidget(self.canvas)
+        layout.addWidget(self.views, 1)
+        self.selected_settings = StatusLabel()
+        self.selected_settings.hide()
+        layout.addWidget(self.selected_settings)
         self.boundaries=[]
         session=self.document.session
         try:steps=session.recipe()['steps']
         except ValueError:steps=[]
+        self.history = steps
         if steps and session.image is not None:
             self.add(text('载入来源后 · 尚未开始','Source loaded · before processing'),0)
             for index,step in enumerate(steps,1):
@@ -73,7 +88,32 @@ class MaterialCheckpoints(WorkDialog):
         self.save=QtWidgets.QPushButton(text('保存当前检查点…','Save current checkpoint…'));row.addWidget(self.save)
         self.open_button=QtWidgets.QPushButton(text('打开检查点…','Open checkpoint…'));row.addWidget(self.open_button)
         self.branch.clicked.connect(self.fork);self.save.clicked.connect(self.choose_save);self.open_button.clicked.connect(self.choose_open)
+        self.canvas.add_fork(text('新建分支', 'New branch'), self.branch.click)
+        self.steps.currentRowChanged.connect(self._settings)
         self.running_changed.connect(self.sync);self.sync(False)
+
+    def _orient(self, enabled):
+        self.views.setCurrentIndex(int(enabled))
+        self.selected_settings.setVisible(enabled)
+        self.branch.setVisible(not enabled)
+        if enabled:
+            self._settings(self.steps.currentRow())
+            self.canvas.reveal()
+        else:
+            self.steps.scrollToItem(self.steps.currentItem())
+
+    def _settings(self, index):
+        if index < 0 or not self.across.isChecked():
+            return
+        boundary = self.boundaries[index]
+        values = (self.history[boundary-1].get('parameters') or {}) if boundary else {}
+        labels = {'seconds': ('时长 s', 'Time s'), 'temperature_c': ('温度 °C', 'Temperature °C'),
+                  'activity': ('活性', 'Activity'), 'developer': ('显影液', 'Developer'),
+                  'coverage': ('覆盖', 'Coverage'), 'contact': ('接触', 'Contact')}
+        detail = [f'{text(*labels.get(k, (k, k)))}  {v}' for k, v in values.items()]
+        if not detail:
+            detail.append(text('沿用材料设置','Material settings'))
+        self.selected_settings.setText('   ·   '.join([self.steps.item(index).text(), *detail]))
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -83,12 +123,24 @@ class MaterialCheckpoints(WorkDialog):
 
     def add(self,label,boundary):
         self.steps.addItem(label);self.boundaries.append(boundary)
+        item = self.steps.item(self.steps.count()-1)
+        if boundary == 0:
+            title, note = text('载入来源','Source loaded'), text('尚未处理','Before processing')
+        elif boundary is None:
+            title, note = label, text('当前状态', 'Current state')
+        else:
+            title, note = label, text('已执行','Completed')
+        item.setData(DATA, (title, note, ''))
+        item.setToolTip(label)
 
     def sync(self,busy):
         self.open_button.setEnabled(not busy);self.steps.setEnabled(not busy)
+        self.canvas.setEnabled(not busy)
         session=self.document.session
         content=any(value is not None for value in (session.image,session.state,session.group))
         self.branch.setEnabled(not busy and content);self.save.setEnabled(not busy and content)
+        self.canvas.enable_fork(not busy and content)
+        self.across.setEnabled(not busy)
 
     def fork(self):
         i=self.steps.currentRow()

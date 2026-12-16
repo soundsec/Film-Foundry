@@ -1,74 +1,53 @@
 package com.filmfoundry.platform
 
 import android.content.Context
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import java.io.File
 import java.util.concurrent.Executor
 
-/** One preview and one JPEG still. It does not own a roll or the host camera's use cases. */
+/** The sheet owns its camera binding and a single private capture, never a roll. */
 class SingleStillCamera(context: Context, private val owner: LifecycleOwner) {
-    private val app = context.applicationContext
-    private var provider: ProcessCameraProvider? = null
-    private var useCases = emptyList<androidx.camera.core.UseCase>()
-    private var capture: ImageCapture? = null
-    private var bindRevision = 0L
+    private val app=context.applicationContext
+    var adapter: CameraXCameraAdapter?=null
+        private set
+    private val root=File(app.cacheDir,"sheet_sources")
 
-    fun bind(surface: Preview.SurfaceProvider, rotation: Int, onReady: (Throwable?) -> Unit) {
-        val revision = ++bindRevision
-        val future = ProcessCameraProvider.getInstance(app)
-        future.addListener({
-            if (revision != bindRevision || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@addListener
-            try {
-                val cameraProvider = future.get()
-                capture?.let { cameraProvider.unbind(*useCases.toTypedArray()) }
-                val preview = Preview.Builder().setTargetRotation(rotation).build().also { it.setSurfaceProvider(surface) }
-                val still = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setTargetRotation(rotation).build()
-                cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, still)
-                provider = cameraProvider
-                capture = still
-                useCases = listOf(preview, still)
-                onReady(null)
-            } catch (error: Throwable) {
-                capture = null
-                useCases = emptyList()
-                onReady(error)
-            }
-        }, ContextCompat.getMainExecutor(app))
+    fun bind(surface: Preview.SurfaceProvider,rotation: Int,lens: NativeCameraCatalog.Lens?,
+             settings: NativeCaptureSettings,size: Pair<Int,Int>,onReady: (Throwable?)->Unit) {
+        unbind()
+        val session=CameraXCameraAdapter(app,owner,previewSurfaceProvider=surface,viewerAnalysisEnabled=false,
+            frameWidth=size.first,frameHeight=size.second,targetRotation=rotation,nativeLens=lens,nativeSettings=settings,orientSaved=true)
+        adapter=session
+        session.bind callback@{ error ->
+            if(adapter!==session || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@callback
+            val actual=session.stillGeometry()?.let { it[0] to it[1] }
+            val failure=error ?: if(actual!=size && actual!=(size.second to size.first))
+                IllegalStateException("Camera did not bind the requested size") else null
+            if(failure!=null) unbind()
+            onReady(failure)
+        }
     }
 
-    fun takeJpeg(executor: Executor, onJpeg: (ByteArray, Int) -> Unit, onError: (Throwable) -> Unit) {
-        val still = capture ?: return onError(IllegalStateException("Camera is not ready"))
-        still.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
-            override fun onCaptureSuccess(image: ImageProxy) {
-                try {
-                    val buffer = image.planes[0].buffer
-                    val bytes = ByteArray(buffer.remaining())
-                    buffer.get(bytes)
-                    val rotation = image.imageInfo.rotationDegrees
-                    image.close()
-                    onJpeg(bytes, rotation)
-                } catch (error: Throwable) {
-                    image.close()
-                    onError(error)
-                }
+    fun take(executor: Executor,aspect: com.filmfoundry.workflow.SheetAspect,onCaptured: (SheetCapture)->Unit,onError: (Throwable)->Unit) {
+        val session=adapter ?: return onError(CaptureNotReady("Camera is not ready"))
+        executor.execute {
+            try {
+                val cutoff=System.currentTimeMillis()-86400000L
+                root.listFiles()?.filter { it.isFile && it.name.startsWith("sheet-") && it.lastModified()<cutoff }
+                    ?.forEach { it.delete() }
+                val shot=SheetCapture.take(session,root,aspect)
+                try { onCaptured(shot) } catch(error: Throwable) { shot.close();throw error }
+            } catch(error: Throwable) {
+                onError(error)
             }
-            override fun onError(exception: ImageCaptureException) = onError(exception)
-        })
+        }
     }
 
     fun unbind() {
-        // Invalidate provider callbacks even when the first bind is still pending.
-        bindRevision++
-        val cameraProvider = provider ?: return
-        if (useCases.isNotEmpty()) cameraProvider.unbind(*useCases.toTypedArray())
-        useCases = emptyList()
-        capture = null
+        val old=adapter
+        adapter=null
+        old?.unbind()
     }
 }

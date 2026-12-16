@@ -86,12 +86,14 @@ def expose(image,material,*,group_id,seed=0,schema_version=EXPOSURE_SCHEMA_VERSI
     image=s.image_rgb(image);shape=image.shape[:2]
     cyan=isinstance(material,CyanotypeMaterial)
     if not cyan and not isinstance(material,PlatinumMaterial):raise ValueError('Unknown iron material')
+    image = s.prepare_exposure(image, material)
     geometry=(structure.cyan_structure if cyan else structure.platinum_structure)(shape,seed,material) if schema_version>=2 else {}
     cover,paper=(geometry['coating'],geometry['paper']) if geometry else s.coating(shape,seed,material.coating_variation,material.edge_loss,material.texture)
     dose=(image[...,2]+material.green_sensitivity*image[...,1])*material.actinic_gain
     humidity_response=math.exp(-3*(material.humidity-.6)**2)
     if schema_version>=2 and not cyan:humidity_response=humidity_response*(.85+.15*geometry['absorption'])
     activated=s.response(dose*humidity_response,material.half_exposure,material.response_contrast)*material.sensitizer_remaining
+    cover = s.apply_reserve(material, cover)
     capacity=cover*(1 if cyan else 2)
     fields=dict(ferric=capacity*(1-activated),ferrous=capacity*activated,iron_removed=uniform_field(shape),
         coating=cover,paper=paper*material.paper_reflectance,residue=uniform_field(shape+(3,)))
@@ -282,6 +284,7 @@ def validate_body(body):
     return s.validate_body(body,CYAN_FAMILY if cyan else NOBLE_FAMILY,'cyanotype_print' if cyan else 'noble_print',
         ('cyanotype_reflection_v' if cyan else 'noble_reflection_v')+str(body.schema_version),spec,cls.MATERIAL,version=body.schema_version)
 
+@s.through_print
 def observe(body,view=ViewingConditions()):
     m=validate_body(body);f=body.fields
     from .observation_compute import sheet

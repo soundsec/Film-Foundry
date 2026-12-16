@@ -76,6 +76,31 @@ def test_v4_freezes_at_exposure_and_zero_scattering_matches_old_transmission():
     np.testing.assert_array_equal(legacy.optical_density_rgb,clear.optical_density_rgb)
 
 
+def test_direct_view_and_scan_follow_frozen_medium_geometry():
+    from film_foundry.app import workflow
+    from film_foundry.app.film_observation import FilmViewingSettings, observe
+    from film_foundry.app.selection_preview import SelectionPreviewSession
+    from film_foundry.core.color import linear_to_srgb
+    from film_foundry.core.scanner import color_temperature_rgb
+    from film_foundry.core.scan_runtime import scan_medium_output
+
+    scene = np.tile(np.linspace(.03, .9, 16, dtype=np.float32)[None, :, None], (12, 1, 3))
+    settings = FilmViewingSettings(light_angle=0.)
+    for key in ("tri_x_400", "kodachrome_64_like", "ilfochrome_classic"):
+        cfg = SelectionPreviewSession().film_config(workflow.film_preset_record(key))
+        medium = develop_negative(scene, cfg, np.random.default_rng(7))
+        relative_light = 10. ** -medium.optical_density_rgb
+        expected = linear_to_srgb(relative_light * color_temperature_rgb(settings.temperature))
+        np.testing.assert_allclose(observe(medium, settings), expected, atol=2e-6)
+        if key == "ilfochrome_classic":
+            assert cfg.scanner.interpreter_key == "reflective_scan"
+            cfg.scanner.transmission_light_ev = 3.
+            scanned = scan_medium_output(medium, cfg)
+            np.testing.assert_allclose(scanned.output_srgb, linear_to_srgb(relative_light), atol=2e-6)
+            with pytest.raises(ValueError, match="reflected light"):
+                observe(medium, replace(settings, mode="transmission"))
+
+
 def test_spectral_archive_minimal_surface_load_and_original_size_export(tmp_path):
     from PIL import Image
     from film_foundry.app.api import WorkflowRequest,run_request

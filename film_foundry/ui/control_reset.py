@@ -2,6 +2,7 @@
 from copy import deepcopy
 from film_foundry.ui.qt import QtCore,QtGui,QtWidgets
 from film_foundry.ui.curve_editor import text
+from film_foundry.ui.typography import ui_px
 
 
 class ResetButton(QtWidgets.QToolButton):
@@ -13,14 +14,14 @@ class ResetButton(QtWidgets.QToolButton):
         color=QtGui.QColor(theme.disabled if not self.isEnabled() else theme.accent if self.underMouse() else theme.muted)
         painter=QtGui.QPainter(self);painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         painter.setPen(QtGui.QPen(color,1.6,QtCore.Qt.PenStyle.SolidLine,QtCore.Qt.PenCapStyle.RoundCap,QtCore.Qt.PenJoinStyle.RoundJoin))
-        painter.translate(self.width()/2-12,self.height()/2-12)
+        painter.scale(self.width() / 24, self.height() / 24)
         painter.drawArc(QtCore.QRectF(6,6,12,12),50*16,285*16)
         painter.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(12.5,8),QtCore.QPointF(16.5,8),QtCore.QPointF(16.5,4)]))
 
 
 def reset_button(parent=None):
     button=ResetButton(parent)
-    button.setFixedSize(24,24)
+    button.setFixedSize(ui_px(24), ui_px(24))
     button.setStyleSheet('QToolButton { padding: 0px; min-width: 0px; }')
     button.setAutoRaise(True)
     return button

@@ -8,6 +8,7 @@ from film_foundry.contracts.insect_silhouette import SIDE, silhouette_pixels
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.inline_editor import present_inline_editor
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.image_view import ImageView
 
 
@@ -175,8 +176,7 @@ class InsectLibraryDialog(QtWidgets.QDialog):
         self.size_choice.setAccessibleName(text('飞虫尺寸', 'Insect size'))
         preview.addWidget(QtWidgets.QLabel(text('飞虫尺寸', 'Insect size')), 3, 0)
         preview.addWidget(self.size_choice, 3, 1)
-        self.preview_note = QtWidgets.QLabel()
-        self.preview_note.setWordWrap(True)
+        self.preview_note = StatusLabel()
         self.preview_note.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         preview.addWidget(self.preview_note, 4, 0, 1, 2)
         self.scene = None
@@ -194,8 +194,7 @@ class InsectLibraryDialog(QtWidgets.QDialog):
         self.remove_button = QtWidgets.QPushButton(text('从库中移除', 'Remove from library'))
         self.remove_button.clicked.connect(self.remove)
         row.addWidget(self.remove_button)
-        self.status = QtWidgets.QLabel()
-        self.status.setWordWrap(True)
+        self.status = StatusLabel()
         layout.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox()
         buttons.addButton(text('使用所选虫形', 'Use selected shape'), QtWidgets.QDialogButtonBox.ButtonRole.AcceptRole)

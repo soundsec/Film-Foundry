@@ -247,6 +247,8 @@ class BathContactRate:
         self.ordered=(config.chemistry.process_events or {}).get('model') in (EVENT_MODEL_V10,EVENT_MODEL_V11,EVENT_MODEL_V12,EVENT_MODEL_V13,EVENT_MODEL_V14,EVENT_MODEL_V15,EVENT_MODEL_V16)
         self.events=events_for(config)
         self.has_shear=any(e['kind']=='emulsion_shear' for e in self.events)
+        from .roll_coating import has_field
+        self.relative_wear = self.has_shear or has_field(config.film.halide_pattern, "reserve")
         self.coverage_transitions={};self.shear_transitions={};self.prepared_surface=None
         self.pore_wash_fields = {s.process_event_index: None for s in self.program.steps
                                  if s.action.value == "wash_pore_liquor"}

@@ -32,6 +32,7 @@ from film_foundry.contracts.spectral_optics import SpectralMaterialProfile, Spec
 Matrix3 = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
 Vector3 = tuple[float, float, float]
 SCANNER_COLOR_RESPONSE_MODELS = ("simple_channel_adjust_v1",)
+FILM_PREPARATION_MODEL = "film_preparation_v1"
 MONO_RGB_EXPOSURE = "rgb_layer_projection_v1"
 MONO_LEGACY_EXPOSURE = "legacy_luminance_v1"
 
@@ -52,6 +53,8 @@ def portable_film_parameters(parameters):
         parameters = {k: v for k, v in parameters.items() if k != "recommended_develop_preset"}
     if parameters.get("base_density_role") is None and "base_density_role" in parameters:
         parameters = {k: v for k, v in parameters.items() if k != "base_density_role"}
+    if "relief_response" in parameters and parameters["relief_response"] is None:
+        parameters = {k: v for k, v in parameters.items() if k != "relief_response"}
     if "optical_evidence" in parameters and parameters["optical_evidence"] is None:
         parameters = {k: v for k, v in parameters.items() if k != "optical_evidence"}
     if "reaction_profile" in parameters and parameters["reaction_profile"] is None:
@@ -155,6 +158,7 @@ class FilmStockConfig:
     recommended_develop_preset: str | None = field(default=None, kw_only=True)
     recommended_ei: float | None = field(default=None, kw_only=True)
     process_response: dict[str, object] | None = None
+    relief_response: dict[str, object] | None = field(default=None, kw_only=True)
     reaction_profile: dict[str, object] | None = field(default=None, kw_only=True)
     optical_evidence: list[dict] | None = field(default=None, kw_only=True)
     carbon_backing: dict[str, object] | None = field(default=None, kw_only=True)
@@ -204,7 +208,7 @@ class FilmStockConfig:
     @property
     def supports_ordered_coatings(self):
         from film_foundry.contracts.coating_stack import has_layer_separation
-        return self.medium_family in ("", "film") and has_layer_separation(
+        return self.medium_family in ("", "film", "paper") and has_layer_separation(
             self.coating_stack, silver_only=self.effective_record_count == 1)
 
     def require_separated_coatings(self):
@@ -227,11 +231,15 @@ class FilmStockConfig:
         validate_monochrome_exposure_model(self.monochrome_exposure_model)
         from film_foundry.contracts.coating_stack import validate_stack
         self.coating_stack = validate_stack(self.coating_stack)
+        if self.relief_response is not None:
+            from film_foundry.contracts.relief_response import validate_response
+            self.relief_response = validate_response(self.relief_response)
         if self.optical_evidence is not None:
             from film_foundry.contracts.optical_evidence import validate_evidence
             self.optical_evidence = validate_evidence(self.optical_evidence)
-        from film_foundry.contracts.roll_coating import validate_halide_pattern
+        from film_foundry.contracts.roll_coating import validate_halide_pattern, validate_layer_stock
         self.halide_pattern = validate_halide_pattern(self.halide_pattern)
+        validate_layer_stock(self.halide_pattern, self)
         if self.spectral_material_profile is not None:
             self.spectral_material_profile = SpectralMaterialProfile.from_value(self.spectral_material_profile)
         if self.spectral_exposure_profile is not None:
@@ -455,6 +463,8 @@ class DevelopRecipeConfig:
     program_key: str = "auto"
     process_steps: tuple[dict[str, object], ...] | None = None
     coating_program: dict | None = field(default=None, kw_only=True)
+    form_emulsion_geometry: bool = field(default=False, kw_only=True)
+    emulsion_dry_s: float = field(default=600., kw_only=True)
 
     bath_overrides: tuple[dict[str, object], ...] | None = None
     process_events: dict[str, object] | None = None
@@ -571,6 +581,23 @@ class DevelopRecipeConfig:
 ChemistryConfig = DevelopRecipeConfig
 
 
+def normalize_display_range(value):
+    """Accept a luminance pair or two RGB triples in linear display space."""
+    if value is None:
+        return None
+    message = "固定黑白位需满足 0 ≤ 黑位 < 白位 ≤ 1 / Invalid fixed display range"
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(message)
+    rgb = isinstance(value[0], (list, tuple))
+    if rgb and not all(isinstance(item, (list, tuple)) and len(item) == 3 for item in value):
+        raise ValueError(message)
+    for black, white in (zip(*value) if rgb else (value,)):
+        if (type(black) not in (int, float) or type(white) not in (int, float)
+                or not 0 <= black < white <= 1 or white-black <= 1e-6):
+            raise ValueError(message)
+    return tuple(tuple(map(float, item)) for item in value) if rgb else tuple(map(float, value))
+
+
 @dataclass(slots=True)
 class ScannerConfig:
     """扫描/打印解释。"""
@@ -584,6 +611,7 @@ class ScannerConfig:
         self.straighten_degrees = straighten_angle(self.straighten_degrees)
         self.base_sample_rect = rectangle(self.base_sample_rect)
         self.base_reference_rgb = base_reference_rgb(self.base_reference_rgb)
+        self.scan_fixed_range = normalize_display_range(self.scan_fixed_range)
         if self.spectral_observation_profile is not None:
             self.spectral_observation_profile = SpectralObservationProfile.from_value(self.spectral_observation_profile)
     # New scanner controls are orthogonal to the developed-medium identity.
@@ -661,12 +689,40 @@ class ScannerConfig:
     # diagnostics, but they leave the print-like mapping visibly grey.
     scan_normalize_strength: float = 0.45
     scan_normalize_mode: str = "luma"
+    # One black/white pair in linear display light, or a pair of RGB triples.
+    # None keeps the existing per-frame percentile measurement.
+    scan_fixed_range: tuple[float, float] | tuple[Vector3, Vector3] | None = None
     scan_black_percentile: float = 0.3
     scan_white_percentile: float = 99.7
     crop_rect: tuple[float,float,float,float] | None = None
     straighten_degrees: float = 0.
     base_sample_rect: tuple[float,float,float,float] | None = None  # Legacy saved region
     base_reference_rgb: Vector3 | None = None
+    base_reference_space: str = "recorded_rgb"  # Older eyedropper picks stored the device-encoded sample.
+    capture_geometry: str = "auto"
+    reflection_light_angle: float = 0.  # Signed degrees from the surface normal.
+    reflection_view_angle: float = 0.
+    reflection_lighting: str = "directional"
+    # Missing settings keep the former lamp for each kind of reflection master.
+    reflection_light_ev: float | None = None
+    reflection_light_temperature_k: float | None = None
+    sensor_gain_ev: float = 0.
+    material_role: str | None = None  # Select a role within a multi-body material group.
+    stray_light_fraction: float = 0.  # Fraction redistributed over a local neighbourhood.
+    stray_light_radius_px: int = 8
+    dark_signal: float = 0.  # Additive offset as a fraction of sensor full scale.
+    readout_bits: int = 0  # Zero preserves continuous readout.
+    # Opt-in hypothesis for transparent film. The master remains unchanged.
+    film_optics: str = "effective"
+    slab_refractive_index: float = 1.5
+    slab_backing_reflectance: float = 1.
+    transmission_cone_deg: float = 0.
+    slab_quadrature_order: int = 16
+    emulsion_relief: bool = False  # Optional front port of a backed slab.
+    relief_height_um: float = 3.
+    relief_roughness: float = .1
+    relief_azimuth_deg: float = 0.
+    reflection_lights: list[dict] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -872,6 +928,11 @@ class FilmBorderConfig:
     imprint_gate_locked: bool = True
     imprint_source_orientation: int = 1  # EXIF transform applied by the source decoder.
     imprint_pair_gate: str | None = None  # Exposure window on a composed half-frame pair.
+    edge_design: dict | None = None  # Independent outer margins and overlapping perforation belts.
+    edge_optics: dict | None = None  # Native transport damage and independent stray-light paths.
+    film_size_mm: tuple[float, float] | None = None  # User caption, not a change to material scale.
+    frame_data: dict | None = None  # Bound to the exposed frame, never a reusable preset.
+    imprint_optics: dict | None = None  # None retains the original camera-back laser raster.
 
 
 @dataclass(slots=True)
@@ -957,7 +1018,17 @@ class DarkroomConfig:
         if type(settings.layered_response) is not bool or type(settings.independent_coating_grain) is not bool:
             raise ValueError("Coating response and grain switches must be boolean")
         stack = validate_stack(self.film.coating_stack)
+        from film_foundry.contracts.roll_coating import has_layer_stock, validate_layer_stock
+        selective_stock = has_layer_stock(self.film.halide_pattern)
+        if selective_stock:
+            validate_layer_stock(self.film.halide_pattern, self.film)
+            if frozen_mode == "reduced":
+                raise ValueError("逐层库存需要分层潜影 / Layer stock requires a latent exposed by coating")
         wet_light = self.wet_light_requires_layers
+        from film_foundry.contracts.coating_stack import support_reflectance
+        backed = support_reflectance(stack) is not None
+        if backed and (wet_light or self.film.spectral_material_profile is not None or frozen_mode == "reduced"):
+            raise ValueError("Opaque RGB support requires dry layered exposure and an RGB optical master")
         if wet_light and (not stack or stack.get("exposure_basis", "physical") != "physical" or frozen_mode == "reduced"):
             raise ValueError("Wet re-exposure requires a physical coating stack and a latent exposed by coating")
         if stack is None:
@@ -969,7 +1040,16 @@ class DarkroomConfig:
             if frozen_mode == "reduced":
                 raise ValueError("A layer-colored coupler requires a physical coating inventory")
             ordered = True
-        ordered = ordered or wet_light
+        if any("preloaded_dyes" in row for row in stack["layers"]):
+            if frozen_mode == "reduced":
+                raise ValueError("Preloaded dyes require their exposure-time physical coating inventory")
+            ordered = True
+        if any("dissolution_factor" in row or "bleach_donor_to" in row
+               or "deposition_pore" in row.get("non_imaging", {}) for row in stack["layers"]):
+            if frozen_mode == "reduced":
+                raise ValueError("Layer-specific silver reactions need the original ordered coating inventories")
+            ordered = True
+        ordered = ordered or wet_light or backed or selective_stock
         stack["mode"] = "ordered" if ordered else "reduced"
         stack.pop("independent_grain", None)
         if ordered and settings.independent_coating_grain:
@@ -980,6 +1060,11 @@ class DarkroomConfig:
     def from_dict(cls, data: dict[str, Any]) -> "DarkroomConfig":
         if not isinstance(data, dict):
             raise ValueError("Darkroom configuration root must be a mapping object.")
+        if data.get("model") == FILM_PREPARATION_MODEL:
+            raise ValueError(
+                "请在「片材制备」中加载制备预设，当前入口需要暗房配置。"
+                " / Load film_preparation_v1 in Film preparation or use apply_preparation()."
+            )
 
         def section(name: str) -> dict[str, Any]:
             value = data.get(name, {})
@@ -1066,7 +1151,7 @@ class DarkroomConfig:
         film_border_data = section("film_border")
         if film_border_data:
             for key in ("factory_offset_top", "factory_offset_bottom", "advance_marker_offset",
-                        "factory_light_color_rgb", "factory_ink_transmission_rgb", "imprint_position_xy", "imprint_light_color_rgb"):
+                        "factory_light_color_rgb", "factory_ink_transmission_rgb", "imprint_position_xy", "imprint_light_color_rgb", "film_size_mm"):
                 if isinstance(film_border_data.get(key), list):
                     film_border_data[key] = tuple(film_border_data[key])
             if film_border_data.get("imprint_style", "none") != "none":

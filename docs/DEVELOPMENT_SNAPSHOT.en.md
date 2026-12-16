@@ -2,15 +2,46 @@
 
 [中文](DEVELOPMENT_SNAPSHOT.md) · [Changelog](CHANGELOG.en.md) · [Project home](../README.en.md)
 
-> This snapshot documents the source tree. The displayed versions are Desktop 0.5.0 and Android 0.2.0. See the changelog for earlier binary releases.
+This snapshot covers [Windows 0.5.3](CHANGELOG.en.md#windows-053) and [Android 0.2.2](CHANGELOG.en.md#android-022). See the [changelog](CHANGELOG.en.md) for each release.
+
+---
+
+## 2026-12-16 · Camera controls, recipe files, and reference photographs
+
+- **Desktop**: Switched the first tour, default gate-insect preview, and three-scene comparison to team-shot photographs (*Red fruit and leaves*, *Eaves bell*, and *City at night*), updated workbench screenshots and one-page quickstart PDFs, and fixed K-14 bath-editor reversal metadata and wire-probe source binding.
+- **Mobile**: Added default Simple/Pro roll camera modes (Auto / S / M, vertical manual focus ring with double-tap AF reset), global/center/spot metering, independent in-app text scaling, and coaxial `↻` recentering shared across live relief, standalone relief, and silver plate viewers.
+- **Recipe sharing**: Both platforms use a shared material dictionary to shorten custom `FFS2:` codes. If the short code exceeds 400 characters, the full selection is saved as a single `.ffc2` file.
+
+---
+
+## 2026-12-15 · Grain and film viewing
+
+- **Desktop**: Restored grain in externally supplied dyes under K-14-like development and refreshed the affected stock previews; existing masters remain unchanged while frames with saved latents can be redeveloped.
+- **Mobile**: New lightweight rolls share one grain sample set with independent per-layer responses; enabling Relief in [Scene transmission](MOBILE_GUIDE.en.md#view-emulsion-relief) adds tilt-driven surface reflections; integral instant and peel-apart packs unload independently.
+
+---
+
+## 2026-12-14 · Candidate source
+
+- **Desktop**: The bath workbench supports inspecting intermediate bath states, film preparation and edge layouts support per-workspace overrides, and transparent film supports comparing transmission and backed reflection on the same master.
+- **Mobile**: Camera pages are organized by material family, and the library groups prints and recovered negatives in stacks. Both platforms exchange parameters via `FFS2:` short codes or full `FFC2:` recipes.
+
+---
+
+## 2026-12-12 · Published releases
+
+- **Windows 0.5.2**: Adds 11 Kodachrome-like slide stocks and seven companion processes at recommended exposure indices, independent storage tracking for rolls and bottles, and [profile migration and backup](DESKTOP_GUIDE.en.md#profile-backup).
+- **Android 0.2.1**: Adds Blue Phoenix, restores edge-lettering labels, and supports direct transmission viewing for frames with undetermined polarity. Both platforms support [recipe sharing](MOBILE_GUIDE.en.md#baths-and-recipes) via `FFS1` offline short codes.
 
 ---
 
 ## 2026-11-28 · From a coating recipe to a developed frame
 
-- **Expose.** Compare emulsion-first and base-first loading, or give individual emulsions different response curves. An internal filter acts on the light that passes through it. [Desktop guide](DESKTOP_GUIDE.en.md#coatings)
-- **Develop and compare.** Reopen a layered latent, keep the bath and scan fixed, and switch grain generation. The sample page includes matched crops. [Experimental stock comparison](SHOWCASE.en.md#coatings)
-- **Translate.** Desktop reads packs from the project or executable’s languages directory. Android can import the same JSON format from Downloads. [Desktop translation packs](TRANSLATING.en.md) · [Android translation packs](../android/TRANSLATING.md)
+- **Exposure**: Compare emulsion-first and base-first loading, or assign distinct spectral sensitivity curves per emulsion layer to inspect how internal filters affect downstream layers. [Desktop guide](DESKTOP_GUIDE.en.md#coatings)
+- **Development comparison**: Reopen a layered latent under fixed bath and scanner settings to compare grain modes. The showcase provides matched crops. [Experimental stock comparison](SHOWCASE.en.md#coatings)
+- **Translations**: Desktop reads language packs from the repository or executable `languages` directory; Android imports the same JSON format from Downloads. [Desktop translation packs](TRANSLATING.en.md) · [Android translation packs](../android/TRANSLATING.md)
+
+---
 
 ## 2026-11-24 · Desktop DNG Decoding, Batch Entry Points, and Sample Plates
 

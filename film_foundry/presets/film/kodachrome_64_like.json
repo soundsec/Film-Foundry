@@ -3,6 +3,7 @@
     "name": "Kodachrome 64",
     "recommended_ei": 64,
     "medium_process": "slide",
+    "relief_response": {"model": "emulsion_relief_response_v1", "retention": 1.0},
     "image_polarity": "positive",
     "color_process": "color",
     "base_density_role": "support_only",

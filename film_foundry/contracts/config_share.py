@@ -25,6 +25,7 @@ from film_foundry.contracts.data_kernel import (
 
 _MAX_DECODED_BYTES = 262144
 _MAX_INPUT_CHARS = 524288
+SOCIAL_LIMIT = 400
 _ALLOWED_FIELDS = frozenset(CONFIG_SHARE_FIELDS)
 _FIELD_ALIASES = {"chemistry": "develop"}
 _TOKEN_CHARS = frozenset(
@@ -118,11 +119,19 @@ def _parse_document(decoded: bytes) -> dict[str, object]:
     return _jsonable(envelope)
 
 
-def offline_share_code(text: str) -> str:
-    """Repack the original document bytes, preserving both recipe and collection semantics."""
+def share_text(text: str) -> str | None:
+    """Return a complete printable code, or None when the entire document needs a file."""
     raw = _document_bytes(text)
     _parse_document(raw)
-    return short_share.encode(raw)
+    candidate = short_share.encode(raw)
+    return candidate if len(candidate) <= SOCIAL_LIMIT else None
+
+
+def offline_share_code(text: str) -> str:
+    code = share_text(text)
+    if code is None:
+        raise ValueError("配方超过 400 字符，请分享 .ffc2 文件。 / Share this recipe as an .ffc2 file (over 400 characters).")
+    return code
 
 
 def full_share_code(text: str) -> str:
@@ -138,7 +147,7 @@ def _document_bytes(text: object) -> bytes:
     if len(source) > _MAX_INPUT_CHARS:
         raise ValueError("config share payload is too large.")
     raw = "".join(source.split()).lstrip("\ufeff")
-    if raw.startswith(short_share.PREFIX):
+    if raw.startswith((short_share.PREFIX, short_share.ASCII_PREFIX)):
         return short_share.decode(raw)
     if raw.startswith("FFC1:"):
         raise ValueError(

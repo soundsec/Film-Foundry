@@ -21,13 +21,13 @@ class LibrarySelectionBar<T>(private val shell: MobileShell,private val allowed:
         fun action(zh: String,en: String,run: ()->Unit)=Button(context).apply {
             text=shell.copy(zh,en);shell.styleButton(this);setOnClickListener { if(allowed()) run() }
         }
-        actions.addView(action("全选","Select all",all),LayoutParams(0,-2,1f))
-        actions.addView(action("取消","Cancel") { clear() },LayoutParams(0,-2,1f))
-        if(exportSelected==null) actions.addView(delete,LayoutParams(0,-2,1f))
-        dock.addView(actions)
+        actions.addView(action("全选","Select all",all),LayoutParams(0,-1,1f))
+        actions.addView(action("取消","Cancel") { clear() },LayoutParams(0,-1,1f))
+        if(exportSelected==null) actions.addView(delete,LayoutParams(0,-1,1f))
+        dock.addView(actions,LayoutParams(-1,-2))
         if(exportSelected!=null) dock.addView(LinearLayout(context).apply {
-            addView(export,LayoutParams(0,-2,1f));addView(delete,LayoutParams(0,-2,1f))
-        })
+            addView(export,LayoutParams(0,-1,1f));addView(delete,LayoutParams(0,-1,1f))
+        },LayoutParams(-1,-2))
         listOf(delete,export).forEach { shell.styleButton(it) };refresh()
     }
     fun clearBindings() { bindings.clear() }

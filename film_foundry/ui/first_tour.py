@@ -9,7 +9,7 @@ from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.preferences import load_preferences,save_preferences
 from film_foundry.ui.work_dialog import WorkDialog
 
-SAMPLE=Path(__file__).resolve().parents[1]/'assets'/'astronaut.png'
+SAMPLE=Path(__file__).resolve().parents[1]/'assets'/'selection_fruit.jpg'
 
 
 class FirstTour(WorkDialog):

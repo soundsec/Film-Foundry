@@ -12,7 +12,8 @@ enum class MaterialFamily(val id: String) {
 /** Task-owned immutable state. Stages are explicit; observing never advances time. */
 class PhoneMaterialState internal constructor(val family: MaterialFamily,val groupId: String,val seed: Long,
     val width: Int,val height: Int,val stage: String,val elapsedSeconds: Double,
-    parameters: Map<String,Any?>,internal val data: Map<String,FloatNd>,history: List<Map<String,Any?>>,val arithmetic: String) {
+    parameters: Map<String,Any?>,internal val data: Map<String,FloatNd>,history: List<Map<String,Any?>>,val arithmetic: String,
+    internal val firstRow: Int=0,internal val fullHeight: Int=height) {
     val parameters: Map<String,Any?> = MaterialSnapshot.film(MaterialSnapshot.capture(parameters))
     internal val history=history.map { MovieMasterCodec.snapshot(it) }
     fun fields()=data.mapValues { it.value.copy() }
@@ -56,7 +57,8 @@ object PhoneMaterialKernel {
         return pixels
     }
     fun expose(family: MaterialFamily,image: RgbVolume,parameters: Map<String,Any?> = emptyMap(),
-        groupId: String,seed: Long=0,checkCancel: ()->Unit={},arithmetic: String=ARITHMETIC_HALF): PhoneMaterialState {
+        groupId: String,seed: Long=0,checkCancel: ()->Unit={},arithmetic: String=ARITHMETIC_HALF,
+        firstRow: Int=0,fullHeight: Int=image.height): PhoneMaterialState {
         require(arithmetic==ARITHMETIC_FULL || arithmetic==ARITHMETIC_HALF) { "Unsupported material arithmetic" }
         require(groupId.isNotBlank() && seed>=0)
         val defaults=when(family) {
@@ -66,6 +68,9 @@ object PhoneMaterialKernel {
         }
         val m=MovieMasterCodec.snapshot(defaults+parameters);validateKinds(family,m)
         val w=image.width;val h=image.height;val size=addressablePixels(w,h).toInt()
+        require(firstRow>=0 && firstRow<=fullHeight-h)
+        addressablePixels(w,fullHeight)
+        val offset=firstRow*w
         require(image.linearRgb.all { it.isFinite() && it>=0 }) { "Material input must be finite nonnegative linear RGB" }
         val f=linkedMapOf<String,FloatNd>()
         fun field(key: String,channels: Int=0,value: Float=0f): FloatArray {
@@ -75,7 +80,7 @@ object PhoneMaterialKernel {
         val half=n(m,"half_exposure",if(family in listOf(MaterialFamily.CYANOTYPE,MaterialFamily.PLATINUM)) .3 else .18,.001,20.0)
         val contrast=n(m,"response_contrast",when(family) { MaterialFamily.CYANOTYPE->2.0;MaterialFamily.PLATINUM->.95;MaterialFamily.PAPER->2.2;MaterialFamily.SILVER->1.65;else->1.0 },.2,8.0)
         val texture=n(m,"texture",.2,0.0,1.0)
-        fun reflectance(i: Int)=n(m,"paper_reflectance",.93,.01,1.0)*(1-texture*.04*(.5+.5*noise((i%w)*.15,(i/w)*.15,seed+19)))
+        fun reflectance(i: Int)=n(m,"paper_reflectance",.93,.01,1.0)*(1-texture*.04*(.5+.5*noise((i%w)*.15,(firstRow+i/w)*.15,seed+19)))
         fun response(d: Double)=(d/half).pow(contrast).let { if(it.isInfinite())1.0 else it/(1+it) }
         fun sample(i: Int,c: Int)=image.linearRgb[i*3+c].toDouble()
         if(family in listOf(MaterialFamily.PEEL,MaterialFamily.INSTANT)) {
@@ -91,7 +96,7 @@ object PhoneMaterialKernel {
             if(family==MaterialFamily.INSTANT) { field("opacifier",value=1f);field("stabilization") }
             for(i in 0 until size) {
                 if(i and 4095==0)checkCancel();paper[i]=reflectance(i).toFloat()
-                backing[i]=(.5+.1*noise(i%w*.03,i/w*.03,seed+7)).toFloat()
+                backing[i]=(.5+.1*noise(i%w*.03,(firstRow+i/w)*.03,seed+7)).toFloat()
                 for(c in 0 until channels) {
                     val dose=if(channels==1).2126*sample(i,0)+.7152*sample(i,1)+.0722*sample(i,2) else sample(i,c)
                     val v=(dose/(dose+halfExposure[c])).toFloat();val k=i*channels+c
@@ -110,8 +115,8 @@ object PhoneMaterialKernel {
                 val blue = sample(i,2) + .06*sample(i,1)
                 val dose = if(iodized == 1.0) blue else iodized*blue + (1-iodized)*(.2126*sample(i,0)+.7152*sample(i,1)+.0722*sample(i,2))
                 latent[i]=response(dose).toFloat()
-                px[i]=(.5+.25*noise(i%w*.01,i/w*.7,seed)).toFloat();py[i]=(.5+.05*noise(i%w*.2,i/w*.03,seed+1)).toFloat()
-                grain[i]=(.5+.5*noise(i%w*.8,i/w*.8,seed+2)).toFloat();rough[i]=(rough[i]+texture*.025*grain[i]).coerceIn(.02,1.0).toFloat()
+                px[i]=(.5+.25*noise(i%w*.01,(firstRow+i/w)*.7,seed)).toFloat();py[i]=(.5+.05*noise(i%w*.2,(firstRow+i/w)*.03,seed+1)).toFloat()
+                grain[i]=(.5+.5*noise(i%w*.8,(firstRow+i/w)*.8,seed+2)).toFloat();rough[i]=(rough[i]+texture*.025*grain[i]).coerceIn(.02,1.0).toFloat()
             }
         } else if(family==MaterialFamily.PAPER) {
             val dose=field("dose",3);image.linearRgb.copyInto(dose)
@@ -129,9 +134,9 @@ object PhoneMaterialKernel {
             val external=if(externalLoad>0) field("external_silver") else null
             val supplied=if(external!=null) field("external_supplied") else null
             if(external!=null) { field("external_deposit");field("external_removed") }
-            val paint=PhoneMaterialBath.wetPainter(w,h,seed,m)
+            val paint=PhoneMaterialBath.wetPainter(w,fullHeight,seed,m)
             for(i in 0 until size) {
-                if(i and 4095==0)checkCancel();val sampleCoat=paint(i)
+                if(i and 4095==0)checkCancel();val sampleCoat=paint(offset+i)
                 coat[i]=sampleCoat.coating;halide[i]=sampleCoat.coating;flow[i]=sampleCoat.flow;rough[i]=sampleCoat.roughness;surface[i]=sampleCoat.surface
                 if(external!=null && supplied!=null) { external[i]=(coat[i]*externalLoad).toFloat();supplied[i]=external[i] }
                 dose[i]=(sample(i,2)+sample(i,1)*.06).toFloat()
@@ -148,39 +153,54 @@ object PhoneMaterialKernel {
             val absorption=if(cyan) null else field("absorption")
             val access=if(cyan) null else field("clear_access")
             if(cyan) {field("reduced_pigment");field("blue_pigment")}
-            else {field("spent_ferric");field("platinum_salt");field("palladium_salt");field("platinum");field("palladium");field("metal_removed")}
+            // Bind fixed inventories once, keeping the original archive field order.
+            val spentFerric=if(cyan) null else field("spent_ferric")
+            val ptSalt=if(cyan) null else field("platinum_salt")
+            val pdSalt=if(cyan) null else field("palladium_salt")
+            val ptMetal=if(cyan) null else field("platinum")
+            val pdMetal=if(cyan) null else field("palladium")
+            if(!cyan) field("metal_removed")
+            val green=n(m,"green_sensitivity",.05,0.0,1.0)
+            val actinic=n(m,"actinic_gain",1.0,.001,20.0)
+            val sensitivity=n(m,"sensitizer_remaining",1.0,0.0,1.0)
             val humidity=exp(-3*(n(m,"humidity",.6,0.0,1.0)-.6).pow(2))
-            val cyanPaint=if(cyan) PhoneMaterialBath.cyanPainter(w,h,seed,m) else null
-            val noblePaint=if(cyan) null else PhoneMaterialBath.noblePainter(w,h,seed,m)
+            val cyanPaint=if(cyan) PhoneMaterialBath.cyanPainter(w,fullHeight,seed,m) else null
+            val noblePaint=if(cyan) null else PhoneMaterialBath.noblePainter(w,fullHeight,seed,m)
             val platinum=if(cyan) 0.0 else n(m,"platinum_fraction",.4,0.0,1.0)
             val printout = if(cyan) 0.0 else n(m,"printout_strength",0.0,0.0,1.0)*n(m,"humidity",.6,0.0,1.0)
             for(i in 0 until size) {
                 if(i and 4095==0)checkCancel()
-                if(cyan) {val coat=cyanPaint!!(i);coating[i]=coat.coating;paper[i]=coat.paper;binding!![i]=coat.binding;fibers[i]=coat.fibers}
-                else {val coat=noblePaint!!(i);coating[i]=coat.coating;paper[i]=coat.paper;absorption!![i]=coat.absorption;access!![i]=coat.clearAccess;fibers[i]=coat.fibers
-                    f.getValue("platinum_salt").values[i]=(coating[i]*platinum).toFloat();f.getValue("palladium_salt").values[i]=(coating[i]*(1-platinum)).toFloat()}
+                if(cyan) {val coat=cyanPaint!!(offset+i);coating[i]=coat.coating;paper[i]=coat.paper;binding!![i]=coat.binding;fibers[i]=coat.fibers}
+                else {val coat=noblePaint!!(offset+i);coating[i]=coat.coating;paper[i]=coat.paper;absorption!![i]=coat.absorption;access!![i]=coat.clearAccess;fibers[i]=coat.fibers
+                    ptSalt!![i]=(coating[i]*platinum).toFloat();pdSalt!![i]=(coating[i]*(1-platinum)).toFloat()}
                 val capacity=coating[i]*(if(cyan)1 else 2)
-                val active=response((sample(i,2)+sample(i,1)*n(m,"green_sensitivity",.05,0.0,1.0))*n(m,"actinic_gain",1.0,.001,20.0)*humidity*(if(cyan) 1.0 else .85+.15*absorption!![i]))*n(m,"sensitizer_remaining",1.0,0.0,1.0)
+                val active=response((sample(i,2)+sample(i,1)*green)*actinic*humidity*(if(cyan) 1.0 else .85+.15*absorption!![i]))*sensitivity
                 ferric[i]=(capacity*(1-active)).toFloat();ferrous[i]=(capacity*active).toFloat()
                 if(printout > 0) {
-                    val pt = (f.getValue("platinum_salt").values[i]*active*printout).toFloat()
-                    val pd = (f.getValue("palladium_salt").values[i]*active*printout).toFloat()
-                    f.getValue("platinum").values[i]=pt; f.getValue("platinum_salt").values[i]-=pt
-                    f.getValue("palladium").values[i]=pd; f.getValue("palladium_salt").values[i]-=pd
+                    val pt = (ptSalt!![i]*active*printout).toFloat()
+                    val pd = (pdSalt!![i]*active*printout).toFloat()
+                    ptMetal!![i]=pt; ptSalt[i]-=pt
+                    pdMetal!![i]=pd; pdSalt[i]-=pd
                     val spent=2*(pt+pd)
-                    f.getValue("spent_ferric").values[i]=spent; ferrous[i]=(ferrous[i]-spent).coerceAtLeast(0f)
+                    spentFerric!![i]=spent; ferrous[i]=(ferrous[i]-spent).coerceAtLeast(0f)
                 }
             }
         }
         quantize(f,arithmetic)
-        return PhoneMaterialState(family,groupId,seed,w,h,"exposed",0.0,m,f,listOf(mapOf("operation" to "expose","model" to MODEL)),arithmetic)
+        return PhoneMaterialState(family,groupId,seed,w,h,"exposed",0.0,m,f,listOf(mapOf("operation" to "expose","model" to MODEL)),arithmetic,firstRow,fullHeight)
     }
 
     /** Intermediate states are private to this run, so their pixel buffers can pass directly to the next bath. */
     fun form(family: MaterialFamily,image: RgbVolume,material: Map<String,Any?>,groupId: String,seed: Long,
-             steps: List<Pair<String,Map<String,Any?>>>): MaterialProducts {
-        var state=expose(family,image,material,groupId,seed)
-        for((operation,parameters) in steps) state=processFields(state,state.data,operation,parameters,{})
+             steps: List<Pair<String,Map<String,Any?>>>,checkCancel: ()->Unit={}): MaterialProducts {
+        return formRows(family,image,material,groupId,seed,steps,0,image.height,checkCancel)
+    }
+
+    /** All coordinates, contact times and coating patterns refer to the same sheet. */
+    fun formRows(family: MaterialFamily,image: RgbVolume,material: Map<String,Any?>,groupId: String,seed: Long,
+                 steps: List<Pair<String,Map<String,Any?>>>,firstRow: Int,fullHeight: Int,checkCancel: ()->Unit): MaterialProducts {
+        var state=expose(family,image,material,groupId,seed,checkCancel,firstRow=firstRow,fullHeight=fullHeight)
+        for((operation,parameters) in steps) state=processFields(state,state.data,operation,parameters,checkCancel)
         return finish(state)
     }
 
@@ -217,11 +237,11 @@ object PhoneMaterialKernel {
                     val peeling = operation=="separate"
                     val direction = if(peeling) state.history.lastOrNull { it["operation"]=="spread" }?.get("direction") ?: "down" else "down"
                     val vertical = direction=="down" || direction=="up"
-                    val length = if(vertical) state.height else state.width
+                    val length = if(vertical) state.fullHeight else state.width
                     if(peeling) {
                         require(direction in listOf("up","down","left","right"))
                         val fraction=n(m,"peel_travel_fraction",0.0,0.0,1.0)
-                        val travel=n(m,"material_long_edge_mm",100.0,10.0,1000.0)*length/max(state.width,state.height)
+                        val travel=n(m,"material_long_edge_mm",100.0,10.0,1000.0)*length/max(state.width,state.fullHeight)
                         seconds=fraction*travel/n(p,"speed_mm_s",25.0,.1,1000.0)
                     }
                     val tau=n(m,"reaction_seconds",60.0,.1,86400.0)
@@ -256,7 +276,7 @@ object PhoneMaterialKernel {
                     each { i ->
                         val local=a("coverage")[i]*a("contact")[i]*thermalTransfer.toFloat()
                         val contactTime=if(peeling) {
-                            val coord=if(vertical) i/state.width else i%state.width
+                            val coord=if(vertical) state.firstRow+i/state.width else i%state.width
                             val along=if(direction=="up" || direction=="left") length-1-coord else coord
                             seconds*(along+.5)/length
                         } else activeSeconds
@@ -322,14 +342,14 @@ object PhoneMaterialKernel {
                     val r=rate(n(m,"gilding_seconds",20.0,.1,86400.0))
                     each { i->a("gold")[i]+=max(0f,ceiling-a("gold")[i])*r };stage="gilded"
                 }
-                "tarnish" -> {requireStage("fixed","gilded");val amount=n(p,"amount",.2,0.0,1.0);each { i->a("tarnish")[i]=(a("tarnish")[i]+amount*(.6+.4*noise(i%state.width*.02,i/state.width*.02,state.seed+45))).coerceIn(0.0,1.0).toFloat() }}
+                "tarnish" -> {requireStage("fixed","gilded");val amount=n(p,"amount",.2,0.0,1.0);each { i->a("tarnish")[i]=(a("tarnish")[i]+amount*(.6+.4*noise(i%state.width*.02,(state.firstRow+i/state.width)*.02,state.seed+45))).coerceIn(0.0,1.0).toFloat() }}
                 else -> error("Unsupported reduced plate operation: $operation")
             }
         } else if(family==MaterialFamily.PAPER) {
             val rc=PhoneMaterialBath.paperBase(family,m)=="rc"
             val bath=PhoneMaterialBath.contact(p)
             val uptake=n(m,"water_uptake_seconds",25.0,.1,7200.0)
-            fun wetAccess()=PhoneMaterialBath.hydrate(a("paper_moisture"),state.width,state.height,seconds,temperature,uptake,rc,bath,checkCancel)
+            fun wetAccess()=PhoneMaterialBath.hydrate(a("paper_moisture"),state.width,state.fullHeight,seconds,temperature,uptake,rc,bath,checkCancel,state.firstRow)
             when(operation) {
                 "develop" -> {
                     requireStage("exposed","developed")
@@ -337,17 +357,21 @@ object PhoneMaterialKernel {
                     require(developer in listOf("material","bw","color")) { "Unknown paper developer capability: $developer" }
                     val formDye=m["kind"]=="color" && developer!="bw"
                     wetAccess();val r=rate(20.0)
+                    val response=PaperResponse(m)
+                    val stain=floatArrayOf(.002f,.004f,.008f)
+                    val dose=a("dose");val coating=a("coating");val silver=a("silver")
+                    val halide=a("halide");val dye=a("dye");val residue=a("residue")
                     each { i->
                         var developed=0.0
                         for(c in 0..2) {
                             val k=i*3+c
-                            val target=a("coating")[i]*paperResponse(a("dose"),i,c,m)
-                            val amount=min(a("halide")[k],max(0f,target-a("silver")[k]))*r
-                            a("halide")[k]-=amount;a("silver")[k]+=amount;developed+=amount.toDouble()
-                            if(formDye)a("dye")[k]=(a("dye")[k]+amount).coerceAtMost(a("coating")[i])
+                            val target=coating[i]*response.value(dose,i,c)
+                            val amount=min(halide[k],max(0f,target-silver[k]))*r
+                            halide[k]-=amount;silver[k]+=amount;developed+=amount.toDouble()
+                            if(formDye)dye[k]=(dye[k]+amount).coerceAtMost(coating[i])
                         }
                         val mean=(developed/3).toFloat()
-                        for(c in 0..2)a("residue")[i*3+c]+=mean*floatArrayOf(.002f,.004f,.008f)[c]
+                        for(c in 0..2)residue[i*3+c]+=mean*stain[c]
                     };stage="developed"
                 }
                 "stop" -> {requireStage("developed");stage="stopped"}
@@ -431,14 +455,23 @@ object PhoneMaterialKernel {
             val rc=PhoneMaterialBath.paperBase(family,m)=="rc"
             val bath=PhoneMaterialBath.contact(p)
             val uptake=n(m,"water_uptake_seconds",25.0,.1,7200.0)
-            fun wetAccess()=PhoneMaterialBath.hydrate(a("paper_moisture"),state.width,state.height,seconds,temperature,uptake,rc,bath,checkCancel)
+            fun wetAccess()=PhoneMaterialBath.hydrate(a("paper_moisture"),state.width,state.fullHeight,seconds,temperature,uptake,rc,bath,checkCancel,state.firstRow)
             when(operation) {
                 "wash" -> {
                     requireStage(*(if(cyan)arrayOf("exposed","washed","oxidized") else arrayOf("cleared","washed")))
                     val changes=n(p,"water_changes",3.0,0.0,100.0);val dose=wetAccess()
                     if(cyan) cyanWash(::a,m,changes,dose,checkCancel) else {
                         nobleClear(::a,m,changes*.1/3,dose,checkCancel)
-                        each { i->val keep=exp(-dose[i].toDouble()*changes/180.0).toFloat();for(c in 0..2)a("residue")[i*3+c]*=keep }
+                        val residue=a("residue")
+                        var priorDose=Float.NaN
+                        var keep=0f
+                        each { i ->
+                            if(dose[i]!=priorDose) {
+                                priorDose=dose[i]
+                                keep=exp(-priorDose.toDouble()*changes/180.0).toFloat()
+                            }
+                            for(c in 0..2) residue[i*3+c]*=keep
+                        }
                     }
                     if(state.stage!="oxidized")stage="washed"
                 }
@@ -449,7 +482,7 @@ object PhoneMaterialKernel {
                     each { i -> val faded=a("blue_pigment")[i]*fraction
                         a("blue_pigment")[i]-=faded; a("reduced_pigment")[i]+=faded }
                 }
-                "develop" -> {require(!cyan);requireStage("exposed","developed");wetAccess();nobleDevelop(::a,m,seconds,temperature,n(p,"activity",1.0,0.0,100.0));stage="developed"}
+                "develop" -> {require(!cyan);requireStage("exposed","developed");wetAccess();nobleDevelop(::a,seconds,temperature,n(p,"activity",1.0,0.0,100.0),checkCancel);stage="developed"}
                 "clear" -> {require(!cyan);requireStage("exposed","developed","cleared","washed");nobleClear(::a,m,n(p,"activity",1.0,0.0,100.0),wetAccess(),checkCancel);stage="cleared"}
                 "dry" -> {
                     requireStage(*(if(cyan)arrayOf("washed","oxidized") else arrayOf("cleared","washed")))
@@ -460,10 +493,14 @@ object PhoneMaterialKernel {
                 else -> error("Unsupported reduced iron-print operation: $operation")
             }
         }
-        quantize(f,state.arithmetic)
+        // In the noble process only paper moisture among the half fields changes
+        // after exposure. Iron, salts and deposited metals always stay in Float32.
+        if(family==MaterialFamily.PLATINUM) {
+            if(state.arithmetic==ARITHMETIC_HALF) roundField(a("paper_moisture"),true)
+        } else quantize(f,state.arithmetic)
         require(f.values.all { v->v.values.all { it.isFinite() && it>=0f } }) { "Invalid material inventory" }
         return PhoneMaterialState(family,state.groupId,state.seed,state.width,state.height,stage,state.elapsedSeconds+seconds,m,f,
-            state.history+listOf(parameters+mapOf("operation" to operation,"seconds" to seconds)),state.arithmetic)
+            state.history+listOf(parameters+mapOf("operation" to operation,"seconds" to seconds)),state.arithmetic,state.firstRow,state.fullHeight)
     }
 
     // Integrated active alkali before, during and after a linear acid release.
@@ -549,14 +586,15 @@ object PhoneMaterialKernel {
         "clear_access","flow","roughness","surface","polish_x","polish_y","microtexture","stain_density","varnish")
     private fun quantize(fields: Map<String,FloatNd>,arithmetic: String) {
         if(arithmetic!=ARITHMETIC_HALF) return
-        for((name,field) in fields) if(name in halfFields) {
-            val values=field.values
-            for(i in values.indices) {
-                var rounded=NpyCodec.roundBinary16(values[i])
-                if(rounded<0f) rounded=0f
-                if(name!="stain_density" && rounded>1f) rounded=1f
-                values[i]=rounded
-            }
+        for((name,field) in fields) if(name in halfFields) roundField(field.values,name!="stain_density")
+    }
+
+    private fun roundField(values: FloatArray,unitRange: Boolean) {
+        for(i in values.indices) {
+            var rounded=NpyCodec.roundBinary16(values[i])
+            if(rounded<0f) rounded=0f
+            if(unitRange && rounded>1f) rounded=1f
+            values[i]=rounded
         }
     }
     private fun cyanWash(a: (String)->FloatArray,m: Map<String,Any?>,changes: Double,dose: FloatArray,check: ()->Unit) {
@@ -578,25 +616,50 @@ object PhoneMaterialKernel {
     }
     private fun nobleClear(a: (String)->FloatArray,m: Map<String,Any?>,activity: Double,dose: FloatArray,check: ()->Unit) {
         val tau=n(m,"clearing_seconds",45.0,1.0,7200.0)
+        val access=a("clear_access")
+        val ferric=a("ferric");val ferrous=a("ferrous");val spent=a("spent_ferric")
+        val ironRemoved=a("iron_removed");val metalRemoved=a("metal_removed")
+        val pt=a("platinum_salt");val pd=a("palladium_salt")
+        var previous=Double.NaN
+        var fraction=0f
         for(i in dose.indices) {
             if(i and 4095==0)check()
-            val fraction=(-expm1(-dose[i].toDouble()*activity*a("clear_access")[i].toDouble()/tau)).toFloat().coerceIn(0f,1f)
-            for(key in listOf("ferric","ferrous","spent_ferric")) {val lost=a(key)[i]*fraction;a(key)[i]-=lost;a("iron_removed")[i]+=lost}
-            for(key in listOf("platinum_salt","palladium_salt")) {val lost=a(key)[i]*fraction;a(key)[i]-=lost;a("metal_removed")[i]+=lost}
+            val exposure=-dose[i].toDouble()*activity*access[i].toDouble()/tau
+            if(exposure!=previous) {
+                fraction=(-expm1(exposure)).toFloat().coerceIn(0f,1f)
+                previous=exposure
+            }
+            // Preserve each Float addition and its order in the two removed inventories.
+            val ferricLoss=ferric[i]*fraction;val ferrousLoss=ferrous[i]*fraction;val spentLoss=spent[i]*fraction
+            ferric[i]-=ferricLoss;ferrous[i]-=ferrousLoss;spent[i]-=spentLoss
+            ironRemoved[i]=ironRemoved[i]+ferricLoss+ferrousLoss+spentLoss
+            val ptLoss=pt[i]*fraction;val pdLoss=pd[i]*fraction
+            pt[i]-=ptLoss;pd[i]-=pdLoss
+            metalRemoved[i]=metalRemoved[i]+ptLoss+pdLoss
         }
     }
-    private fun nobleDevelop(a: (String)->FloatArray,m: Map<String,Any?>,seconds: Double,temperature: Double,activity: Double) {
+
+    private fun nobleDevelop(a: (String)->FloatArray,seconds: Double,temperature: Double,activity: Double,check: ()->Unit) {
         val heat=2.0.pow((temperature-20)/10)
-        val platinumRate=(-expm1(-seconds/25*activity*heat)).toFloat();val palladiumRate=(-expm1(-seconds/15*activity*heat)).toFloat()
-        for(i in a("coating").indices) {
-            val coating=a("coating")[i]
-            val activated=if(coating>0f)(a("ferrous")[i]+a("spent_ferric")[i])/(2*coating) else 0f
-            var platinum=min(a("platinum_salt")[i],max(0f,(a("platinum_salt")[i]+a("platinum")[i])*activated-a("platinum")[i])*platinumRate)
-            var palladium=min(a("palladium_salt")[i],max(0f,(a("palladium_salt")[i]+a("palladium")[i])*activated-a("palladium")[i])*palladiumRate)
-            val wanted=2*(platinum+palladium);val ferrous=a("ferrous")[i]
-            if(wanted>ferrous && wanted>0f){val scale=ferrous/wanted;platinum*=scale;palladium*=scale}
-            a("platinum_salt")[i]-=platinum;a("palladium_salt")[i]-=palladium;a("platinum")[i]+=platinum;a("palladium")[i]+=palladium
-            a("ferrous")[i]=ferrous-2*(platinum+palladium);a("spent_ferric")[i]+=2*(platinum+palladium)
+        val platinumRate=(-expm1(-seconds/25*activity*heat)).toFloat()
+        val palladiumRate=(-expm1(-seconds/15*activity*heat)).toFloat()
+        val coating=a("coating");val ferrous=a("ferrous");val spent=a("spent_ferric")
+        val ptSalt=a("platinum_salt");val pdSalt=a("palladium_salt")
+        val pt=a("platinum");val pd=a("palladium")
+        for(i in coating.indices) {
+            if(i and 4095==0)check()
+            val available=ferrous[i]
+            val activated=if(coating[i]>0f)(available+spent[i])/(2*coating[i]) else 0f
+            var platinum=min(ptSalt[i],max(0f,(ptSalt[i]+pt[i])*activated-pt[i])*platinumRate)
+            var palladium=min(pdSalt[i],max(0f,(pdSalt[i]+pd[i])*activated-pd[i])*palladiumRate)
+            val wanted=2*(platinum+palladium)
+            if(wanted>available && wanted>0f) {
+                val scale=available/wanted;platinum*=scale;palladium*=scale
+            }
+            ptSalt[i]-=platinum;pdSalt[i]-=palladium
+            pt[i]+=platinum;pd[i]+=palladium
+            val used=2*(platinum+palladium)
+            ferrous[i]=available-used;spent[i]+=used
         }
     }
     private fun oxidizePigment(a: (String)->FloatArray,m: Map<String,Any?>,seconds: Double,activity: Double,temperature: Double) {
@@ -606,13 +669,22 @@ object PhoneMaterialKernel {
             val amount=a("reduced_pigment")[i]*rate;a("reduced_pigment")[i]-=amount;a("blue_pigment")[i]+=amount
         }
     }
-    private fun paperResponse(d: FloatArray,i: Int,c: Int,m: Map<String,Any?>): Float {
-        val half=n(m,"half_exposure",.18,.001,20.0);val contrast=n(m,"response_contrast",2.2,.2,8.0)
-        val kind=m["kind"] ?: "variable_contrast"
-        val dose=when(kind) {"color"->d[i*3+c].toDouble();"variable_contrast"->d[i*3+2]+d[i*3+1]*doubleArrayOf(.025,.2,1.0)[c];else->d[i*3+2]+.08*d[i*3+1]}
-        val e=(max(0.0,dose)*n(m,"sensitivity_remaining",1.0,0.0,1.0)/half).pow(contrast);val active=if(e.isInfinite())1.0 else e/(1+e)
-        val response=if(kind=="direct_positive")1-active else active
-        return response.toFloat()
+    private class PaperResponse(m: Map<String,Any?>) {
+        private val half=n(m,"half_exposure",.18,.001,20.0)
+        private val contrast=n(m,"response_contrast",2.2,.2,8.0)
+        private val kind=m["kind"] ?: "variable_contrast"
+        private val sensitivity=n(m,"sensitivity_remaining",1.0,0.0,1.0)
+        private val green=doubleArrayOf(.025,.2,1.0)
+        fun value(d: FloatArray,i: Int,c: Int): Float {
+            val dose=when(kind) {
+                "color"->d[i*3+c].toDouble()
+                "variable_contrast"->d[i*3+2]+d[i*3+1]*green[c]
+                else->d[i*3+2]+.08*d[i*3+1]
+            }
+            val e=(max(0.0,dose)*sensitivity/half).pow(contrast)
+            val active=if(e.isInfinite())1.0 else e/(1+e)
+            return (if(kind=="direct_positive")1-active else active).toFloat()
+        }
     }
     /** Coordinate PRNG with smooth interpolation; no file hashing or fixed texture template. */
     internal fun noise(x: Double,y: Double,seed: Long): Double {

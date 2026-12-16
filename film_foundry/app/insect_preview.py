@@ -13,7 +13,7 @@ from film_foundry.core.film_border import resolve_film_border_layout, vertical_t
 
 class InsectPreview:
     def __init__(self, path, config):
-        path = path or Path(__file__).resolve().parents[1] / 'assets' / 'astronaut.png'
+        path = path or Path(__file__).resolve().parents[1] / 'assets' / 'selection_fruit.jpg'
         image, info = load_exposure_image(path, 1200, input_icc_policy=config.input_icc_policy)
         width, height = info['source_size']
         if config.exposure.invert_photo:
@@ -26,15 +26,22 @@ class InsectPreview:
         border = config.film_border
         if border.enabled and border.formation_mode == 'native':
             layout = resolve_film_border_layout(border, (height, width), strip_coordinates=True)
-            rebate = layout.image_rect[1]
+            _, top, _, gate = layout.image_rect
+            across = layout.canvas_size[1]
+            bottom = across - top - gate
             if vertical_transport(border, width, height):
-                pad = round(rebate * image.shape[1] / width)
-                image = cv2.copyMakeBorder(image, 0, 0, pad, pad, cv2.BORDER_CONSTANT)
-                width += 2 * rebate
+                # Returning from strip coordinates turns the lower edge to the left.
+                left = round(bottom * image.shape[1] / width)
+                right = round(top * image.shape[1] / width)
+                if left or right:
+                    image = cv2.copyMakeBorder(image, 0, 0, left, right, cv2.BORDER_CONSTANT)
+                width = across
             else:
-                pad = round(rebate * image.shape[0] / height)
-                image = cv2.copyMakeBorder(image, pad, pad, 0, 0, cv2.BORDER_CONSTANT)
-                height += 2 * rebate
+                upper = round(top * image.shape[0] / height)
+                lower = round(bottom * image.shape[0] / height)
+                if upper or lower:
+                    image = cv2.copyMakeBorder(image, upper, lower, 0, 0, cv2.BORDER_CONSTANT)
+                height = across
         self.photo = image
         self.background = self.display_pixels(image)
         self.frame_shape = (height, width)

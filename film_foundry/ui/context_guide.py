@@ -1,5 +1,6 @@
 """Contextual, offline guidance. Actions navigate; they never start processing."""
 from film_foundry.ui.qt import QtWidgets
+from film_foundry.ui.action_icons import IconButton
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.inline_editor import present_inline_editor
 
@@ -120,7 +121,8 @@ def open_material_guide(window):
 
 
 def install_material_guide(window, layout):
-    button=QtWidgets.QPushButton(text('? 本页指南','? Page guide'))
+    button = IconButton('help', text('本页指南', 'Page guide'))
+    button.setFixedHeight(button.fontMetrics().height() + 14)
     button.clicked.connect(lambda:open_material_guide(window));layout.addWidget(button);window.guide_button=button
 
 
@@ -235,8 +237,10 @@ def open_desktop_guide(panel):
     elif page is getattr(panel,'roll_view',None):
         title=text('整卷暗房','Roll darkroom');lead=text('胶卷按装填、曝光、封卷、冲洗与扫描推进。','Load, expose, seal, develop and scan a roll.')
         cards=[(text('装卷后冻结','Frozen on loading'),text('材料、规格与片张身份随胶卷保存。已拍格子不能通过更改新配置重新曝光。','Material, format and frame identity belong to the roll. New settings do not re-expose captured frames.')),
-               (text('作弊预览','Cheat preview'),text('未开始冲洗时，冲洗配方页可按未提交草稿试算第一格已曝光潜影。预览窗口阻止调参与切换工作，关闭即丢弃结果；没有刷新、采用或导出，不推进胶卷。',
-                    'Before development starts, the bath editor can forecast the first exposed frame using its uncommitted draft. The preview blocks editing and switching work; closing discards it. No refresh, adoption or export, and the roll remains unchanged.')),
+               (text('选格试算','Preview a frame'),text('封卷后打开冲洗编排，选一格已曝光的潜影。点药浴输出线，再点探针末端的眼睛查看反应状态，或用整格成片预览查看冲扫结果。',
+                    'Open Process editor on a sealed roll and choose an exposed frame. Click a bath’s outgoing wire and then the eye on the probe for its reaction state or Preview whole frame for a scan forecast.')),
+               (text('接续成像','Expose another material'),text('整卷冲洗完成后选中一格，点选格再曝光，选择接收材料和投影倍率。',
+                    'After development, select a frame, click Re-expose frame and choose the receiver and projection scale.')),
                (text('准备与执行','Prepare and execute'),text('先查看本卷状态和冲洗/扫描配置，再使用页内可用操作。已经开始的工序使用冻结配方，扫描只观察形成的底片。','Review roll state and processing settings before using its available actions. Started processing uses its frozen recipe; scanning only observes formed media.'))]
     else:
         title=panel.workspace_host.tabText(panel.workspace_host.currentIndex()) or text('当前工作','Current work')

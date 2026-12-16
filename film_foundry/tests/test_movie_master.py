@@ -26,6 +26,34 @@ def frames():
         yield VideoFrameInput(np.full((13,17,3),.4,np.float32),pts,1,1000,40)
 
 
+@pytest.mark.parametrize("dry", [False, True])
+def test_optical_frame_surface_and_relief_roundtrip(tmp_path, dry):
+    from film_foundry.app.print_sources import load_print_source
+    from film_foundry.app.selection_preview import SelectionPreviewSession
+    from film_foundry.app.workflow import film_preset_record
+    from film_foundry.core.scan_slab import MODEL
+
+    cfg = SelectionPreviewSession().film_config(film_preset_record("kodachrome_64_like"))
+    cfg.chemistry.form_emulsion_geometry = dry
+    image = np.linspace(.02, .98, 16*24*3, dtype=np.float32).reshape(16, 24, 3)
+    latent = expose_movie_frames([VideoFrameInput(image, 0, 1, 24, 1)], tmp_path/"latent", cfg)
+    master = develop_movie_master(latent, tmp_path/"optical", cfg)
+    root, manifest = read_master(master)
+    path = root/manifest["frames"][0]["path"]
+    frame = load_developed_medium_for_scan(path, include_process_surface=True)
+    assert frame.process_surface and (frame.emulsion_geometry is not None) == dry
+    assert frame.relief_dye_load is None
+    cfg.scanner.film_optics = MODEL
+    cfg.scanner.emulsion_relief = True
+    cfg.scanner.capture_geometry = "reflection"
+    cfg.scanner.scan_normalize = False
+    scan = observe_master_frame(master, 1, cfg)
+    relief = scan.metadata["scanner_light_exposure"]["emulsion_relief"]
+    assert relief["height_source"] == ("developed_geometry" if dry else "archived_dye_equivalents")
+    source = load_print_source(dict(path=path, kind="medium", family="film"), film_config=cfg)
+    np.testing.assert_allclose(source["image"], scan.output_srgb, atol=2e-6)
+
+
 def test_material_timeline_repeated_development_frozen_material_and_readonly_observation(tmp_path):
     config = recipe()
     latent_path = expose_movie_frames(frames(),tmp_path/'latent',config)

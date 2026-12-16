@@ -180,6 +180,9 @@ def half_frame_work(paths, mode, config, output, *, control=None, on_result=None
         control.check_cancel()
     root, run_id = create_run_directory(output, 'half_frame')
     cfg = deepcopy(config)
+    if cfg.film_border.edge_design and (cfg.film_border.format_key == 'half_frame') and mode == 'native':
+        from film_foundry.contracts.edge_design import double_pitch
+        cfg.film_border.edge_design = double_pitch(cfg.film_border.edge_design)
     cfg.film_border = replace(cfg.film_border, format_key='135' if mode == 'native' else 'half_frame',
                               transport_axis='format' if mode == 'single' else 'vertical' if landscape_pair else 'horizontal',
                               factory_repeat='stock_frame', sprocket_count=None)
@@ -230,6 +233,7 @@ def half_frame_work(paths, mode, config, output, *, control=None, on_result=None
                 # Transform each photograph before it meets the unexposed margins.
                 gate_config = replace(cfg, exposure=replace(cfg.exposure, invert_photo=False))
                 medium, master, _ = develop_image_file(path, root / f'gate-{index}', gate_config, control=control,
+                    right_path=group[1] if mode == 'native' else None,
                     source_loader=_gate_loader(group, independent=mode == 'single', landscape_pair=landscape_pair,
                                                invert_photo=cfg.exposure.invert_photo),
                     frame_identity={'roll_id':run_id,'frame_index':slot})

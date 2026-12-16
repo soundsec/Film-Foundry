@@ -48,6 +48,7 @@ def stylesheet(t: Theme) -> str:
         QComboBox::drop-down, QSpinBox::up-button, QSpinBox::down-button,
         QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{border:0; width:19px;}}
         QAbstractSpinBox, QComboBox {{padding-right:21px;}}
+        QDoubleSpinBox[hasReset="true"] {{padding-right:{ui_px(24) + 3}px;}}
         QComboBox::drop-down:hover, QSpinBox::up-button:hover, QSpinBox::down-button:hover,
         QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
@@ -78,7 +79,9 @@ def stylesheet(t: Theme) -> str:
         QPushButton:focus, QToolButton:focus, QWidget#commandBar QPushButton:focus,
         QPushButton[toolbarAction="true"]:focus {{border-color:{t.accent};}}
         QPushButton:disabled, QToolButton:disabled {{background:{t.surface}; color:{t.disabled}; border:1px solid transparent;}}
-        QWidget#commandBar QPushButton:disabled {{border-color:transparent; color:{t.disabled};}}
+        QWidget#commandBar QPushButton:disabled, QWidget#commandBar QToolButton:disabled {{
+            background:{t.surface}; color:{t.disabled}; border-color:{t.border};
+        }}
         QToolButton#stageEndpoint {{background:{t.surface}; color:{text_on(t.surface)}; border:1px solid {t.border}; padding:1px 3px;}}
         QToolButton#stageEndpoint::menu-button {{border:0; width:12px;}}
         QToolButton#stageEndpoint::menu-arrow {{image:url("{assets}/chevron_down.svg"); width:8px; height:5px;}}
@@ -87,13 +90,21 @@ def stylesheet(t: Theme) -> str:
         QToolButton#stageEndpoint:disabled {{color:{t.disabled};}}
         QToolButton::menu-indicator {{subcontrol-position:right bottom;}}
         QWidget#commandBar {{background:{t.surface}; color:{text_on(t.surface)}; border-bottom:1px solid {t.border};}}
-        QWidget#commandBar QPushButton, QWidget#commandBar QToolButton {{border-right:1px solid {t.border};}}
+        QWidget#commandBar QPushButton, QWidget#commandBar QToolButton {{
+            background:{t.button}; color:{text_on(t.button)}; border:1px solid {t.border}; padding:3px 6px;
+        }}
         QPushButton[toolbarAction="true"], QToolButton[toolbarAction="true"] {{
             background:{t.button}; color:{text_on(t.button)}; border:1px solid {t.border}; padding:3px 6px;
         }}
+        QToolButton[popupMode="InstantPopup"], QWidget#commandBar QToolButton[popupMode="InstantPopup"] {{
+            padding-right:{ui_px(17)}px;
+        }}
         QAbstractButton[toolbarAction="true"]:hover {{background:{t.hover}; border-color:{t.muted};}}
         QAbstractButton[toolbarAction="true"]:checked, QAbstractButton[toolbarAction="true"]:focus {{border-color:{t.accent};}}
-        QWidget#commandBar QLabel, QWidget#commandBar QAbstractButton {{color:{text_on(t.surface)};}}
+        QToolButton[toolbarAction="true"]:checked, QToolButton[toolbarAction="true"]:pressed {{
+            background:{t.selected}; color:{text_on(t.selected)}; border-color:{t.accent};
+        }}
+        QWidget#commandBar QLabel {{color:{text_on(t.surface)};}}
         QWidget#commandBar QToolButton:hover {{background:{t.hover}; color:{text_on(t.hover)};}}
         QWidget#commandBar QPushButton#libraryHome:enabled {{background:{t.accent}; color:{text_on(t.accent)}; border:1px solid {edge};}}
         QWidget#commandBar QPushButton#libraryHome:hover {{background:{accent_hover}; color:{text_on(accent_hover)};}}

@@ -1,9 +1,11 @@
-"""Code 128 set C for Film Foundry's own eight-digit batch/frame identifier.
+"""Code 128 set C for Film Foundry's numeric identifiers.
 
 Standard symbol widths (ISO/IEC 15417), cross-checked against Zint's table:
 https://github.com/zint/zint/blob/master/backend/code128.c
 This is not a registered DX or Kodak KEYKODE identifier.
 """
+from functools import lru_cache
+
 from film_foundry.contracts.edge_marks import EdgeMarkPattern
 
 _WIDTHS=tuple('''
@@ -22,21 +24,36 @@ _WIDTHS=tuple('''
 
 
 def code128c_symbols(digits):
-    if len(digits)!=8 or not digits.isascii() or not digits.isdigit():
-        raise ValueError('Film edge identifier requires eight ASCII digits')
-    values=[105]+[int(digits[i:i+2]) for i in range(0,8,2)]
+    if (not isinstance(digits, str) or not 2 <= len(digits) <= 32 or len(digits) % 2
+            or not digits.isascii() or not digits.isdigit()):
+        raise ValueError('Code 128 C requires an even number of ASCII digits (2–32)')
+    values=[105]+[int(digits[i:i+2]) for i in range(0,len(digits),2)]
     check=(values[0]+sum(i*v for i,v in enumerate(values[1:],1)))%103
     return (*values,check,106)
 
 
-def code128c_pattern(batch,frame_number):
-    digits=f'{batch:04d}{frame_number or 0:04d}'
-    values=code128c_symbols(digits)
-    modules=[False]*10
-    for value in values:
+def quiet_zone(value):
+    if type(value) is not int or not 10 <= value <= 32:
+        raise ValueError('Code 128 C quiet zone must be 10–32 modules per side')
+    return value
+
+
+@lru_cache(maxsize=256, typed=True)
+def code128c_modules(digits, quiet=10):
+    """One byte per module, including symmetric clear margins in module units."""
+    modules=bytearray(quiet_zone(quiet))
+    for value in code128c_symbols(digits):
         for index,width in enumerate('2331112' if value==106 else _WIDTHS[value]):
             modules.extend([index%2==0]*int(width))
-    modules.extend([False]*10)
+    modules.extend(bytes(quiet))
+    return bytes(modules)
+
+
+def code128c_pattern(batch,frame_number):
+    digits=f'{batch:04d}{frame_number or 0:04d}'
+    if len(digits) != 8:
+        raise ValueError('Film edge identifier requires eight ASCII digits')
+    modules=code128c_modules(digits)
     width=len(modules);height=9;bits=bytearray((width*height+7)//8)
     for y in range(height):
         for x,ink in enumerate(modules):

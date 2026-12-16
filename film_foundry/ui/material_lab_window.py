@@ -11,7 +11,8 @@ from film_foundry.app.material_lab_session import MaterialLabSession
 from film_foundry.app.material_reference import PLATE_VIEW_ANGLE
 from film_foundry.core.material_family import ViewingConditions
 from film_foundry.core.transfer_inventory import DYE_CHANNEL_LIMITS
-from film_foundry.ui.qt import QtCore,QtGui,QtWidgets,_application
+from film_foundry.ui.qt import QtCore,QtGui,QtWidgets,_application, literal_caption
+from film_foundry.ui.status_label import StatusLabel, reserve_when_hidden
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.comparison_view import ComparisonView
 from film_foundry.ui.curve_editor import text
@@ -110,7 +111,11 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         for field in fields(default):
             key=field.name
             if key=="border_style":continue
-            if key=='structure_model':
+            if key=='artwork':
+                from .medium_artwork import ArtworkButton
+                control=ArtworkButton(self)
+                form.addRow(control)
+            elif key=='structure_model':
                 control=QtWidgets.QComboBox()
                 control.addItem(text('材料毫米坐标','Material millimetres'),'millimetres_v1');control.addItem(text('旧相对画幅','Legacy relative frame'),'relative_v1')
                 control.setCurrentIndex(control.findData(getattr(default,key)));form.addRow(text('纹理模型','Structure model'),control)
@@ -293,7 +298,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         right=QtWidgets.QWidget();right_layout=QtWidgets.QVBoxLayout(right);split.addWidget(right);split.setSizes([360,780])
         self.preview_surface=right
         from film_foundry.ui.preferences import load_preferences
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);right_layout.addWidget(self.status)
+        self.status=StatusLabel();right_layout.addWidget(self.status)
         self.body_choice=QtWidgets.QComboBox();right_layout.addWidget(self.body_choice)
         if kind=='peel' and not getattr(self,'_planning_batch',False):
             row=QtWidgets.QHBoxLayout();right_layout.addLayout(row)
@@ -315,6 +320,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
             if key=='png':button.setObjectName('primaryAction')
         if kind!='peel':save_row.addWidget(self.save_buttons['png'],1,0,1,2)
         self.progress=QtWidgets.QProgressBar();self.progress.setRange(0,0);self.progress.hide();layout.addWidget(self.progress)
+        reserve_when_hidden(self.progress)
         self.preview_timer=QtCore.QTimer(self);self.preview_timer.setSingleShot(True);self.preview_timer.setInterval(180);self.preview_timer.timeout.connect(self.refresh_preview)
         self.body_choice.currentIndexChanged.connect(self.request_preview)
         self.border_choice.currentIndexChanged.connect(self.request_preview)
@@ -350,7 +356,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         elif not from_donor and transfer.currentData()=="dye":donor.setCurrentIndex(donor.findData("residue"))
 
     def _group(self,zh,en):
-        box=QtWidgets.QGroupBox(text(zh,en));form=QtWidgets.QFormLayout(box);form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        box=QtWidgets.QGroupBox(literal_caption(text(zh,en)));form=QtWidgets.QFormLayout(box);form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.left.addWidget(box);return box,form
 
     def _number(self,form,label,value,low,high):
@@ -820,7 +826,7 @@ class MaterialLabWindow(MaterialDeliveryMixin, QtWidgets.QMainWindow):
         super().hideEvent(event)
 
     def _add_recipe_menu(self,layout):
-        self.recipe_button=QtWidgets.QToolButton();self.recipe_button.setText(text('材料与配方','Material & recipe'))
+        self.recipe_button=QtWidgets.QToolButton();self.recipe_button.setText(literal_caption(text('材料与配方','Material & recipe')))
         self.recipe_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         menu=QtWidgets.QMenu(self.recipe_button)
         self.storage_action=menu.addAction(text('材料与药包保存批次…','Material and pod lots…'), self._edit_storage)

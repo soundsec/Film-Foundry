@@ -15,6 +15,7 @@ REAGENT_ACTIONS = {
     "cd_3": "develop_color",
     "cd_4": "develop_color",
     "rehalogenating_bleach": "bleach_silver",
+    "iodizing_dye_bleach": "silver_dye_bleach",
     "reversal_silver_bleach": "remove_silver",
     "thiosulfate_fixer": "fix_halide",
 }
@@ -22,6 +23,7 @@ REACTION_POOLS = {
     "develop_silver": ("halide", "metallic_silver"),
     "develop_color": ("halide", "metallic_silver", "coupler", "dye"),
     "bleach_silver": ("metallic_silver", "bleached_halide"),
+    "silver_dye_bleach": ("metallic_silver", "dye", "bath_dye"),
     "remove_silver": ("metallic_silver",),
     "fix_halide": ("halide", "bleached_halide"),
 }
@@ -29,6 +31,7 @@ _CHEMISTRY_SOURCES = {
     "develop_silver": "ILFORD, Reversal Processing, First developer",
     "develop_color": "Kodak H-24.07, Process ECN-2 Steps, Developer",
     "bleach_silver": "Kodak H-24.07, Process ECN-2 Steps, Bleach",
+    "silver_dye_bleach": "US 4304846 A, silver dye bleach process",
     "remove_silver": "ILFORD, Reversal Processing, Bleach",
     "fix_halide": "Kodak H-24.07, Process ECN-2 Steps, Fixer",
 }
@@ -41,6 +44,10 @@ MATERIAL_DEFAULTS = {
         },
     },
 }
+
+# Product remains in the emulsion until fixing. Untyped dye bleach retains
+# the older direct-to-bath silver balance.
+DYE_BLEACH_SILVER_PRODUCTS = {"iodizing_dye_bleach": "silver_iodide"}
 
 
 def action_for_reagent(reagent):
@@ -230,7 +237,7 @@ def resolve_response(profile, action, reagent=None):
                    "composition": {"sensitive_phase": "silver_halide", "incorporated_couplers": "unknown",
                                    "basis": "inferred", "source": "FilmProcessState.halide (model inventory)"}}
     if profile["model"] == EVIDENCE_MODEL:
-        return _evidence_response(profile, action, reagent)
+        return _include_silver_product(_evidence_response(profile, action, reagent), reagent)
     fields = _response_fields(action)
     factors = dict.fromkeys(fields, 1.0)
     origins = dict.fromkeys(fields, "engine_default")
@@ -246,5 +253,12 @@ def resolve_response(profile, action, reagent=None):
                 factors[field] = rule[field]
                 origins[field] = origin
                 sources[field] = rule.get("source")
-    return {"action": action, "reagent": reagent, "pools": list(REACTION_POOLS[action]),
-            "factors": factors, "origins": origins, "sources": sources}
+    return _include_silver_product({"action": action, "reagent": reagent, "pools": list(REACTION_POOLS[action]),
+                                   "factors": factors, "origins": origins, "sources": sources}, reagent)
+
+
+def _include_silver_product(record, reagent):
+    if reagent in DYE_BLEACH_SILVER_PRODUCTS:
+        record["silver_product"] = DYE_BLEACH_SILVER_PRODUCTS[reagent]
+        record["pools"].append("bleached_halide")
+    return record

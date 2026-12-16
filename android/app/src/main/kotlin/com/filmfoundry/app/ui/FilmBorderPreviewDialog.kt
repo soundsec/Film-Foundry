@@ -15,15 +15,18 @@ import com.filmfoundry.interchange.FilmFactoryWindow
 import com.filmfoundry.interchange.FilmStripWindow
 import com.filmfoundry.interchange.FactoryLamp
 import com.filmfoundry.interchange.FilmRebateGeometry
+import com.filmfoundry.interchange.FrameExposure
+import com.filmfoundry.interchange.FreeEdgePlate
+import com.filmfoundry.interchange.EdgeComposition
 
 /** An explicit layout diagram: no option here claims to have exposed or scanned film rebate. */
 fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format: String,custom: String="",marks: Boolean=true,
     factorySettings: Map<String,Any?> = emptyMap(),previewSample: (Map<String,Any?>)->Unit={},save: (String,Boolean,Map<String,Any?>)->Unit={ _,_,_->}) {
     fun c(zh: String,en: String)=shell.copy(zh,en)
     val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(12),shell.dp(20),shell.dp(16)) }
-    shell.note(panel,"新卷可保留完整片边；厂印随材料与冲洗形成。","New rolls can retain film edges; factory marks respond to stock and processing.")
     var key=when(format) { "half"->"half_frame";"6x4.5","6x6","6x7","6x9"->"120";else->format }.takeIf { it in FilmBorderPreview.formats } ?: "135"
-    val row="both";var previewText=custom.ifBlank { "FILM FOUNDRY" }+" 01";val top=false
+    var row=factorySettings["sprocket_rows"] as? String ?: if(key=="110") "bottom" else "both"
+    var previewText=custom.ifBlank { "FILM FOUNDRY" }+" 01";val top=false
     var showMarks=marks
     var patterns=FilmEdgeSettings.patterns(factorySettings)
     val glowInput=EditText(activity)
@@ -39,10 +42,11 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
     fun settings()=patterns + lamp.value().record() +
         (if(patterns["factory_mark_type"]=="ink" || "factory_ink_transmission_rgb" in patterns)
             mapOf("factory_ink_transmission_rgb" to inkColour.value().rgb) else emptyMap()) +
-        mapOf("formation_mode" to formation,"loading_offset" to loading,"factory_batch" to batch,"factory_barcode" to codeStyle,
+        mapOf("sprocket_rows" to row,"formation_mode" to formation,"loading_offset" to loading,"factory_batch" to batch,"factory_barcode" to codeStyle,
         "rebate_glow" to ((glowInput.text.toString().toDoubleOrNull() ?: (initialGlow*100))/100),
         "advance_marker_style" to marker,"advance_direction" to if(leftward) "left" else "right")
     var halfSlot=1
+    val example=mapOf("aperture" to 1.8,"shutter" to .008,"focal_length" to 5.6,"iso" to 100)
     val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     val preview=object: View(activity) {
         override fun onDraw(canvas: Canvas) {
@@ -79,7 +83,8 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
                 val composition = com.filmfoundry.interchange.EdgeComposition.parse(patterns["factory_composition"])
                 val plate=RegisteredFilmPlate(previewText.substringBeforeLast(' '),batch,frame,codeStyle,marker,leftward,upper,lower,
                     patterns["factory_flip_top"]==true,patterns["factory_flip_bottom"]==true,(patterns["factory_barcode_seed"] as? Number)?.toInt() ?: 0,
-                    composition)
+                    composition,FrameExposure.labels(if(cell==0) example else null,patterns["film_size_mm"]),
+                    FreeEdgePlate.pitchMm(format,factory.halfFrame),if(factory.halfFrame) factory.part else null)
                 canvas.save()
                 canvas.clipRect(0f,0f,layout.width.toFloat(),layout.height.toFloat())
                 canvas.translate((window.shift+cell*factory.plate.width-factory.origin).toFloat(),0f)
@@ -124,7 +129,6 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
     }
     root.addView(preview,LinearLayout.LayoutParams(-1,shell.dp(220)))
     root.addView(ScrollView(activity).apply { addView(panel) },LinearLayout.LayoutParams(-1,0,1f))
-    shell.note(panel,"普通 120 卷无齿孔；135 装入 120 时，画面延伸至两排齿孔和边字。冲扫样张可查看实际效果。","120 stock has no perforations. With 35 mm in a 120 camera, the image reaches the holes and lettering. Open the processed sample to see the result.")
     val print=CheckBox(activity).apply { this.text=c("打印厂印边字","Print factory edge text");isChecked=marks };panel.addView(print)
     val label=EditText(activity).apply { setSingleLine(true);filters=arrayOf(android.text.InputFilter.LengthFilter(32));setText(custom) }
     shell.field(panel,label,c("自定义边字","Custom edge text"),c("最多32个英文字母或空格。留空用材料名称，格号自动追加；仅用于新装卷。","Up to 32 English letters or spaces. Blank uses the stock name; frame numbers are automatic. New rolls only."))
@@ -146,6 +150,9 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
         panel.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled=false;addView(group) })
         group.setOnCheckedChangeListener { _,id->keys[id]?.let(onChoose) }
     }
+    if(key!="120") choices(c("齿孔位置","Perforations"),listOf(
+        "both" to c("双边","Both"),"top" to c("上边","Top"),"bottom" to c("下边","Bottom"),
+        "none" to c("无孔","None")),row) { row=it;preview.invalidate() }
     if(key=="half_frame") choices(c("半格预览","Half-frame preview"),listOf("1" to c("前半格","First half"),"2" to c("后半格","Second half")),"1") {
         halfSlot=it.toInt();preview.invalidate()
     }
@@ -195,6 +202,60 @@ fun showFilmBorderPreview(activity: ComponentActivity,shell: MobileShell,format:
         setOnCheckedChangeListener { _,checked->leftward=checked;update() }
     })
     print.setOnCheckedChangeListener { _,_->update() };update()
+    shell.action(panel,"拍摄信息排版…","Arrange capture details…") {
+        val layout=EdgeComposition.parse(patterns["factory_composition"]) ?: EdgeComposition.initial
+        val upper=patterns["factory_pattern_top"] as? String ?: ""
+        val lower=if(patterns["factory_pattern_linked"]==true) upper else patterns["factory_pattern_bottom"] as? String ?: ""
+        val plate=layout.free ?: FreeEdgePlate.fromSlots(layout,codeStyle,marker,upper,lower)
+        val names=arrayOf(c("光圈","Aperture"),c("快门速度","Shutter"),c("焦距","Focal length"),"ISO",c("底片尺寸","Film size"))
+        val fields=FrameExposure.fields
+        val selected=BooleanArray(fields.size) { if(plate.printFields.isEmpty()) it<4 else fields[it] in plate.printFields }
+        fun replace(side: String) {
+            val keys=fields.filterIndexed { i,_->selected[i] }
+            if(keys.isEmpty()) return
+            val pitch=940/keys.size
+            val items=keys.mapIndexed { i,name ->
+                listOf("field",40+i*pitch,if(side=="top") 40 else 730,pitch-20,230,name)
+            }
+            val next=FreeEdgePlate.read(plate.record()+(side to items))
+            patterns=patterns+("factory_composition" to next.record())
+            print.isChecked=true
+            update()
+        }
+        AlertDialog.Builder(activity).setTitle(c("选择字段并替换一侧边字","Choose fields and replace one edge"))
+            .setMultiChoiceItems(names,selected) { _,i,on -> selected[i]=on }
+            .setPositiveButton(c("替换上边","Replace top")) { _,_->replace("top") }
+            .setNeutralButton(c("替换下边","Replace bottom")) { _,_->replace("bottom") }
+            .setNegativeButton(c("取消","Cancel"),null).show()
+    }
+    shell.action(panel,"底片标注尺寸（mm）…","Film size label (mm)…") {
+        val inputs=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),0,shell.dp(20),0) }
+        val old=FrameExposure.dimensions(patterns["film_size_mm"])
+        val dims=List(2) { index ->
+            EditText(activity).apply {
+                inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                hint=if(index==0) c("宽度 mm","Width mm") else c("高度 mm","Height mm")
+                setText(old?.get(index)?.toString().orEmpty())
+                inputs.addView(this)
+            }
+        }
+        val sizeDialog=AlertDialog.Builder(activity).setTitle(c("只用于边字标注","Lettering only")).setView(inputs)
+            .setPositiveButton(c("应用","Apply"),null)
+            .setNeutralButton(c("清除","Clear")) { _,_->patterns=patterns-"film_size_mm";update() }
+            .setNegativeButton(c("取消","Cancel"),null).create()
+        sizeDialog.setOnShowListener {
+            sizeDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val size=dims.map { input ->
+                    input.text.toString().replace(',','.').toDoubleOrNull()?.takeIf { it in .001..10000.0 }
+                        ?: run { input.error="0.001–10000 mm";return@setOnClickListener }
+                }
+                patterns=patterns+("film_size_mm" to size)
+                update()
+                sizeDialog.dismiss()
+            }
+        }
+        sizeDialog.show()
+    }
     shell.action(panel,"编排上下边字…","Arrange factory marks…") {
         editEdgeComposition(activity,shell,settings() + ("factory_barcode" to codeStyle) + ("advance_marker_style" to marker)) { value ->
             patterns=patterns+("factory_composition" to value);update();preview.invalidate()

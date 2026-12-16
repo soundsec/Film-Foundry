@@ -18,6 +18,7 @@ class ScanFraming(QtWidgets.QDialog):
         self.scanner=deepcopy(scanner)
         self.frame=None
         self.sample_point=None
+        self.read_point=None
         self.before_color=None
         self.error=None
         self.preview=None
@@ -28,16 +29,16 @@ class ScanFraming(QtWidgets.QDialog):
         layout=QtWidgets.QVBoxLayout(self)
         bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
         self.mode=QtWidgets.QComboBox()
-        self.mode.addItems([text('裁切扫描成片','Crop scan output'),text('片基校准','Film base calibration')]);bar.addWidget(self.mode)
+        self.mode.addItems([text('裁切扫描成片','Crop scan output'),text('空白片底取样','Sample blank film base')]);bar.addWidget(self.mode)
         self.angle=QtWidgets.QDoubleSpinBox();self.angle.setRange(-45,45);self.angle.setDecimals(2);self.angle.setSingleStep(.1)
         self.angle.setValue(scanner.straighten_degrees);self.angle.setSuffix('°')
         self.angle_label=QtWidgets.QLabel(text('拉直','Straighten'))
         bar.addWidget(self.angle_label);bar.addWidget(self.angle);bar.addStretch()
         self.calibration=QtWidgets.QWidget()
         options=QtWidgets.QHBoxLayout(self.calibration);options.setContentsMargins(0,0,0,0)
-        self.remove_base=QtWidgets.QCheckBox(text('启用去片基','Apply base removal'))
+        self.remove_base=QtWidgets.QCheckBox(text('按空白片底校正','Correct using blank film base'))
         self.remove_base.setChecked(scanner.remove_base_mask);options.addWidget(self.remove_base)
-        self.dropper=QtWidgets.QPushButton(text('滴管取样','Pick white point'));self.dropper.setCheckable(True)
+        self.dropper=QtWidgets.QPushButton(text('滴管取样','Sample film base'));self.dropper.setCheckable(True)
         options.addWidget(self.dropper)
         self.radius=QtWidgets.QComboBox()
         for n in (1,3,5,9):self.radius.addItem(f'{n} × {n}',n//2)
@@ -124,15 +125,22 @@ class ScanFraming(QtWidgets.QDialog):
         self.coords.set_rect(rect);self.canvas.region=rect;self.canvas.update()
 
     def pick(self,x,y):
-        if not self.dropper.isChecked() or self.frame is None:return
+        if self.frame is None:return
+        if not self.dropper.isChecked():
+            self.read_point=(x,y)
+            self.refresh()
+            return
         from film_foundry.contracts.scan_framing import base_reference_rgb
         try:reference=base_reference_rgb(self.frame.pick(x,y,self.radius.currentData()))
         except ValueError:
-            self.status.setText(text('白参考需要三个有效的正通道值，请重新取样。','Pick another area with a positive value in every channel.'));return
+            self.status.setText(text('参考区域的三个通道都需要有效读数，请重新取样。','Pick another area with a positive value in every channel.'));return
         self.before_color=self.sample_output(x,y)
         self.scanner.base_reference_rgb=reference
+        self.scanner.base_reference_space=("recorded_rgb" if (self.frame.measurement or {}).get("domain") == "unavailable"
+                                          else "linear_sensor")
         self.scanner.base_sample_rect=None
         self.sample_point=(x,y)
+        self.read_point=None
         self.remove_base.setChecked(True)
         self.dropper.setChecked(False)
         self.reference_changed()
@@ -154,7 +162,7 @@ class ScanFraming(QtWidgets.QDialog):
         self.reference_changed()
 
     def key(self):
-        return self.remove_base.isChecked(),self.scanner.base_reference_rgb,self.scanner.base_sample_rect
+        return self.remove_base.isChecked(),self.scanner.base_reference_rgb,self.scanner.base_sample_rect,self.scanner.base_reference_space
 
     def reference_changed(self,*_):
         self.error=None
@@ -169,7 +177,7 @@ class ScanFraming(QtWidgets.QDialog):
         self.calibration.setVisible(sample);self.coords.setVisible(not sample);self.clear_crop.setVisible(not sample)
         self.scanner.straighten_degrees=self.angle.value()
         self.canvas.region=None if sample else self.scanner.crop_rect
-        self.canvas.marker=self.sample_point if sample else None
+        self.canvas.marker=(self.read_point or self.sample_point) if sample else None
         self.canvas.origin=None
         self.canvas.pick_mode=sample
         picking=sample and self.dropper.isChecked()
@@ -186,25 +194,57 @@ class ScanFraming(QtWidgets.QDialog):
         self.canvas.update()
         if self.error:note=self.error
         elif sample:
+            measurement = (self.frame.measurement or {}) if self.frame and self.rendered_key == self.key() else {}
+            no_blank = measurement.get('reference_source') == 'no_blank'
             if picking:
-                note=text('点选白参考，取邻域的线性 RGB 中位数。','Pick a white reference using the median linear RGB in the aperture.')+' '+self.radius.currentText()
+                prompt = (text('点选要用作参考的区域。', 'Pick a reference area.') if no_blank else
+                          text('点选未曝光且已冲洗的空白片边。','Pick an unexposed, processed film edge.'))
+                note=prompt+' '+self.radius.currentText()
             elif manual is not None:
-                note=text('滴管参考 · 线性 RGB','Eyedropper reference · linear RGB')+'  '+', '.join(f'{v:.4f}' for v in manual)
+                note=text('滴管参考 RGB','Eyedropper reference RGB')+'  '+', '.join(f'{v:.4f}' for v in manual)
             elif legacy is not None:
-                note=text('当前沿用此工作的旧片基框。可恢复自动参考或用滴管重新取样。','Using the region saved in this work. Restore automatic calibration or pick a new white point.')
+                note=text('当前沿用此工作的旧片基框。可恢复自动参考或用滴管重新取样。','Using the region saved in this work. Restore automatic calibration or sample a new base.')
             else:
                 note=text('自动参考 · 优先读取材料片基。','Automatic reference · use the recorded film base when available.')
+                if no_blank:
+                    note=text('此片体没有统一的空白参考。','No uniform blank is available for this body.')
                 if self.frame is not None and self.rendered_key==self.key() and self.remove_base.isChecked():
                     source=self.frame.reference_source
-                    if source in ('generated_clear_base','recorded_clear_base'):
-                        note=text('自动参考 · 材料片基','Automatic reference · material base')
+                    if source=='generated_clear_base':
+                        note=text('自动参考 · 模型空白片底','Automatic reference · modeled blank film base')
+                    elif source=='nominal_support':
+                        note=text('自动参考 · 名义照明下的透明支持体','Automatic reference · clear support at nominal exposure')
+                    elif source=='recorded_clear_base':
+                        note=text('自动参考 · 文件记录的片底','Automatic reference · recorded film base')
                     elif source=='explicit_clear_base_samples':
                         note=text('自动参考 · 扫描文件片边','Automatic reference · scan border')
                     elif source=='image_percentile_fallback':
                         note=text('自动参考 · 画面透射值估计','Automatic reference · estimated from image transmission')
                     if self.frame.reference_rgb is not None:
                         note+='   RGB  '+', '.join(f'{v:.4f}' for v in self.frame.reference_rgb)
-            if not self.remove_base.isChecked():note+='  '+text('去片基已关闭。','Base removal is off.')
+            if not self.remove_base.isChecked():note+='  '+text('片底校正已关闭。','Base correction is off.')
+            if not picking and self.frame and self.rendered_key==self.key():
+                if no_blank:
+                    if self.read_point:
+                        rgb = self.frame.pick(*self.read_point, self.radius.currentData())
+                        note+='  '+text('线性采集 RGB','Linear capture RGB')+'  '+', '.join(f'{v:.4f}' for v in rgb)
+                    else:
+                        note+='  '+text('点画面读线性采集值。','Click to read the linear capture.')
+                elif measurement.get("domain") == "unavailable":
+                    note+='  '+text('此文件仅提供设备编码读数。','Only device-coded values are available.')
+                elif self.read_point and self.frame.measurement:
+                    density=self.frame.density(*self.read_point,self.radius.currentData())
+                    if density is not None:
+                        blank=self.frame.measurement.get("reference_rgb")
+                        if self.frame.reference_rgb is not None and any(abs(a-b)>5e-5 for a,b in zip(blank,self.frame.reference_rgb)):
+                            note+='  '+text('测量参考 RGB','Measurement reference RGB')+'  '+', '.join(f'{v:.4f}' for v in blank)
+                        note+='  '+text('取样净密度 RGB','Sample net density RGB')+'  '+', '.join(f'{v:.3f}' for v in density)+' D'
+                        sample=self.frame.pick(*self.read_point,self.radius.currentData())
+                        limits=''.join(channel for channel,value,ref in zip('RGB',sample,blank)
+                                       if min(value,ref)<=1e-6 or max(value,ref)>=1.)
+                        if limits:note+='  '+text('达采集端点','At capture limit')+' '+limits
+                elif self.frame.measurement:
+                    note+='  '+text('点画面读净密度。','Click to read net density.')
         elif self.rendered_key!=self.key() and self.preview is not None:
             note=text('正在更新扫描预览…','Updating scan preview…')
         else:
@@ -273,7 +313,7 @@ def open_framing(owner,*,calibration=False):
     if calibration:dialog.mode.setCurrentIndex(1)
     dialog.load_preview(path,mode,config,offset_for(path,owner._path_seed_offsets),min(owner.PREVIEW_EDGE,640))
     def apply():
-        fields=('crop_rect','straighten_degrees','base_sample_rect','base_reference_rgb','remove_base_mask')
+        fields=('crop_rect','straighten_degrees','base_sample_rect','base_reference_rgb','base_reference_space','remove_base_mask')
         if all(getattr(dialog.scanner,key)==getattr(config.scanner,key) for key in fields):
             return
         owner.edit_tools.record()

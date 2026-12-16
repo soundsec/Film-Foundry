@@ -131,6 +131,8 @@ def _run(backend,runtime,name,arrays,parameters,kind,channels):
 
 def sheet(body,material,view,kind):
     """Return unilluminated sheet optics; caller keeps its validation/framing."""
+    if np.ndim(view.light_direction) == 3:
+        return None  # The uniform-direction kernel has no direction buffer.
     f=body.fields;m=material
     if not eligible(next(iter(f.values())).shape):return None
     from .sheet_structure import gloss_factors

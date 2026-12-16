@@ -6,6 +6,8 @@ from itertools import count
 from weakref import WeakSet, ref
 
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.action_icons import IconButton
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.comparison_view import ComparisonView, comparison_choice
 from film_foundry.ui.curve_editor import text
 
@@ -145,9 +147,8 @@ class PreviewHistory(QtCore.QObject):
         self.changed.emit()
 
     def button(self, layout):
-        button = QtWidgets.QToolButton()
-        button.setText(text('历史…','History…'))
-        button.setToolTip(text('比较本次工作预览。历史容量可在全局设置调整。','Compare work previews. Adjust history limits in global settings.'))
+        button = IconButton('history', text('预览历史', 'Preview history'),
+            text('比较本次工作预览。历史容量可在全局设置调整。', 'Compare work previews. Adjust history limits in global settings.'))
         from film_foundry.ui.shortcut_settings import bind_hint
         bind_hint(button,'history')
         button.clicked.connect(self.open)
@@ -208,7 +209,7 @@ class HistoryDialog(QtWidgets.QDialog):
         self.list.setMovement(QtWidgets.QListView.Movement.Static)
         root.addWidget(self.list)
         self.list.currentItemChanged.connect(self.select)
-        self.message = QtWidgets.QLabel();self.message.setWordWrap(True);root.addWidget(self.message)
+        self.message = StatusLabel();root.addWidget(self.message)
         footer = QtWidgets.QHBoxLayout();root.addLayout(footer)
         clear = QtWidgets.QPushButton(text('清空历史','Clear history'));clear.clicked.connect(history.clear);footer.addWidget(clear)
         self.pin = QtWidgets.QPushButton(text('钉住 / 取消参照', 'Pin / unpin reference'))

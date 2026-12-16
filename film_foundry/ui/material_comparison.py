@@ -13,6 +13,7 @@ from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 from film_foundry.ui.preview_worker import notify_on_completion
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.selection_preview import PEEL_VIEW_NAMES, observation_choice, selection_pool
 from film_foundry.ui.comparison_scenes import ComparisonScenes, SCENES
 from film_foundry.ui.trial_comparison import LinkedComparison, TrialView
@@ -168,8 +169,7 @@ class MaterialComparison(LinkedComparison):
         self.credits.clicked.connect(self.scenes.credits)
         actions = QtWidgets.QHBoxLayout()
         layout.addLayout(actions)
-        self.status = QtWidgets.QLabel()
-        self.status.setWordWrap(True)
+        self.status = StatusLabel()
         self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         actions.addWidget(self.status, 1)
         self.use = QtWidgets.QPushButton(text('选中 B', 'Select B'))

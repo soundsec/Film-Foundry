@@ -10,17 +10,29 @@ enum class ViewerPreviewEncoding {
     LINEAR,
 }
 
+sealed interface ViewerStreamFrame {
+    val width: Int
+    val height: Int
+    val rotationDegrees: Int
+}
+
+/** Valid only during the synchronous stream callback. */
+class ViewerYuvFrame internal constructor(val planes: Yuv420888,override val rotationDegrees: Int): ViewerStreamFrame {
+    override val width get()=planes.width
+    override val height get()=planes.height
+}
+
 /**
  * Live view pixels that may light a viewer. This is not a still, not a
  * latent, and not a CaptureSource.
  */
 data class ViewerPreviewFrame(
-    val width: Int,
-    val height: Int,
+    override val width: Int,
+    override val height: Int,
     val rgb: FloatArray,
     val encoding: ViewerPreviewEncoding,
-    val rotationDegrees: Int=0,
-) {
+    override val rotationDegrees: Int=0,
+): ViewerStreamFrame {
     init {
         if (width <= 0 || height <= 0) {
             throw CaptureRejected("viewer preview dimensions must be positive.")

@@ -38,6 +38,8 @@ class SurfaceProcessSession:
         self.event_indices={id(event):i for i,event in enumerate(self.all_events)}
         self.integrity=validate_emulsion_integrity(config.film.emulsion_integrity)
         self.has_shear=any(e['kind']=='emulsion_shear' for e in self.all_events)
+        from ..roll_coating import has_field
+        self.relative_wear = self.has_shear or has_field(config.film.halide_pattern, "reserve")
         self.has_integrity=self.has_shear or any(e['kind']=='emulsion_wear' for e in self.all_events)
         if self.has_shear and (self.integrity or {}).get('model')!='wet_emulsion_integrity_v2':raise ValueError('Emulsion shear requires declared v2 shear material response')
         if self.has_integrity and self.integrity is None:raise ValueError('Emulsion wear requires a declared emulsion integrity material')
@@ -286,12 +288,12 @@ class SurfaceProcessSession:
         elif kind=='emulsion_wear':
             self.pretreated=True
             report.update(self.thermal(event['temperature_c'],event['transfer_s'],event['duration_s']))
-            coverage_before=self.fields['emulsion_coverage'].copy() if self.has_shear else None
+            coverage_before=self.fields['emulsion_coverage'].copy() if self.relative_wear else None
             handling=wear(self.fields,self.integrity,event,_footprint(self.grid,self.extent,event),self.hardening,self.wet_seconds,self.response['hydration_s'])
             report.update(handling)
             if self.coverage_transitions is not None:
                 current=self.fields['emulsion_coverage']
-                self.coverage_transitions[self.event_indices[id(event)]]=np.divide(current,coverage_before,out=np.ones_like(current),where=coverage_before>0) if self.has_shear else current.copy()
+                self.coverage_transitions[self.event_indices[id(event)]]=np.divide(current,coverage_before,out=np.ones_like(current),where=coverage_before>0) if self.relative_wear else current.copy()
             for pool,amount in handling['carried_deposits_mg_m2'].items():
                 key={'bound_residue_mg_m2':'residue_mechanical_removed_mg_m2','surface_silver_mg_m2':'surface_silver_removed_mg_m2','surface_halide_mg_m2':'surface_halide_mechanical_removed_mg_m2'}.get(pool)
                 if key:self.ledger[key]=self.ledger.get(key,0.)+amount

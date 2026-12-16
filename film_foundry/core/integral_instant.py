@@ -11,7 +11,8 @@ import json
 import math
 import numpy as np
 from film_foundry.core import peel_apart as transfer
-from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingConditions, frozen_fields, frame_observation
+from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingConditions, frozen_fields, frame_observation, through_print
+from film_foundry.core.material_preparation import print_layer
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
 from film_foundry.core.material_family import cached_body_validation
@@ -41,6 +42,7 @@ class InstantMaterial(ReagentMaterial):
         return transfer.PeelMaterial(**{k:v for k,v in asdict(self).items() if k!="stabilization_seconds"})
 
     def __post_init__(self):
+        super().__post_init__()
         self.transfer_material()
         if not math.isfinite(self.stabilization_seconds) or self.stabilization_seconds<=0:
             raise ValueError("Invalid stabilization time")
@@ -62,13 +64,14 @@ class InstantState(ProcessAnnotations):
             raise ValueError("Unsupported integral state")
         if self.schema_version<4 and self.elapsed_seconds>self.material.stabilization_seconds:raise ValueError("Integral time exceeds stabilization")
         fields=frozen_fields(self.fields)
-        if set(fields)!=transfer.state_fields(_transfer_version(self.schema_version))|{"opacifier","stabilization"}:raise ValueError("Missing integral layers")
+        names = transfer.state_fields(_transfer_version(self.schema_version), self.material)
+        if set(fields)!=names|{"opacifier","stabilization"}:raise ValueError("Missing integral layers")
         for key in ("opacifier","stabilization"):
             if fields[key].shape!=fields["coverage"].shape or (fields[key]<0).any() or (fields[key]>1).any():
                 raise ValueError("Invalid integral optical/stabilizing layer")
         transfer_state=transfer.PeelState(self.group_id,self.seed,self.material.transfer_material(),
             "exposed" if self.stage in ("exposed","ejected") else "contact",self.elapsed_seconds,
-            {k:fields[k] for k in transfer.state_fields(_transfer_version(self.schema_version))},self.process_json,schema_version=_transfer_version(self.schema_version))
+            {k:fields[k] for k in names},self.process_json,schema_version=_transfer_version(self.schema_version))
         if self.schema_version>=4:
             progress,opacifier=inventory.optical_progress(fields,self.material)
             if self.stage in ('exposed','ejected'):progress=np.zeros_like(progress);opacifier=np.ones_like(opacifier)
@@ -101,7 +104,7 @@ def _transfer_state(state,stage):
         object.__setattr__(result,'process_json',state.process_json)
         return result
     return transfer.PeelState(state.group_id,state.seed,state.material.transfer_material(),stage,state.elapsed_seconds,
-        {k:state.fields[k] for k in transfer.state_fields(_transfer_version(state.schema_version))},state.process_json,schema_version=_transfer_version(state.schema_version))
+        {k:state.fields[k] for k in transfer.state_fields(_transfer_version(state.schema_version), state.material)},state.process_json,schema_version=_transfer_version(state.schema_version))
 
 
 def expose(image,material=InstantMaterial(),*,group_id,seed=0,schema_version=4):
@@ -160,8 +163,9 @@ def spread(state,*,light_protection=1.,ambient_light=1.,solar_warming=0.,shield_
         channels=np.array([.12,.25,1.],np.float32) if base.fields["remaining"].shape[-1]==3 else np.ones(1,np.float32)
         fields=dict(base.fields)
         affected=fields["remaining"]*(-np.expm1(-(dose[...,None]*channels+broad_dose)))
-        fields["immobile"]=np.minimum(fields["immobile"]+affected,1)
-        fields["exposure_response"]=fields["immobile"];fields["remaining"]=1-fields["immobile"]
+        capacity = transfer.image_capacity(fields)
+        fields["immobile"]=np.minimum(fields["immobile"]+affected,capacity)
+        fields["exposure_response"]=fields["immobile"];fields["remaining"]=capacity-fields["immobile"]
         snapshot=defects.record_event(snapshot,"early_light_exposure",light_protection=light_protection,ambient_light=ambient_light)
         base=replace(base,fields=fields,process_json=snapshot)
     if state.schema_version>=4:
@@ -219,6 +223,7 @@ def preview_body(state):
     return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":integral","integral_print",f"integral_reflection_v{state.schema_version}",
         dict(state.fields)|initial|{"paper":state.fields["paper_texture"] if state.schema_version>=2 else uniform_field((h,w),state.material.paper_reflectance),
                             "density_per_unit":uniform_field((h,w),state.material.maximum_density)},
+                      print_throughput_rgb=print_layer(state.material, (h,w)),
                       presentation_json=json.dumps({"frame":state.material.border_style,**({'formation_stage':state.stage} if state.schema_version>=4 else {})}) if state.schema_version>=2 else "{}")
 
 
@@ -237,6 +242,8 @@ def validate_body(body):
     if body.family!=FAMILY or body.schema_version not in (1,2,3,4) or body.role!="integral_print" or body.observation_model!=f"integral_reflection_v{body.schema_version}" or body.usable_negative:
         raise ValueError("Unsupported integral print")
     initial=set(inventory.INITIAL_FIELDS) if body.schema_version>=4 else set()
+    if "image_capacity" in body.fields:
+        initial.add("image_capacity")
     if set(body.fields)!=transfer.state_fields(_transfer_version(body.schema_version))|initial|{"opacifier","stabilization","paper","density_per_unit"}:
         raise ValueError("Incomplete sealed layers")
     shape=body.fields["received"].shape
@@ -268,7 +275,7 @@ def validate_body(body):
     for key in ("opacifier","stabilization"):
         value=body.fields[key]
         if value.ndim!=2 or (value<0).any() or (value>1).any():raise ValueError("Invalid integral layer")
-    if not np.allclose(body.fields["immobile"]+body.fields["remaining"]+body.fields["received"]+body.fields.get("transfer_loss",0),1,atol=2e-6,rtol=0):
+    if not np.allclose(body.fields["immobile"]+body.fields["remaining"]+body.fields["received"]+body.fields.get("transfer_loss",0),transfer.image_capacity(body.fields),atol=2e-6,rtol=0):
         raise ValueError("Integral transfer pool mismatch")
 
 
@@ -278,6 +285,7 @@ def _receiver_proxy(body):
         {"transferred":body.fields["received"],"paper":body.fields["paper"],"density_per_unit":body.fields["density_per_unit"],**extra})
 
 
+@through_print
 def observe(body,view=ViewingConditions()):
     validate_body(body)
     if body.schema_version>=2:

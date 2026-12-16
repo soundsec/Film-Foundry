@@ -36,6 +36,33 @@ object TransferFunctions {
         }
     }
 
+    // Exact rounded sheet PNG code. The display scan's historical truncation is separate.
+    private object PrintCodes {
+        private fun reference(x: Double): Int {
+            val encoded=if(x<=.0031308) 12.92*x else 1.055*x.pow(1.0/2.4)-.055
+            return (encoded.coerceIn(0.0,1.0)*255.0+.5).toInt()
+        }
+        val boundaries=IntArray(255) { code ->
+            var lo=0;var hi=1f.toRawBits()
+            while(lo<hi) {
+                val mid=(lo+hi) ushr 1
+                if(reference(Float.fromBits(mid).toDouble())>code) hi=mid else lo=mid+1
+            }
+            lo
+        }
+        val lookup=IntArray(4097) { reference(it/4096.0) }
+    }
+
+    fun sheetByte(linear: Float): Int {
+        if(linear<=0f) return 0
+        if(linear>=1f) return 255
+        val bits=linear.toRawBits()
+        var code=PrintCodes.lookup[(linear*4096).toInt()]
+        while(code>0 && bits<PrintCodes.boundaries[code-1]) code--
+        while(code<255 && bits>=PrintCodes.boundaries[code]) code++
+        return code
+    }
+
     fun srgbToLinear(encoded: FloatArray): FloatArray {
         return FloatArray(encoded.size) { index -> srgbToLinear(encoded[index]) }
     }

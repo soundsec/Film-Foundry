@@ -42,6 +42,8 @@ def base_type(film, remaining=1.):
     support, mask = base_and_mask_density(film)
     if remaining > 0 and (any(mask) or spectral_mask_present(film.spectral_material_profile) or has_masking_couplers(film.coating_stack)):
         return "orange_mask" if film.base_density_role is None else "integral_mask"
-    if film.base_density_role is not None and max(support) != min(support):
+    identified_support = (film.base_density_role is not None
+                          or tuple(film.clear_support_density_rgb) == tuple(film.film_base_density_rgb))
+    if identified_support and max(support) != min(support):
         return "tinted_support"
     return "clear_base"

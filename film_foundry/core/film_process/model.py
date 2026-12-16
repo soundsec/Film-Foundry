@@ -140,14 +140,16 @@ def _latent_curve_tile(material, exposure, toe, shoulder, gamma, density_range):
     # ``exposure`` is now always a private or explicitly consumed
     # work field. Reuse it for log exposure rather than keeping clip,
     # logarithm, and source arrays alive together.
-    np.maximum(exposure, 1e-6, out=exposure)
-    np.log10(exposure, out=exposure)
+    # Nonnegative layer dose is bounded by expose(). log10(0) = -inf
+    # gives exactly zero activation in both softplus terms.
+    with np.errstate(divide="ignore"):
+        np.log10(exposure, out=exposure)
     log_e = exposure
 
     def softplus(value: np.ndarray, width: float) -> np.ndarray:
         width = max(float(width), 1e-6)
         value /= width
-        np.clip(value, -60.0, 60.0, out=value)
+        np.minimum(value, 60.0, out=value)
         np.exp(value, out=value)
         np.log1p(value, out=value)
         value *= width
@@ -301,8 +303,17 @@ class ReducedFilmMaterial:
     non_imaging_layers: tuple[dict, ...] = ()
     iodide_mole_fraction: tuple[float, ...] | None = None
     masking_couplers: tuple = ()  # (initial colored fraction, unit RGB absorption) per physical emulsion
+    dissolution_factors: tuple[float, ...] | None = None
+    pore_barriers: tuple[int, ...] = ()  # Indices of the first emulsion beyond each support.
 
     def __post_init__(self) -> None:
+        if self.dissolution_factors is not None:
+            factors = _vector(self.dissolution_factors, self.layer_count, "dissolution_factors")
+            if not np.all((factors >= 0) & (factors <= 1)):
+                raise ValueError("Dissolution factors must be between zero and one")
+        if (tuple(sorted(set(self.pore_barriers))) != self.pore_barriers
+                or any(type(i) is not int or not 0 < i < self.layer_count for i in self.pore_barriers)):
+            raise ValueError("Pore barriers must separate consecutive emulsions")
         if self.masking_couplers:
             if self.masking_coupler_density_rgb is not None and np.any(self.masking_coupler_density_rgb):
                 raise ValueError("Declare either a uniform mask or layer-colored couplers")

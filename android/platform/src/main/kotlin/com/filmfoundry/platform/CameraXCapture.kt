@@ -114,13 +114,25 @@ object CameraXCaptureBridge {
         }
     }
 
-    fun preview(proxy: CameraXImageProxy,borrowedRgb: FloatArray?=null): ViewerPreviewFrame {
+    private fun requireViewer(proxy: CameraXImageProxy) {
         if (proxy.useCase.wireName !in DataKernel.PHONE_CAMERAX_PREVIEW_USE_CASES) {
             throw CaptureRejected("ImageCapture stills fill rolls; viewer lamps use preview or analysis.")
         }
         if (proxy.format == CameraXBufferFormat.RAW_SENSOR) {
             throw CaptureRejected("RAW_SENSOR cannot illuminate the viewer.")
         }
+    }
+
+    fun streamPreview(proxy: CameraXImageProxy): ViewerStreamFrame {
+        val yuv=proxy.yuv
+        if(proxy.encodedRgb!=null || yuv==null) return preview(proxy)
+        requireViewer(proxy)
+        if(proxy.width!=yuv.width || proxy.height!=yuv.height) throw CaptureRejected("Preview dimension mismatch")
+        return ViewerYuvFrame(yuv,proxy.rotationDegrees)
+    }
+
+    fun preview(proxy: CameraXImageProxy,borrowedRgb: FloatArray?=null): ViewerPreviewFrame {
+        requireViewer(proxy)
         val rgb = proxy.encodedRgb
             ?: proxy.yuv?.let { Yuv420.toEncodedRgb(it,borrowedRgb) }
             ?: throw CaptureNotReady(
@@ -187,6 +199,11 @@ class ScriptedCameraAdapter(
 }
 
 object Yuv420 {
+    // Preserve Float arithmetic and saturation in both preview paths.
+    fun luma(y: Int)=(y-16)*1.164f
+    fun red(yf: Float,v: Int)=((yf+1.596f*(v-128))/255f).coerceIn(0f,1f)
+    fun green(yf: Float,u: Int,v: Int)=((yf-0.813f*(v-128)-0.391f*(u-128))/255f).coerceIn(0f,1f)
+    fun blue(yf: Float,u: Int)=((yf+2.018f*(u-128))/255f).coerceIn(0f,1f)
     fun toEncodedRgb(yuv: Yuv420888,output: FloatArray?=null): FloatArray {
         val size=Math.multiplyExact(Math.multiplyExact(yuv.width,yuv.height),3)
         val rgb=output?.also { require(it.size==size) } ?: FloatArray(size)
@@ -198,13 +215,10 @@ object Yuv420 {
                 val chromaCol = column / 2
                 val uValue = yuv.u[chromaRow * yuv.uRowStride + chromaCol * yuv.uPixelStride].toInt() and 0xFF
                 val vValue = yuv.v[chromaRow * yuv.vRowStride + chromaCol * yuv.vPixelStride].toInt() and 0xFF
-                val yf = (yValue - 16) * 1.164f
-                val rf = yf + 1.596f * (vValue - 128)
-                val gf = yf - 0.813f * (vValue - 128) - 0.391f * (uValue - 128)
-                val bf = yf + 2.018f * (uValue - 128)
-                rgb[index] = (rf / 255f).coerceIn(0f, 1f)
-                rgb[index + 1] = (gf / 255f).coerceIn(0f, 1f)
-                rgb[index + 2] = (bf / 255f).coerceIn(0f, 1f)
+                val yf=luma(yValue)
+                rgb[index]=red(yf,vValue)
+                rgb[index+1]=green(yf,uValue,vValue)
+                rgb[index+2]=blue(yf,uValue)
                 index += 3
             }
         }

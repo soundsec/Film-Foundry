@@ -1,12 +1,13 @@
 package com.filmfoundry.app
 
+import com.filmfoundry.app.ui.exposureDefault
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import android.app.AlertDialog
-import android.provider.OpenableColumns
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,6 +26,9 @@ import java.util.concurrent.Executors
 import com.filmfoundry.app.ui.MobileLanguages
 import com.filmfoundry.app.ui.MobileShell
 import com.filmfoundry.app.ui.ViewfinderBaffles
+import com.filmfoundry.app.ui.compatibleFormats
+import com.filmfoundry.app.ui.outputs
+import com.filmfoundry.workflow.StillResolutionPlan
 import com.filmfoundry.mobile.R
 
 /**
@@ -39,7 +43,6 @@ class ProcessHostActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var sourceList: TextView
     private lateinit var preview: PreviewView
-    private lateinit var importButton: Button
     private lateinit var exportButton: Button
     private var importing=false
     private var sourceRows=emptyList<MovieSource>()
@@ -55,6 +58,7 @@ class ProcessHostActivity : ComponentActivity() {
     private val soundLabels = mutableMapOf<com.filmfoundry.app.session.CameraSoundSynth.Cue, () -> Unit>()
     private val materialCamera = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) rollActions?.materialPhotoSaved()
+        if(::shell.isInitialized) shell.capturePages.restoreSelection()
     }
     private val pickLanguage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) movieWorker.execute {
@@ -70,10 +74,11 @@ class ProcessHostActivity : ComponentActivity() {
         }
     }
 
-    private fun applyAppearance(theme: String,language: String) {
+    private fun applyAppearance(theme: String,language: String,fontPercent: Int = MobileLanguages.fontPercent(this)) {
         if(importing || com.filmfoundry.app.session.ProcessingWork.busy || rollActions?.captureInProgress()==true) return
         rollActions?.saveDrafts()
         getSharedPreferences("mobile_ui",MODE_PRIVATE).edit().putString("theme",theme).putString("language",language)
+            .putInt(MobileLanguages.FONT_KEY,fontPercent)
             .putString("page",shell.selected.key).apply()
         recreate()
     }
@@ -102,51 +107,74 @@ class ProcessHostActivity : ComponentActivity() {
     private var cameraChoices=emptyList<com.filmfoundry.platform.NativeCameraCatalog.Lens>()
     private var selectedCamera: com.filmfoundry.platform.NativeCameraCatalog.Lens?=null
     private var nativeSettings=com.filmfoundry.platform.NativeCaptureSettings()
-    private val finderExpert=object: com.filmfoundry.app.ui.FinderExpertPort {
-        override fun snapshot(): com.filmfoundry.app.ui.FinderExpertPort.State {
-            val applied=camera?.takeIf { cameraReady }?.nativeRequests() ?: return com.filmfoundry.app.ui.FinderExpertPort.State()
-            val chars=selectedCamera?.characteristics ?: return com.filmfoundry.app.ui.FinderExpertPort.State()
-            val motion=rollActions?.captureTarget()?.startsWith("motion")==true
-            val manual=(chars.get(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()).contains(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) &&
-                chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!=null && chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)!=null
-            val yes=com.filmfoundry.app.ui.FinderExpertPort.Access.FULL_EDITOR;val no=com.filmfoundry.app.ui.FinderExpertPort.Access.DEVICE_UNSUPPORTED
-            val exposureAccess=if(!manual) no else if(motion) com.filmfoundry.app.ui.FinderExpertPort.Access.NOT_CONNECTED else yes
-            return com.filmfoundry.app.ui.FinderExpertPort.State(applied.iso,applied.exposureNs,null,exposureAccess,exposureAccess,com.filmfoundry.app.ui.FinderExpertPort.Access.NOT_CONNECTED)
+    private var cameraRoll: String?=null
+    private var waitingSheet: String?=null
+    private val capturePreferences by lazy { getSharedPreferences("capture_conditions",MODE_PRIVATE) }
+    private var sessionPro: Boolean?=null
+    private val proMode get()=sessionPro ?: capturePreferences.getBoolean("pro_controls",false)
+    private fun chooseProMode(enabled: Boolean) {
+        if(bindingCamera || rollActions?.captureInProgress()==true || rollActions?.captureTarget()?.startsWith("motion")==true) return
+        if(enabled==proMode) return
+        val target=exposureFromFilm(nativeSettings,professional=enabled)
+        fun commit() {
+            sessionPro=enabled
+            isoLock.reset()
         }
-        override fun openEditor(control: com.filmfoundry.app.ui.FinderExpertPort.Control) { if(control in listOf(com.filmfoundry.app.ui.FinderExpertPort.Control.ISO,com.filmfoundry.app.ui.FinderExpertPort.Control.SHUTTER)) openNativeCameraSettings() }
-        override val applyNative: ((com.filmfoundry.platform.NativeCaptureSettings) -> Unit)? = { next ->
-            applyLiveNative(next,copy("原生控制未应用：","Native control was not applied: "))
-        }
-        override val setShutter: ((Long?) -> Unit)? = fun(nanos: Long?) {
-            if(rollActions?.captureInProgress()==true || rollActions?.captureTarget()?.startsWith("motion")==true) return
-            if(camera?.takeIf { cameraReady && !bindingCamera }==null) return
-            isoLock.selectRoll(rollActions?.captureRollId())
-            val base=nativeSettings
-            val next=if(nanos==null) base.copy(iso=null,exposureNs=null) else {
-                val chars=selectedCamera?.characteristics
-                val isoRange=chars?.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
-                val timeRange=chars?.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-                val iso=base.iso?.takeIf { isoRange?.contains(it)==true }
-                    ?: getSharedPreferences("mobile_ui",MODE_PRIVATE).getInt("film_iso",0).takeIf { isoRange?.contains(it)==true }
-                    ?: isoRange?.lower
-                if(iso==null || timeRange?.contains(nanos)!=true) null
-                else base.copy(iso=iso,exposureNs=nanos,lockAe=false,flash="off")
-            }
-            if(next==null) ToastMessage(copy("这颗镜头不能使用这个快门。","This lens cannot use that shutter."))
-            else { isoUnlocked=true;applyLiveNative(next,copy("快门未应用：","Shutter was not applied: ")) }
+        val lens=selectedCamera
+        if(shell.selected==MobileShell.Page.CAPTURE && cameraReady && lens!=null) {
+            applyNativeCameraSelection(lens,target,false,enabled,::commit)
+        } else {
+            nativeSettings=target
+            commit()
+            rollActions?.refresh()
         }
     }
-    private var liveNativeRevision=0L
-    private fun applyLiveNative(requested: com.filmfoundry.platform.NativeCaptureSettings,failure: String) {
-        val next=com.filmfoundry.app.session.CaptureAutomationPolicy.apply(requested)
-        val adapter=camera?.takeIf { cameraReady && !bindingCamera } ?: return
-        if(rollActions?.captureInProgress()==true || rollActions?.captureTarget()?.startsWith("motion")==true) return
-        val revision=++liveNativeRevision
-        adapter.applyNativeSettings(next) { error ->
-            if(isDestroyed || camera!==adapter || revision!=liveNativeRevision) return@applyNativeSettings
-            if(error==null) { nativeSettings=next;touchControls.bind(adapter);rollActions?.refresh() }
-            else ToastMessage(failure+(error.message ?: ""))
+    // Scoped to one in-place camera update. Never replay a reset on a new lens.
+    private var resetAfAfterUpdate=false
+    private val finderExpert=object: com.filmfoundry.app.ui.FinderExpertPort {
+        override val professional get()=proMode
+        override fun setProfessional(enabled: Boolean)=chooseProMode(enabled)
+        override val meterName get()=touchControls.meterName
+        override fun snapshot(): com.filmfoundry.app.ui.FinderExpertPort.State {
+            val applied=camera?.takeIf { cameraReady || bindingCamera }?.nativeRequests() ?: return com.filmfoundry.app.ui.FinderExpertPort.State()
+            val limits=camera?.controlLimits ?: return com.filmfoundry.app.ui.FinderExpertPort.State()
+            val none=com.filmfoundry.app.ui.FinderExpertPort.Access.DEVICE_UNSUPPORTED
+            val access=if(limits.manualExposure) com.filmfoundry.app.ui.FinderExpertPort.Access.FULL_EDITOR else none
+            return com.filmfoundry.app.ui.FinderExpertPort.State(applied.iso,applied.shutterNs,applied.focusDiopters,access,access,
+                if(limits.focusMax!=null) com.filmfoundry.app.ui.FinderExpertPort.Access.READY else none,focusLimit=limits.focusMax)
         }
+        override fun openFocus(source: View) { if(proMode) touchControls.manual.focus(source,::resetFocus) }
+        override fun resetFocus() {
+            if(!proMode || shell.selected!=MobileShell.Page.CAPTURE || importing || rollActions?.captureInProgress()==true) return
+            val adapter=camera ?: return
+            if(bindingCamera) { resetAfAfterUpdate=true;return }
+            val active=adapter.nativeRequests()
+            if(cameraReady && active.focusDiopters!=null) applyLiveNative(active.copy(focusDiopters=null),false)
+        }
+        override fun openEditor(control: com.filmfoundry.app.ui.FinderExpertPort.Control) {
+            if(!proMode && control!=com.filmfoundry.app.ui.FinderExpertPort.Control.WB && control!=com.filmfoundry.app.ui.FinderExpertPort.Control.METER) return
+            when(control) {
+                com.filmfoundry.app.ui.FinderExpertPort.Control.METER -> touchControls.meterMenu()
+                com.filmfoundry.app.ui.FinderExpertPort.Control.ISO -> touchControls.manual.iso()
+                com.filmfoundry.app.ui.FinderExpertPort.Control.WB -> touchControls.manual.wb()
+                com.filmfoundry.app.ui.FinderExpertPort.Control.SHUTTER -> openNativeCameraSettings()
+            }
+        }
+        override val applyNative: ((com.filmfoundry.platform.NativeCaptureSettings) -> Unit)? = { applyLiveNative(it,false) }
+        override val setShutter: ((Long?) -> Unit)? = fun(nanos: Long?) {
+            if(!proMode) return
+            val adapter=camera?.takeIf { cameraReady && !bindingCamera } ?: return
+            val next=runCatching { com.filmfoundry.app.session.CaptureAutomationPolicy.shutter(
+                adapter.nativeRequests(),adapter.controlLimits,nanos,adapter.meteredIso) }.getOrNull()
+            if(next==null) ToastMessage(copy("这颗镜头不能使用这个快门。","This lens cannot use that shutter."))
+            else applyLiveNative(next,true)
+        }
+    }
+    private fun applyLiveNative(requested: com.filmfoundry.platform.NativeCaptureSettings,exposure: Boolean) {
+        val lens=selectedCamera ?: return
+        if(!cameraReady || bindingCamera || rollActions?.captureTarget()?.startsWith("motion")==true) return
+        isoLock.selectRoll(rollActions?.captureRollId())
+        applyNativeCameraSelection(lens,requested,isoUnlocked || exposure)
     }
     private val isoLock=com.filmfoundry.app.session.CaptureIsoLock()
     private var isoUnlocked: Boolean
@@ -165,9 +193,7 @@ class ProcessHostActivity : ComponentActivity() {
     private fun copy(zh: String,en: String)=words.text(zh,en)
     private fun installCameraSounds() {
         cameraSounds=com.filmfoundry.app.session.CameraSounds.get(this)
-        val card=shell.card(MobileShell.Page.SETTINGS,"相机音效","Camera sounds",
-            "快门、反光板、过片上弦、卷片马达和倒片马达。每一种都可以换成自己的音频。快门跟随快门速度；反光板可在相机设置里关闭。倒片马达在自动过片封卷时播放。",
-            "Shutter, mirror, advance, motor drive and rewind motor. Each one can use your own audio. The shutter follows shutter speed; the mirror can be turned off in camera settings. Rewind plays when auto advance seals a roll.")
+        val card=shell.settingsDisclosure("相机音效","Camera sounds")
         val cues=listOf(
             com.filmfoundry.app.session.CameraSoundSynth.Cue.SHUTTER to ("快门" to "Shutter"),
             com.filmfoundry.app.session.CameraSoundSynth.Cue.MIRROR to ("反光板" to "Mirror"),
@@ -182,7 +208,8 @@ class ProcessHostActivity : ComponentActivity() {
             shell.action(row,"试听","Preview") { cameraSounds.play(cue) }
             shell.action(row,"更换","Replace") { soundCue=cue;pickSound.launch(arrayOf("audio/*")) }
             shell.action(row,"默认","Default") { cameraSounds.clear(cue);paint();status.text=copy("已恢复内置音效","Built-in sound restored") }
-            card.addView(row)
+            for(i in 0 until row.childCount) row.getChildAt(i).layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            card.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=shell.dp(8) })
         }
     }
     private fun loadCameraChoices(ready: ()->Unit) {
@@ -199,10 +226,33 @@ class ProcessHostActivity : ComponentActivity() {
                 val prefs=getSharedPreferences("native_camera",MODE_PRIVATE)
                 val wanted=selectedCamera?.key ?: prefs.getString("lens",null)
                 selectedCamera=cameraChoices.firstOrNull { it.key==wanted } ?: cameraChoices.firstOrNull { it.key==snapshot.defaultKey } ?: cameraChoices.first()
+                shell.capturePages.setup.cameras(cameraChoices,selectedCamera?.key)
                 val callback=cameraCatalogReady;cameraCatalogReady=null;callback?.invoke()
             },{ status.text=it.message })
         }
     }
+    private fun prepareSheet(choice: String) {
+        if(importing || rollActions?.captureInProgress()==true || !com.filmfoundry.app.session.SheetProcessing.cameraAllowed) {
+            status.text=copy("请等当前任务结束后再切换相机","Finish the current task before changing cameras")
+            return
+        }
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            waitingSheet=choice
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            return
+        }
+        if(cameraChoices.isEmpty()) { loadCameraChoices { prepareSheet(choice) };return }
+        val stock=com.filmfoundry.workflow.ExperimentalMaterialShot.choice(choice)
+        shell.capturePages.confirm(stock) { setup,box,edge,keep ->
+            val intent=android.content.Intent(this,com.filmfoundry.app.ui.ExperimentalMaterialActivity::class.java)
+                .putExtra(com.filmfoundry.app.ui.ExperimentalMaterialActivity.CHOICE,choice)
+                .putExtra("pack_id",box?.id)
+                .putExtra(com.filmfoundry.app.ui.ExperimentalMaterialActivity.OUTPUT_EDGE,edge)
+                .putExtra(com.filmfoundry.app.ui.ExperimentalMaterialActivity.KEEP_MASTER,keep)
+            materialCamera.launch(setup.attach(intent))
+        }
+    }
+
     private fun openNativeCameraSettings() {
         if(importing || samplingLight || bindingCamera || rollActions?.captureInProgress()==true || isDestroyed) return
         shell.closeQuickControls()
@@ -213,17 +263,20 @@ class ProcessHostActivity : ComponentActivity() {
         val motionNow=rollActions?.captureTarget()?.startsWith("motion")==true
         isoLock.selectRoll(if(shell.selected==MobileShell.Page.CAPTURE) rollActions?.captureRollId() else null)
         val shown=if(motionNow) com.filmfoundry.platform.NativeCaptureSettings() else if(isoUnlocked) nativeSettings else exposureFromFilm(nativeSettings)
-        com.filmfoundry.app.ui.showNativeCameraDialog(this,shell,cameraChoices,selectedCamera ?: cameraChoices.first(),shown,shell.selected==MobileShell.Page.CAPTURE && !motionNow,isoUnlocked && !motionNow,motion=motionNow) { lens,requested,unlock ->
+        com.filmfoundry.app.ui.showNativeCameraDialog(this,shell,cameraChoices,selectedCamera ?: cameraChoices.first(),shown,shell.selected==MobileShell.Page.CAPTURE && !motionNow,isoUnlocked && !motionNow,motion=motionNow,professional=proMode && !motionNow) { lens,requested,unlock ->
             applyNativeCameraSelection(lens,requested,unlock)
         }
     }
     /** Both the full editor and the finder shortcut use this same apply/rollback transaction. */
-    private fun applyNativeCameraSelection(lens: com.filmfoundry.platform.NativeCameraCatalog.Lens,requested: com.filmfoundry.platform.NativeCaptureSettings,unlock: Boolean) {
+    private fun applyNativeCameraSelection(lens: com.filmfoundry.platform.NativeCameraCatalog.Lens,requested: com.filmfoundry.platform.NativeCaptureSettings,unlock: Boolean,professional: Boolean=proMode,onApplied: ()->Unit={}) {
             if(importing || bindingCamera || rollActions?.captureInProgress()==true) return
             val motion=rollActions?.captureTarget()?.startsWith("motion")==true
-            val settings=com.filmfoundry.app.session.CaptureAutomationPolicy.apply(if(motion) requested.copy(iso=null,exposureNs=null) else if(unlock) requested else exposureFromFilm(requested))
-            val size=runCatching { captureSize(lens,settings) }.getOrElse {
-                ToastMessage(copy("请先过片，或选择支持当前格尺寸的镜头。","Advance first, or select a lens supporting the current frame size."));return
+            val desired=if(motion) requested.automatic() else if(unlock && professional) requested else exposureFromFilm(requested,lens,professional)
+            val settings=if(lens.key==selectedCamera?.key) desired else com.filmfoundry.platform.NativeControlLimits.from(lens.characteristics).forLens(desired)
+            if(settings!=desired || (lens.key!=selectedCamera?.key && requested.shutterNs!=null && settings.shutterNs==null))
+                ToastMessage(copy("部分手动设置已恢复自动","Some controls returned to auto"))
+            val size=runCatching { if(shell.selected==MobileShell.Page.CAPTURE) captureSize(lens,settings) else null }.getOrElse {
+                ToastMessage(copy("镜头不支持当前格式或尺寸，保留原镜头。多曝中请先过片。","Format or size unavailable. Keeping current lens. Advance before changing a held frame."));return
             }
             val w=size?.first ?: 0;val h=size?.second ?: 0
             val imageFormat=com.filmfoundry.platform.CameraOutputCatalog.streamFormat(settings.format,motion)
@@ -241,20 +294,30 @@ class ProcessHostActivity : ComponentActivity() {
             val adapter=camera
             if(cameraReady && adapter!=null && selectedCamera?.key==lens.key && nativeSettings.format==settings.format) {
                 val previous=nativeSettings
+                resetAfAfterUpdate=false
+                fun finishAfReset() {
+                    if(!resetAfAfterUpdate) return
+                    resetAfAfterUpdate=false
+                    if(cameraReady && camera===adapter) finderExpert.resetFocus()
+                }
                 bindingCamera=true;cameraReady=false;rollActions?.refresh()
                 adapter.applyNativeSettings(settings) { error ->
                     if(camera!==adapter || isDestroyed) return@applyNativeSettings
                     if(error==null) {
                         nativeSettings=settings;bindingCamera=false;cameraReady=true
+                        onApplied()
                         touchControls.bind(adapter)
                         boundTarget=cameraBindingKey(lens,settings,size)
                         rollActions?.refresh();status.text=copy("原生相机参数已应用","Native camera controls applied")
+                        finishAfReset()
                     } else adapter.applyNativeSettings(previous) { restored ->
+                        if(camera!==adapter || isDestroyed) return@applyNativeSettings
                         isoLock.restore(keepUnlock)
                         bindingCamera=false;cameraReady=restored==null
                         touchControls.bind(if(cameraReady) adapter else null)
                         if(restored!=null) { adapter.unbind();camera=null;boundTarget=null;failedTarget=null;cameraButton.visibility=View.VISIBLE }
                         rollActions?.refresh();ToastMessage(copy("参数未应用，已尝试恢复原设置：","Controls not applied; previous settings restored when available: ")+error.message)
+                        finishAfReset()
                     }
                 }
                 return
@@ -288,29 +351,6 @@ class ProcessHostActivity : ComponentActivity() {
             }
     }
     private fun ToastMessage(message: String) { status.text=message;android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show() }
-    private val importMovie=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri != null) {
-            importing=true; updateMovieControls()
-            status.text=copy("正在导入原视频…","Importing original video…")
-            movieWorker.execute {
-                val result=runCatching {
-                    var name="source.video"
-                    contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
-                        if(cursor.moveToFirst()) name=cursor.getString(0) ?: name
-                    }
-                    contentResolver.openInputStream(uri)?.use { movies.import(it,name) }
-                        ?: error("Cannot open selected movie")
-                }
-                runOnUiThread {
-                    if(!isDestroyed) {
-                        importing=false; updateMovieControls()
-                        status.text=result.fold({copy("视频源已入库；尚未曝光冲洗","Video source saved; not exposed/developed")},{it.message})
-                        refreshMovies()
-                    }
-                }
-            }
-        }
-    }
     private val exportMovie=registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val source=exportSource; exportSource=null
         if(uri != null && source != null) movieWorker.execute {
@@ -324,7 +364,9 @@ class ProcessHostActivity : ComponentActivity() {
     private val cameraPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val sheet=waitingSheet;waitingSheet=null
         if (granted) {
+            if(sheet!=null) { prepareSheet(sheet);return@registerForActivityResult }
             val waiting=naturalLightAfterPermission;naturalLightAfterPermission=null
             if(waiting != null) waiting.first() else { cameraWanted=true;loadCameraChoices { if(openingNativeSettings) { openingNativeSettings=false;openNativeCameraSettings() } else updateCameraForPage() } }
         } else {
@@ -342,9 +384,13 @@ class ProcessHostActivity : ComponentActivity() {
         setTheme(palette.style)
         super.onCreate(savedInstanceState)
         movies=MovieSources(filesDir,AndroidMovieProbe::read)
-        shell=MobileShell(this,palette,savedInstanceState?.getString("mobile_page") ?: "start")
+        com.filmfoundry.app.session.SheetProcessing.initialize(this)
+        val oldSources = java.io.File(filesDir, "movie_sources").isDirectory
+        val oldMasters = java.io.File(filesDir, "material_masters").isDirectory
+        val savedPage = savedInstanceState?.getString("mobile_page") ?: "start"
+        shell=MobileShell(this,palette,if (!oldSources && !oldMasters && savedPage == MobileShell.Page.SETTINGS_TOOLS.key)
+            MobileShell.Page.SETTINGS.key else savedPage)
         status=shell.status
-        status.text=copy("装卷后逐格拍摄","Load a roll to capture frames")
         val cameraPanel=shell.cameraSurface
         preview=PreviewView(this)
         preview.scaleType=PreviewView.ScaleType.FIT_CENTER
@@ -355,13 +401,15 @@ class ProcessHostActivity : ComponentActivity() {
         touchControls=com.filmfoundry.app.ui.CameraTouchControls(preview,shell,
             { cameraReady && !bindingCamera && !importing && rollActions?.captureInProgress() != true && shell.selected == MobileShell.Page.CAPTURE },
             { status.text=it },::openFinderLens,::openFinderFlash,::nativeFlashAvailable,
-            { com.filmfoundry.app.ui.captureFormats(selectedCamera,rollActions?.captureTarget()?.startsWith("motion")==true) },
+            ::finderFormats,
             { format ->
                 val lens=selectedCamera
                 val applied=camera?.nativeRequests()
                 if(lens!=null && applied!=null && cameraReady && !bindingCamera)
                     applyNativeCameraSelection(lens,applied.copy(format=format),isoUnlocked)
             })
+        touchControls.applyManual=::applyLiveNative
+        touchControls.meterChanged={ rollActions?.refresh() }
         cameraPanel.addView(touchControls,android.widget.FrameLayout.LayoutParams(-1,-1))
         cameraButton=Button(this).apply {
             this.text=copy("启用相机预览","Enable viewfinder")
@@ -383,27 +431,22 @@ class ProcessHostActivity : ComponentActivity() {
                         cameraWanted=false;cameraReady=false;bindingCamera=false;touchControls.bind(null);camera?.unbind();camera=null;boundTarget=null;failedTarget=null
                         preview.visibility=View.INVISIBLE;cameraButton.visibility=View.VISIBLE
                     }
-                },{ if(::importButton.isInitialized) updateMovieControls(false) }, ::streamSceneFrames,{ selectedCamera },::openNativeCameraSettings,{ nativeSettings.format },{ format,model -> gateView.filmFormat=format;gateView.gateModel=model },::applyFilmIso,{ gateView.frameStyle=it },finderExpert)
+                },{ if (rollActions != null) updateMovieControls(false) }, ::streamSceneFrames,{ selectedCamera },::openNativeCameraSettings,{ nativeSettings.format },{ format,model -> gateView.filmFormat=format;gateView.gateModel=model },::applyFilmIso,{ gateView.frameStyle=it },finderExpert)
         }.getOrElse { status.text=copy("胶卷库读取失败：","Could not open roll library: ")+it.message;null }
         val appearance=shell.card(MobileShell.Page.SETTINGS,"外观与语言","Appearance & language")
-        shell.appearance(appearance,theme,preferences.getString("language","system") ?: "system",::applyAppearance)
-        shell.action(appearance,"导入语言包…","Import language pack…") {
+        shell.appearance(appearance,theme,preferences.getString("language","system") ?: "system",::applyAppearance) {
             if(!importing && !com.filmfoundry.app.session.ProcessingWork.busy) pickLanguage.launch(arrayOf("*/*"))
         }
         shell.settingsEntry("后置处理","Processing","计算与加速、内存与存储","Compute & acceleration, memory and storage",MobileShell.Page.SETTINGS_PROCESS)
         shell.settingsEntry("材料与配方","Recipes","材料、药液、扫描配方和分享码","Materials, chemistry, scanner recipes and share codes",MobileShell.Page.SETTINGS_RECIPES)
-        shell.settingsEntry("附加工具","Additional tools","视频来源与材料母带","Video sources and material masters",MobileShell.Page.SETTINGS_TOOLS)
-        shell.settingsEntry("关于软件","About","版本、作者与源码","Version, author and source",MobileShell.Page.SETTINGS_ABOUT)
-        shell.settingsEntry("使用指南","Guide","拍摄、冲洗、观片与资源管理","Capture, develop, view and manage",MobileShell.Page.SETTINGS_GUIDE)
-        val materialUnlock=com.filmfoundry.app.session.ExperimentalMaterialUnlock(this)
-        val experimentalMaterials=shell.settingsShortcut("实验材料","Experimental materials","单张拍摄，选择材料后处理","Take one photo, choose a material, then process") {
-            materialCamera.launch(android.content.Intent(this, com.filmfoundry.app.ui.ExperimentalMaterialActivity::class.java))
-        }
-        val showExperimental={ experimentalMaterials.visibility=View.VISIBLE }
+        if (oldSources || oldMasters) shell.settingsEntry("导出旧资料","Export legacy files",
+            "取回此前保存在本机的原视频和母带","Retrieve original videos and masters saved on this device",MobileShell.Page.SETTINGS_TOOLS)
         val developmentPath=(applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0
-        experimentalMaterials.visibility=if(com.filmfoundry.workflow.ExperimentalMaterialAccess.visible(developmentPath, materialUnlock.unlocked)) View.VISIBLE else View.GONE
-        rollActions?.onExperimentalMaterialsUnlocked=showExperimental
+        shell.capturePages.openSheet=::prepareSheet
+        com.filmfoundry.app.ui.SheetPreviewSettings(this,shell,movieWorker)
         installCameraSounds()
+        shell.settingsEntry("使用指南","Guide","拍摄、冲洗、观片与资源管理","Capture, develop, view and manage",MobileShell.Page.SETTINGS_GUIDE)
+        shell.settingsEntry("关于软件","About","版本、作者与源码","Version, author and source",MobileShell.Page.SETTINGS_ABOUT)
         com.filmfoundry.app.ui.MobileGuide.install(shell)
         val about=shell.card(MobileShell.Page.SETTINGS_ABOUT,"Film Foundry","Film Foundry",
             "拍摄、冲洗、观片与扫描。","Capture, develop, view and scan.")
@@ -453,13 +496,38 @@ class ProcessHostActivity : ComponentActivity() {
         shell.action(about,"项目仓库","Project repository") { openContact(android.content.Intent.ACTION_VIEW, repository) }
         shell.action(about,"问题反馈 · GitHub Issues","Feedback · GitHub Issues") { openContact(android.content.Intent.ACTION_VIEW, "$repository/issues") }
         shell.action(about,"反馈邮箱","Feedback email") { openContact(android.content.Intent.ACTION_SENDTO, "mailto:sec1132120330@gmail.com") }
-        val tools=shell.card(MobileShell.Page.SETTINGS_TOOLS,"附加工具","Additional tools",
-            "视频来源与材料母带独立存放，不占用静照胶卷的格位。","Video sources and material masters are separate from still-photo rolls.")
-        tools.addView(TextView(this).apply { this.text=copy(
-            "已有视频可分帧导入。连续拍摄将采用逐格曝光与有限卷长；普通无限录像入口已撤下。",
-            "Existing video can be imported frame by frame. Continuous capture will use per-frame exposure and finite roll length.") })
-        importButton=Button(this).apply { this.text=copy("导入视频文件","Import video file");setOnClickListener { importMovie.launch(arrayOf("video/*")) } }
-        tools.addView(importButton)
+        if (oldSources || oldMasters) addLegacyExports(oldSources, oldMasters)
+        shell.pause.setOnClickListener { com.filmfoundry.app.session.ProcessingWork.pauseCurrent();rollActions?.cancel();masterActions?.cancel();shell.pause.isEnabled=false }
+        val back=object: OnBackPressedCallback(shell.selected != MobileShell.Page.START) {
+            override fun handleOnBackPressed() { shell.back() }
+        }
+        onBackPressedDispatcher.addCallback(this,back)
+        shell.onPageChanged={ page ->
+            if(page!=MobileShell.Page.CAPTURE) { isoLock.leave();sessionPro=null }
+            rollActions?.pageSelected(page)
+            back.isEnabled=page != MobileShell.Page.START
+            preferences.edit().putString("page",page.key).apply()
+            applyPageOrientation();updateCameraForPage()
+        }
+        shell.decorate()
+        setContentView(shell.root)
+        shell.restoreSettingsOffset(savedInstanceState?.getInt("settings_scroll") ?: 0)
+        applyPageOrientation()
+        shell.root.requestApplyInsets()
+        cameraWanted=checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (cameraWanted) {
+            loadCameraChoices { updateCameraForPage() }
+        }
+        if (oldSources) refreshMovies()
+    }
+
+    private fun addLegacyExports(oldSources: Boolean, oldMasters: Boolean) {
+        val tools=shell.card(MobileShell.Page.SETTINGS_TOOLS,"导出旧资料","Export legacy files")
+        if (oldMasters) masterActions=com.filmfoundry.app.ui.MovieMasterActions(this,tools,movieWorker,{sourceRows.toList()},
+            { active -> importing=active;updateMovieControls();if(active) { cameraReady=false;camera?.unbind();camera=null } },
+            { message -> status.text=message },{ !importing && !com.filmfoundry.app.session.ProcessingWork.busy && rollActions?.captureInProgress() != true },
+            exportOnly=true)
+        if (!oldSources) return
         exportButton=Button(this).apply { this.text=copy("导出原视频到文件…","Export original source…");setOnClickListener {
             if(sourceRows.isEmpty()) status.text=copy("尚无视频源","No movie sources yet")
             else {
@@ -473,40 +541,15 @@ class ProcessHostActivity : ComponentActivity() {
         tools.addView(exportButton)
         sourceList=TextView(this)
         tools.addView(sourceList)
-        masterActions=com.filmfoundry.app.ui.MovieMasterActions(this,tools,movieWorker,{sourceRows.toList()},
-            { active -> importing=active;updateMovieControls();if(active) { cameraReady=false;camera?.unbind();camera=null } },
-            { message -> status.text=message },{ !importing && !com.filmfoundry.app.session.ProcessingWork.busy && rollActions?.captureInProgress() != true })
-        shell.pause.setOnClickListener { com.filmfoundry.app.session.ProcessingWork.pauseCurrent();rollActions?.cancel();masterActions?.cancel();shell.pause.isEnabled=false }
-        val back=object: OnBackPressedCallback(shell.selected != MobileShell.Page.START) {
-            override fun handleOnBackPressed() { shell.back() }
-        }
-        onBackPressedDispatcher.addCallback(this,back)
-        shell.onPageChanged={ page ->
-            if(page!=MobileShell.Page.CAPTURE) isoLock.leave()
-            rollActions?.pageSelected(page)
-            back.isEnabled=page != MobileShell.Page.START
-            preferences.edit().putString("page",page.key).apply()
-            applyPageOrientation();updateCameraForPage()
-        }
-        shell.decorate()
-        setContentView(shell.root)
-        applyPageOrientation()
-        shell.root.requestApplyInsets()
-        cameraWanted=checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (cameraWanted) {
-            loadCameraChoices { updateCameraForPage() }
-        } else {
-            status.text=copy("装卷后启用相机；导入不需要相机权限","Load a roll and enable the camera; import needs no camera permission")
-        }
-        refreshMovies()
     }
 
     private fun updateMovieControls(refreshRolls: Boolean=true) {
         val blocked=importing || com.filmfoundry.app.session.ProcessingWork.busy || rollActions?.captureInProgress() == true
-        importButton.isEnabled=!blocked
-        exportButton.isEnabled=!blocked
+        if (::exportButton.isInitialized) exportButton.isEnabled=!blocked
         cameraButton.isEnabled=!blocked
         shell.setBusy(blocked)
+        shell.capturePages.updateProcessing()
+        shell.pause.text=if(com.filmfoundry.app.session.SheetProcessing.active) copy("暂停队列","Pause queue") else copy("暂停","Pause")
         updateCameraForPage()
         if(refreshRolls) rollActions?.refresh()
     }
@@ -591,6 +634,7 @@ class ProcessHostActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("mobile_page",shell.selected.key)
+        if(shell.selected==MobileShell.Page.SETTINGS) outState.putInt("settings_scroll",shell.settingsOffset())
         super.onSaveInstanceState(outState)
     }
 
@@ -637,7 +681,7 @@ class ProcessHostActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun streamSceneFrames(deliver: (com.filmfoundry.platform.ViewerPreviewFrame)->Unit,failed: (Throwable)->Unit,ready: ()->Boolean): ()->Unit {
+    private fun streamSceneFrames(deliver: (com.filmfoundry.platform.ViewerStreamFrame)->Unit,failed: (Throwable)->Unit,ready: ()->Boolean): ()->Unit {
         cancelNaturalLight()
         val ticket=++sceneSessionSerial
         fun active()=sceneSessionSerial==ticket && !isDestroyed
@@ -654,7 +698,7 @@ class ProcessHostActivity : ComponentActivity() {
             val adapter=CameraXCameraAdapter(applicationContext,this,viewerAnalysisEnabled=true,viewerOnly=true)
             viewingCamera=adapter
             val first=java.util.concurrent.atomic.AtomicBoolean(true)
-            adapter.streamViewerFrames({ frame ->
+            adapter.streamViewerRows({ frame ->
                 if(active()) {
                     if(first.compareAndSet(true,false)) runOnUiThread { if(active()) { lightTimeout?.let(lightHandler::removeCallbacks);lightTimeout=null } }
                     runCatching { deliver(frame) }.onFailure { error -> runOnUiThread { fail(error) } }
@@ -676,33 +720,24 @@ class ProcessHostActivity : ComponentActivity() {
         viewingCamera?.unbind();viewingCamera=null;samplingLight=false
     }
 
-    private fun filmIsoChoice(): Pair<Int?,Long?> {
-        val prefs=getSharedPreferences("mobile_ui",MODE_PRIVATE)
-        if(prefs.getString("film_iso_mode","auto")!="manual") return null to null
-        val iso=prefs.getInt("film_iso",0)
-        val ms=prefs.getString("film_shutter_ms",null)?.toDoubleOrNull()
-        if(iso<=0 || ms==null || !ms.isFinite() || ms<=0) return null to null
-        return iso to (ms*1e6).toLong()
-    }
-    private fun exposureFromFilm(settings: com.filmfoundry.platform.NativeCaptureSettings): com.filmfoundry.platform.NativeCaptureSettings {
-        val choice=filmIsoChoice()
-        if(choice.first==null) return settings.copy(iso=null,exposureNs=null)
-        val lens=selectedCamera
-        if(lens!=null) {
-            val chars=lens.characteristics
-            val manual=(chars.get(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()).contains(android.hardware.camera2.CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-            val isoOk=chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.contains(choice.first)==true
-            val timeOk=chars.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.contains(choice.second)==true
-            if(!manual || !isoOk || !timeOk) return settings.copy(iso=null,exposureNs=null)
-        }
-        return settings.copy(iso=choice.first,exposureNs=choice.second,lockAe=false,flash="off")
+    private fun exposureFromFilm(settings: com.filmfoundry.platform.NativeCaptureSettings,
+                                 lens: com.filmfoundry.platform.NativeCameraCatalog.Lens?=selectedCamera,
+                                 professional: Boolean=proMode): com.filmfoundry.platform.NativeCaptureSettings {
+        if(!professional) return com.filmfoundry.app.session.CaptureAutomationPolicy.simple(settings)
+        if(lens==null) return settings.automatic()
+        return capturePreferences.exposureDefault(settings,com.filmfoundry.platform.NativeControlLimits.from(lens.characteristics))
     }
     private fun applyFilmIso() {
-        isoLock.reset()
-        nativeSettings=com.filmfoundry.app.session.CaptureAutomationPolicy.apply(exposureFromFilm(nativeSettings))
-        val iso=nativeSettings.iso
-        status.text=if(iso==null) copy("ISO 保持自动，拍摄中锁定","ISO stays automatic and locked while shooting")
-            else copy("ISO $iso 已保存为机身曝光设置，拍摄中锁定","ISO $iso is saved in camera exposure settings and locked while shooting")
+        isoLock.reset();sessionPro=null
+        nativeSettings=exposureFromFilm(nativeSettings)
+        rollActions?.refresh()
+        status.text=copy("已保存默认拍摄模式","Default shooting mode saved")
+    }
+    private fun finderFormats(): List<String> {
+        val lens=selectedCamera ?: return emptyList()
+        if(rollActions?.captureTarget()?.startsWith("motion")==true) return emptyList()
+        val actual=camera?.stillGeometry()?.let { it[0] to it[1] } ?: return emptyList()
+        return lens.compatibleFormats(actual)
     }
     private fun captureSize(lens: com.filmfoundry.platform.NativeCameraCatalog.Lens,settings: com.filmfoundry.platform.NativeCaptureSettings): Pair<Int,Int>? {
         val parts=rollActions?.captureTarget()?.split(":").orEmpty()
@@ -710,8 +745,9 @@ class ProcessHostActivity : ComponentActivity() {
             val w=parts.getOrNull(1)?.toIntOrNull() ?: 0;val h=parts.getOrNull(2)?.toIntOrNull() ?: 0
             return if(w>0 && h>0) w to h else null
         }
-        fun format(value: String)=com.filmfoundry.platform.CameraOutputCatalog.streamFormat(value)
-        return rollActions?.captureSizeForLens(lens.sizes(format(settings.format)),selectedCamera?.sizes(format(nativeSettings.format)).orEmpty())
+        val advertised=lens.outputs(settings.format)
+        require(advertised.isNotEmpty())
+        return rollActions?.captureSizeForLens(lens.key,advertised,selectedCamera?.outputs(nativeSettings.format).orEmpty())
     }
     private fun cameraBindingKey(lens: com.filmfoundry.platform.NativeCameraCatalog.Lens,settings: com.filmfoundry.platform.NativeCaptureSettings,size: Pair<Int,Int>?) =
         (rollActions?.captureTarget() ?: "still:0:0:0:0")+"@"+lens.key+"@"+settings.toString()+"@${size?.first ?: 0}:${size?.second ?: 0}"
@@ -724,16 +760,24 @@ class ProcessHostActivity : ComponentActivity() {
             android.util.Log.d("FilmFoundryCamera","Waiting for landscape resources; displayRotation=${preview.display?.rotation}")
             return
         }
+        val roll=rollActions?.captureRollId()
+        if(cameraRoll!=roll) {
+            cameraRoll=roll
+            rollActions?.captureFileFormat()?.let { nativeSettings=nativeSettings.copy(format=it) }
+        }
         isoLock.selectRoll(rollActions?.captureRollId())
-        if(!isoUnlocked) nativeSettings=exposureFromFilm(nativeSettings)
-        nativeSettings=com.filmfoundry.app.session.CaptureAutomationPolicy.apply(nativeSettings)
+        if(!proMode || !isoUnlocked) nativeSettings=exposureFromFilm(nativeSettings)
         val captureTarget=rollActions?.captureTarget() ?: "still:0:0:0:0"
         val lens=selectedCamera!!
         val size=runCatching { captureSize(lens,nativeSettings) }.getOrElse {
-            status.text=copy("当前格需要原拍摄尺寸，请先过片或换回原镜头。","The current frame needs its original capture size. Advance or restore the previous lens.");return
+            status.text=copy("此镜头不支持本卷的格式或尺寸，请选择兼容镜头。","Choose a camera supporting this roll’s format and size.");return
         }
         val target=cameraBindingKey(lens,nativeSettings,size)
-        if(camera != null && boundTarget == target) return
+        if(camera != null && boundTarget == target) {
+            if(cameraReady && !captureTarget.startsWith("motion") && size!=null)
+                rollActions?.rememberCaptureFormat(nativeSettings.format,lens.key,size)
+            return
+        }
         if(!force && camera == null && failedTarget == target) return
         val parts=captureTarget.split(":")
         val motion=parts[0] == "motion"
@@ -749,7 +793,7 @@ class ProcessHostActivity : ComponentActivity() {
         rollActions?.pauseCapture()
         touchControls.bind(null);camera?.unbind();camera=null;cameraReady=false;boundTarget=null
         preview.visibility=View.VISIBLE
-        status.text=copy("正在启用相机…","Starting camera…")
+        shell.finderStatus(copy("正在启用相机…","Starting camera…"))
         val adapter = CameraXCameraAdapter(applicationContext, this,
             previewSurfaceProvider=preview.surfaceProvider,viewerAnalysisEnabled=false,
             targetRotation=preview.display?.rotation ?: android.view.Surface.ROTATION_90,
@@ -764,6 +808,10 @@ class ProcessHostActivity : ComponentActivity() {
         adapter.bind(onBound={ bindError ->
             if(!isDestroyed && camera === adapter) {
                 val error=bindError ?: runCatching {
+                    if(!motion && size!=null) {
+                        val bound=requireNotNull(adapter.stillGeometry())
+                        require(StillResolutionPlan.match(size,listOf(bound[0] to bound[1]))!=null)
+                    }
                     val actual=adapter.plannedDimensions() ?: if(width>0 && height>0) width to height else adapter.stillGeometry()?.let { it[0] to it[1] }
                     if(actual!=null) rollActions?.validateCaptureGeometry(actual.first,actual.second)
                 }.exceptionOrNull()
@@ -779,7 +827,10 @@ class ProcessHostActivity : ComponentActivity() {
                     adapter.unbind();camera=null;boundTarget=null;failedTarget=target
                     ToastMessage(copy("相机未能启动；本卷已保留，可返回后重试。","Camera could not start. Your roll is retained; return and retry."))
                 }
-                else getSharedPreferences("native_camera",MODE_PRIVATE).edit().putString("lens",lens.key).apply()
+                else {
+                    getSharedPreferences("native_camera",MODE_PRIVATE).edit().putString("lens",lens.key).apply()
+                    if(!motion) adapter.stillGeometry()?.let { rollActions?.rememberCaptureFormat(nativeSettings.format,lens.key,it[0] to it[1]) }
+                }
                 val rollback=cameraRollback;cameraRollback=null
                 if(error!=null && rollback!=null) {
                     selectedCamera=rollback.first;nativeSettings=rollback.second;failedTarget=null
@@ -787,7 +838,8 @@ class ProcessHostActivity : ComponentActivity() {
                     bindCamera(force=true);return@bind
                 }
                 rollActions?.refresh()
-                status.text=error?.message ?: if(motion) copy("过片相机就绪","Motion camera ready") else copy("相机就绪，可拍一格","Camera ready; expose a frame")
+                if(error!=null) status.text=error.message
+                else shell.finderStatus(if(motion) copy("过片相机就绪","Motion camera ready") else copy("相机就绪，可拍一格","Camera ready; expose a frame"))
             }
         })
     }

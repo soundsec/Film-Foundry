@@ -36,6 +36,63 @@ def test_independent_coating_grain_changes_optics_only_and_survives_tiling():
     np.testing.assert_array_equal(bypass.optical_density_rgb,render().optical_density_rgb)
 
 
+@pytest.mark.parametrize("independent", [False, True])
+def test_external_reversal_retains_grain_without_changing_inventory(independent):
+    from film_foundry.app.selection_preview import SelectionPreviewSession
+    from film_foundry.app.workflow import film_preset_record
+
+    cfg = SelectionPreviewSession().film_config(film_preset_record("kodachrome_64_like"))
+    cfg.processing.independent_coating_grain = independent
+    cfg.enable_mtf = cfg.enable_halation = False
+    source = np.full((51, 63, 3), .18, np.float32)
+    def render():
+        return develop_negative(source.copy(), cfg, np.random.default_rng(7), input_encoding="linear_rgb")
+    cfg.enable_grain = False
+    base = render()
+    cfg.enable_grain = True
+    full = render()
+    assert set(base.bath_dyes) == {"cyan", "magenta", "yellow"}
+    for key in base.bath_dyes:
+        np.testing.assert_array_equal(base.bath_dyes[key], full.bath_dyes[key])
+    np.testing.assert_array_equal(base.density_cmy, full.density_cmy)
+    delta = full.optical_density_rgb - base.optical_density_rgb
+    assert np.all(delta.std((0, 1)) > 1e-4)
+    np.testing.assert_allclose(delta.mean((0, 1), dtype=np.float64), 0., atol=1e-6)
+    cfg.processing.material_tile_threshold_megapixels = .0001
+    cfg.processing.material_tile_rows = 12
+    tiled = render()
+    np.testing.assert_allclose(tiled.optical_density_rgb, full.optical_density_rgb, atol=3e-6, rtol=0)
+
+
+def test_shared_coupling_retains_grain_from_bath_dye(monkeypatch):
+    from film_foundry.app.workflow import film_preset_path
+    from film_foundry.core.coating_grain import CoatingGrain
+
+    cfg = DarkroomConfig.from_json(film_preset_path("harman_phoenix_ii_d55"))
+    cfg.processing.layered_response = True
+    cfg.processing.independent_coating_grain = True
+    cfg.chemistry.coating_program = {
+        "output_polarity": "negative",
+        "objects": {"products": {"bath_cyan": [1, 0, 0]}, "lights": {}, "working_baths": {
+            "color": {"action": "develop_color", "coupling_model": "shared_inventory_v1",
+                      "product": "bath_cyan", "equivalents_per_pixel": 1},
+            "bleach": {"action": "bleach_silver"}, "fix": {"action": "fix_halide"},
+        }},
+        "sequence": [{"bath": name} for name in ("color", "bleach", "fix")],
+    }
+    image = np.random.default_rng(7).uniform(.03, .7, (32, 40, 3)).astype(np.float32)
+    latent = expose_linear_to_latent(image, cfg, np.random.default_rng(2))
+    mixed = develop_negative_from_latent(latent.copy(), cfg, np.random.default_rng(88))
+    # Suppress only the bath dye's optical redistribution on the second read.
+    monkeypatch.setattr(CoatingGrain, "bath_dye_grain", lambda self, pools: ())
+    native = develop_negative_from_latent(latent.copy(), cfg, np.random.default_rng(88))
+    assert np.any(mixed.bath_dyes["bath_cyan"] > 0)
+    np.testing.assert_array_equal(mixed.bath_dyes["bath_cyan"], native.bath_dyes["bath_cyan"])
+    change = mixed.optical_density_rgb - native.optical_density_rgb
+    assert change[..., 0].min() < 0 < change[..., 0].max()
+    np.testing.assert_array_equal(change[..., 1:], 0)
+
+
 def test_double_coating_uses_support_once_and_routes_violet_to_selected_dye():
     from film_foundry.contracts.spectral_exposure import make_smits_exposure_profile
     from film_foundry.core.film_process.coatings import optical_path, received_light

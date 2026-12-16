@@ -11,14 +11,16 @@ class RollDevelopmentSession(private val library: FilmLibrary,private val medium
     private val facade: WorkflowFacade=DefaultWorkflowFacade(),
     private val rowBudget: ()->Long?={ null },private val rowWorkers: ()->Int={1}) {
     companion object {
-        const val LIGHTWEIGHT_REVISION="phone_roll_lightweight_v17"
+        const val LIGHTWEIGHT_REVISION="phone_roll_lightweight_v18"
         private const val SILVER_DEPOSIT_MODEL="phone_surface_silver_model"
         private val formationProfiles=mapOf(
             LIGHTWEIGHT_REVISION to PhoneFormationProfile.LIGHTWEIGHT,
+            "phone_roll_lightweight_v17" to PhoneFormationProfile.BATH_LIGHTWEIGHT,
             "phone_roll_lightweight_v16" to PhoneFormationProfile.STOCK_LIGHTWEIGHT,
             "phone_roll_lightweight_v15" to PhoneFormationProfile.GRAIN_LIGHTWEIGHT,
             "phone_roll_detailed_v2" to PhoneFormationProfile.PREVIOUS_STOCK_DETAILED,
-            "phone_roll_detailed_v3" to PhoneFormationProfile.STOCK_DETAILED,
+            "phone_roll_detailed_v3" to PhoneFormationProfile.BATH_DETAILED,
+            "phone_roll_detailed_v4" to PhoneFormationProfile.STOCK_DETAILED,
             "phone_roll_lightweight_v14" to PhoneFormationProfile.MONO_LIGHTWEIGHT,
             "phone_roll_lightweight_v13" to PhoneFormationProfile.TIME_LIGHTWEIGHT,
             "phone_roll_lightweight_v12" to PhoneFormationProfile.PREVIOUS_LIGHTWEIGHT,

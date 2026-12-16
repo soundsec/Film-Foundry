@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 ACTIONS = ("develop_silver", "develop_color", "activate_remaining_halide", "bleach_silver",
            "fix_halide", "remove_silver", "destroy_dye", "bleach_mask_dye", "remove_auxiliary", "condition_silver",
-           "rehalogenate_and_bleach_dye")
+           "rehalogenate_and_bleach_dye", "silver_dye_bleach")
 CONDITION_RANGES = {"time_min": (.1, 120.), "temperature_c": (0., 60.), "concentration": (.05, 4.),'bath_transfer_s':(0.,3600.),
                     "agitation": (0., 3.5), "agitation_time_s": (0., 7200.), "push_stops": (-6., 6.),
                     "developer_exhaustion": (0., 1.), "fixer_exhaustion": (0., 1.), "compensation": (0., 1.),

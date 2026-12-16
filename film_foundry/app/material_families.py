@@ -101,11 +101,19 @@ def save(path, value, *, precision='auto'):
         arrays.update(stored);storage_record.update({key:'float16' for key in converted})
     elif isinstance(value,ProductGroup):
         meta=dict(kind="products",version=1,group_id=value.group_id,provenance_json=value.provenance_json,bodies=[])
+        material = json.loads(value.provenance_json).get("material") or {}
+        if material.get("artwork"):
+            from film_foundry.core.material_preparation import sheet_extent
+            shape = next(iter(value.bodies[0].fields.values())).shape
+            meta["artwork_frame_mm"] = sheet_extent(shape, material["material_long_edge_mm"])
         for i,body in enumerate(value.bodies):
             family(body.family)
             _FAMILIES[body.family][0].validate_body(body)
             descriptor={key:getattr(body,key) for key in ("family","schema_version","group_id","body_id","role","observation_model","usable_negative","presentation_json")}
             descriptor["fields"]={key:f"body_{i}_{key}" for key in body.fields}
+            if body.print_throughput_rgb is not None:
+                descriptor["print_throughput_rgb"] = f"body_{i}_print_throughput_rgb"
+                arrays[descriptor["print_throughput_rgb"]] = body.print_throughput_rgb
             stored,converted=storage_fields(body.fields,body.family,precision)
             arrays.update({descriptor["fields"][key]:array for key,array in stored.items()})
             storage_record.update({descriptor['fields'][key]:'float16' for key in converted})
@@ -133,6 +141,8 @@ def load(path):
         bodies=[]
         for descriptor in meta["bodies"]:
             spec=dict(descriptor);fields=spec.pop("fields")
+            if "print_throughput_rgb" in spec:
+                spec["print_throughput_rgb"] = archive[spec["print_throughput_rgb"]]
             family(spec["family"])
             body=MediumBody(**spec,fields={key:archive[name] for key,name in fields.items()})
             # Validate the family's structural contract without evaluating an image.

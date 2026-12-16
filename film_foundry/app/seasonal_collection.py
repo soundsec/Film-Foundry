@@ -139,16 +139,21 @@ def matching_scanner(material_key: str) -> str | None:
 def localized_description(kind: str, key: str, language: str) -> str:
     if key not in collection_ids(kind):return ''
     season = key.split('_')[1]
+    if kind == 'scanner':
+        return ('Legacy scan for saved recipes.' if language.startswith('en') else '供旧配方继续使用的扫描样式。')
     descriptions = {
-        'spring': ('柔和高光、偏粉的细颗粒与较宽的层间光晕。', 'Soft highlights, pink-tinted fine grain and broader layer-selective halation.'),
-        'summer': ('暖色高光、较清晰的边缘与紧凑的琥珀色光晕。', 'Warm highlights, clearer edges and compact amber halation.'),
-        'autumn': ('浓烈金黄与火红，橙黄溢彩、绿转橄榄，保留冷色对照。', 'Intense golds and fiery reds, radiant oranges and olive greens with cool colour contrast.'),
-        'winter': ('冷色层次、较细颗粒与很轻的高光扩散。', 'Cool separation, finer grain and restrained highlight spread.'),
+        'spring': ('淡樱色高光、浅绿与细颗粒，亮部有一圈柔雾。', 'Rose highlights, soft greens and fine grain with a broad, gentle glow.'),
+        'summer': ('日光偏金黄，叶色鲜明，亮边带一层窄琥珀光晕。', 'Golden sunlight and fresh greens with a narrow amber halo along bright edges.'),
+        'autumn': ('朱红和橙黄突出，暗部浓，颗粒感更明显。', 'Vermilion and amber stand out against deep shadows and pronounced grain.'),
+        'winter': ('阴影偏霜蓝，亮部清透，细颗粒和微弱光晕保留轮廓。', 'Frost-blue shadows and clear highlights. Fine grain and restrained halation preserve contours.'),
     }
     zh, en = descriptions[season]
-    if kind == 'film':
-        zh += ' 材料定义含独立储存响应，只有设置储存历史才会产生老化。联动采用中性扫描。'
-        en += ' Storage response activates only with explicit storage history. Linked observation uses a neutral scan.'
+    if key.endswith('_reversal'):
+        zh += ' 默认使用中性灯台。'
+        en += ' Uses a neutral light table by default.'
+    else:
+        zh += ' 默认使用中性反相。'
+        en += ' Uses neutral inversion by default.'
     return en if language.startswith('en') else zh
 
 

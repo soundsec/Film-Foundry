@@ -5,6 +5,7 @@ from copy import deepcopy
 from film_foundry.app.control import CancelFlag,WorkflowCancelled
 from film_foundry.app.film_test_strip import available_axes,build_variants,variant_config,FilmStripSession,trial_values
 from film_foundry.ui.qt import QtCore,QtGui,QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.i18n import tr
 from film_foundry.ui.comparison_view import ComparisonView,comparison_choice
@@ -76,7 +77,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
         self.axis.completer().setFilterMode(QtCore.Qt.MatchFlag.MatchContains)
         self.axis.completer().setCompletionMode(QtWidgets.QCompleter.CompletionMode.PopupCompletion)
         layout.addWidget(self.axis)
-        self.axis_note=QtWidgets.QLabel();self.axis_note.setWordWrap(True);layout.addWidget(self.axis_note)
+        self.axis_note=StatusLabel();layout.addWidget(self.axis_note)
         row=QtWidgets.QHBoxLayout();self.start=QtWidgets.QDoubleSpinBox();self.stop=QtWidgets.QDoubleSpinBox()
         for title,control in ((text('从','From'),self.start),(text('到','To'),self.stop)):
             control.setDecimals(5);control.setRange(-1e9,1e9);control.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons);row.addWidget(QtWidgets.QLabel(title));row.addWidget(control,1)
@@ -144,7 +145,7 @@ class FilmTestStripDialog(QtWidgets.QDialog):
         self.grid.setMaximumHeight(220)
         self.grid.currentCellChanged.connect(lambda r,c,*_:self.tiles.setCurrentRow(r*self.grid.columnCount()+c) if r>=0 and c>=0 else None)
         layout.addWidget(self.grid);self.grid.hide()
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=StatusLabel();layout.addWidget(self.status)
         buttons=QtWidgets.QHBoxLayout();self.cancel_button=QtWidgets.QPushButton(text('停止计算','Stop rendering'));self.cancel_button.clicked.connect(self.stop_render)
         self.use_button=QtWidgets.QPushButton(text('采用选中参数','Use selected value'));self.use_button.clicked.connect(self.adopt)
         close=QtWidgets.QPushButton(text('关闭','Close'));close.clicked.connect(self.reject)

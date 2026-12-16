@@ -5,6 +5,27 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class PhoneRecipeCapabilitiesTest {
+    @Test fun desktopOnlySettingsAreReportedAtTheStageThatConsumesThem() {
+        val scan = mapOf("capture_geometry" to "reflection", "film_optics" to "dielectric_slab_fast_v1",
+            "emulsion_relief" to true, "scan_fixed_range" to listOf(.05,.9), "readout_bits" to 12)
+        val recipe = mapOf("scanner" to scan, "film" to mapOf("halide_pattern" to mapOf("model" to "diagonal_halide_v1")),
+            "develop" to mapOf("form_emulsion_geometry" to true))
+        fun blocked(stage: PhoneRecipeCapabilities.Stage) = PhoneRecipeCapabilities.inspect(recipe,stage).warnings
+            .filter { it.status == PhoneRecipeCapabilities.Status.UNSUPPORTED }.map { it.path }.toSet()
+        assertEquals(setOf("film.halide_pattern"), blocked(PhoneRecipeCapabilities.Stage.CAPTURE))
+        assertEquals(setOf("scanner.emulsion_relief"), blocked(PhoneRecipeCapabilities.Stage.SCAN))
+        val simple = mapOf("capture_geometry" to "auto", "film_optics" to "effective", "readout_bits" to 0,
+            "sensor_gain_ev" to 0.0, "stray_light_radius_px" to 8, "reflection_view_angle" to 20.0)
+        assertTrue(PhoneRecipeCapabilities.inspect(simple, PhoneRecipeCapabilities.Stage.SCAN).warnings.isEmpty())
+        val reflection=mapOf("scanner" to simple+("capture_geometry" to "reflection"))
+        val report=PhoneRecipeCapabilities.inspect(reflection,PhoneRecipeCapabilities.Stage.SCAN)
+        assertTrue(report.warnings.isEmpty())
+        assertTrue(report.entries.any { it.path=="scanner.reflection" })
+        val legacy=ObservationImplementation.frozenRuntime(reflection,ObservationImplementation.LINEAR)
+        assertTrue(PhoneRecipeCapabilities.inspect(legacy,PhoneRecipeCapabilities.Stage.SCAN)
+            .entries.any { it.path=="scanner.transmission" })
+    }
+
     @Test fun frozenLightweightContextReportsOmissionsWithoutRewritingParameters() {
         val r=mapOf("film" to mapOf("dir_material_response_matrix" to List(3) { List(3) { .15 } }),
             "develop" to mapOf("development_adjacency_strength" to .3))

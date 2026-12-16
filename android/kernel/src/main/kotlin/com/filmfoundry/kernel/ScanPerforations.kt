@@ -8,6 +8,23 @@ class ScanPerforations private constructor(private val width: Int, private val h
     private class Window(val x: Double, val y: Double, val halfW: Double, val halfH: Double, val radius: Double)
 
     fun show(rgb: FloatArray, start: Int, count: Int, lamp: FloatArray) {
+        visit(start,count) { pixel,alpha ->
+            val i=pixel*3
+            for (c in 0..2) rgb[i+c] += (lamp[c]-rgb[i+c])*alpha
+        }
+    }
+
+    /** Allocate only for strips that actually intersect a punched window. */
+    internal fun fractions(start: Int,count: Int): FloatArray? {
+        var buffer: FloatArray?=null
+        visit(start,count) { pixel,alpha ->
+            val mask=buffer ?: FloatArray(width*count).also { buffer=it }
+            mask[pixel]+=(1f-mask[pixel])*alpha
+        }
+        return buffer
+    }
+
+    private inline fun visit(start: Int,count: Int,accept: (Int,Float)->Unit) {
         for (w in windows) {
             val left = max(0, floor(w.x-w.halfW).toInt())
             val right = min(width, ceil(w.x+w.halfW).toInt())
@@ -21,8 +38,7 @@ class ScanPerforations private constructor(private val width: Int, private val h
                     val alpha = if (hardEdges) { if (distance <= 0) 1f else 0f }
                                 else (.5-distance).coerceIn(0.0,1.0).toFloat()
                     if (alpha == 0f) continue
-                    val i = ((y-start)*width+x)*3
-                    for (c in 0..2) rgb[i+c] += (lamp[c]-rgb[i+c])*alpha
+                    accept((y-start)*width+x,alpha)
                 }
             }
         }
@@ -34,6 +50,9 @@ class ScanPerforations private constructor(private val width: Int, private val h
             val count = (record["holes_per_row"] as? Number)?.toInt() ?: return null
             if (count <= 0) return null
             val saved = record["perforation_windows_v1"] as? List<*>
+            // Independent edges may extend into the image. Only their saved windows
+            // identify where the support is missing, including strips with no margin.
+            if (saved == null && "rebate_bottom_rows" in record) return null
             val loading = record["loading"] as? Map<*,*>
             val shift = if (saved == null) 0.0 else
                 ((record["perforation_shift_frames"] ?: loading?.get("offset_frames")) as? Number)?.toDouble() ?: 0.0
@@ -82,7 +101,9 @@ class ScanPerforations private constructor(private val width: Int, private val h
                     add(Window((x0+x1)/2,((top+bottom)/2+dy)*height,w/2,h/2,min(w,h)*radius))
                 }
             }
-            val nativeHeight = (record["image_height"] as Number).toInt()+2*(record["rebate_rows"] as Number).toInt()
+            val upper = (record["rebate_rows"] as Number).toInt()
+            val lower = (record["rebate_bottom_rows"] as? Number)?.toInt() ?: upper
+            val nativeHeight = (record["image_height"] as Number).toInt()+upper+lower
             return ScanPerforations(width,"config" !in record && nativeHeight == (if(vertical) width else height),windows)
         }
         fun lamp(recipe: Map<String,Any?>): FloatArray = PhoneObserve.openGateLamp(recipe)

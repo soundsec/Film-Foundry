@@ -2,7 +2,12 @@ package com.filmfoundry.app.ui
 
 /** Decoration inside the real exposed aperture. It cannot change the material or preview crop. */
 internal object OpticalFinderGeometry {
-    val styles=listOf("line","center")
+    val styles=listOf("line","center","golden","thirds")
+    fun gridInset(style: String): Float?=when(style) {
+        "golden" -> 0.38196602f // 1 - 1/φ
+        "thirds" -> 1f/3f
+        else -> null
+    }
     data class Line(val x0: Float,val y0: Float,val x1: Float,val y1: Float)
     fun centerMarks(box: FrameGateProjection.Box): List<Line> {
         val cx=(box.left+box.right)*.5f;val cy=(box.top+box.bottom)*.5f

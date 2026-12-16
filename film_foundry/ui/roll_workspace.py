@@ -1,20 +1,31 @@
 """A roll-level front end; lifecycle and persistence belong to the application."""
 from pathlib import Path
 from film_foundry.ui.qt import QtCore,QtWidgets
+from film_foundry.ui.status_label import StatusLabel, reserve_when_hidden
 from film_foundry.ui.curve_editor import text
 from film_foundry.app.electronic_roll import RollSession,import_roll
 from film_foundry.contracts.data_kernel import PHONE_ROLL_CAPACITY_VALUES
 
 
 class RollWorkspace(QtWidgets.QWidget):
-    def __init__(self,storage,submit,configure,back,parent=None,*,cancel=None,present=None):
+    def __init__(self,storage,submit,configure,back,parent=None,*,cancel=None,present=None,send_medium=None):
         super().__init__(parent);self.storage=Path(storage);self.submit=submit;self.configure=configure;self.session=None;self.present=present
         self._task_busy = False
         layout=QtWidgets.QVBoxLayout(self);bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
         from film_foundry.ui.typography import ui_font
         title=QtWidgets.QLabel(text('折腾模式 · 整卷暗房','Darkroom · Whole roll'));title.setFont(ui_font("title"));bar.addWidget(title);bar.addStretch()
+        from film_foundry.ui.material_chooser import FAMILIES
+        self.send_medium = send_medium
+        self.relay = QtWidgets.QPushButton(text('选格再曝光','Re-expose frame'))
+        self.relay.setToolTip(text('用选中胶格的光学母版投影到下一份材料。', 'Project the selected optical master onto another material.'))
+        menu = QtWidgets.QMenu(self.relay)
+        for family, zh, en in FAMILIES:
+            menu.addAction(text(zh, en), lambda checked=False, key=family: self.reexpose(key))
+        self.relay.setMenu(menu)
+        bar.addWidget(self.relay)
         button=QtWidgets.QPushButton(text('图库','Library'));button.clicked.connect(back);bar.addWidget(button)
         self.cancel=QtWidgets.QPushButton(text('停止任务','Stop task'));self.cancel.clicked.connect(lambda:cancel() if cancel else None);bar.addWidget(self.cancel);self.cancel.hide()
+        reserve_when_hidden(self.cancel)
         row=QtWidgets.QHBoxLayout();layout.addLayout(row)
         self.rolls=QtWidgets.QComboBox();row.addWidget(self.rolls,1);self.rolls.currentIndexChanged.connect(self.select)
         self.import_actions = []
@@ -27,12 +38,12 @@ class RollWorkspace(QtWidgets.QWidget):
         self.display=QtWidgets.QStackedWidget();layout.addWidget(self.display,1)
         self.tree=QtWidgets.QTreeWidget();self.tree.setHeaderLabels([text('格号','Frame'),text('曝光','Exposure'),text('处理','Processing')]);self.display.addWidget(self.tree)
         self.strips=RollStripView();self.display.addWidget(self.strips);self.light_tables=[]
-        self.status=QtWidgets.QLabel();self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText);self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.status=StatusLabel();self.status.setTextFormat(QtCore.Qt.TextFormat.PlainText);layout.addWidget(self.status)
         actions=QtWidgets.QHBoxLayout();layout.addLayout(actions)
-        self.settings=QtWidgets.QPushButton(text('冲洗配方…','Bath recipe…'));self.settings.clicked.connect(lambda:configure(self.session));actions.addWidget(self.settings)
+        self.settings=QtWidgets.QPushButton(text('冲洗编排…','Process editor…'));self.settings.clicked.connect(lambda:configure(self.session));actions.addWidget(self.settings)
         self.length=QtWidgets.QComboBox();self.length.addItem(text('每段 6 格','6 frames / strip'),6);self.length.addItem(text('每段 4 格','4 frames / strip'),4)
         self.length.currentIndexChanged.connect(self.segment_changed);actions.addWidget(self.length)
-        self.lamp=QtWidgets.QPushButton(text('灯台观察','Light table'));self.lamp.clicked.connect(self.open_light_table);actions.addWidget(self.lamp);actions.addStretch()
+        self.lamp=QtWidgets.QPushButton(text('观片','View medium'));self.lamp.clicked.connect(self.open_light_table);actions.addWidget(self.lamp);actions.addStretch()
         self.scan_settings=QtWidgets.QPushButton(text('扫描设置…','Scanner…'));self.scan_settings.clicked.connect(lambda:configure(self.session,'settings_scan'));actions.addWidget(self.scan_settings)
         self.develop=QtWidgets.QPushButton(text('整卷冲洗','Develop roll'));self.develop.clicked.connect(lambda:self.start('develop'));actions.addWidget(self.develop)
         self.scan=QtWidgets.QPushButton(text('整卷扫描','Scan roll'));self.scan.clicked.connect(lambda:self.start('scan'));actions.addWidget(self.scan)
@@ -57,6 +68,23 @@ class RollWorkspace(QtWidgets.QWidget):
         self.develop.setEnabled(idle and phase in ('sealed','developing'))
         for control in (self.scan, self.pair, self.lamp, self.scan_settings, self.length):
             control.setEnabled(idle and formed)
+        self.relay.setVisible(self.send_medium is not None and formed)
+        self.relay.setEnabled(idle and formed and self.send_medium is not None)
+
+    def reexpose(self, family):
+        if self._task_busy or not self.session or self.send_medium is None:
+            return
+        data = self.session.data
+        if data['phase'] not in ('developed', 'scanned'):
+            return
+        medium = data['frames'].get(str(self.strips.selected), {}).get('medium')
+        if not medium or not Path(medium).is_file():
+            self.status.setText(text('找不到这一格的冲洗介质', 'The selected medium is missing'))
+            return
+        try:
+            self.send_medium(medium, family)
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
 
     def refresh(self):
         current=str(self.session.path) if self.session else self.rolls.currentData()

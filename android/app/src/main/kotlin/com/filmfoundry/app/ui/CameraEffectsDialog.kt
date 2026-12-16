@@ -26,8 +26,6 @@ class CameraEffectsDialog(private val activity: ComponentActivity,private val sh
         val request=CameraEffectsPreview.Request(film,capture,selected)
         val landscapePrint=imprintOnly && activity.resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val panel=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(shell.dp(20),shell.dp(12),shell.dp(20),shell.dp(18)) }
-        if(!imprintOnly) shell.note(panel,if(previewOnly) "合成样张使用当前材料、药浴与扫描。下面的曝光、碎屑和打印仅供试看片，不写入配置。" else "合成样张使用当前材料与默认冲扫。保存仅影响之后拍摄。",
-            if(previewOnly) "Synthetic sample with this material, process and scanner. Exposure, debris and imprint controls are for this preview only." else "Synthetic sample with this stock and default processing. Save affects future exposures.")
         val preview=ImageView(activity).apply { scaleType=ImageView.ScaleType.FIT_CENTER;setBackgroundColor(0xFF161616.toInt()) }
         val screen=activity.resources.displayMetrics.heightPixels
         val root=object: LinearLayout(activity) {
@@ -132,9 +130,7 @@ class CameraEffectsDialog(private val activity: ComponentActivity,private val sh
             if(components.size>=8) Toast.makeText(activity,c("最多8个分量","Maximum 8 components"),Toast.LENGTH_SHORT).show()
             else { components+=mutableMapOf<String,Any?>("shape" to "corner","side" to "right","strength" to .6,"seed" to java.security.SecureRandom().nextLong());selectedComponent=components.lastIndex;renderRows();changed() }
         }
-        shell.note(effectsPanel,"多个分量会叠加曝光；每个分量的位置身份保存后固定。","Components add exposure and keep their identity after saving.")
         shell.note(dirtPanel,"片门脏物","Gate dirt")
-        shell.note(dirtPanel,"灰尘、碎屑、毛发与飞虫可同时使用，位置保持固定。齿孔与厂印在拍摄首页的下一卷默认设置中。","Combine dust, debris, hair and insects with fixed positions. Sprockets and factory marks are in Next-roll defaults on Camera home.")
         val dirt=listOf("dust" to c("片门灰尘","Gate dust"),"debris" to c("片门碎屑","Gate debris"),"hair" to c("毛发","Hair"),"insect" to c("飞虫","Insect"))
             .associate { (key,label)->key to CheckBox(activity).apply { text=label;isChecked=initial[key]==true;dirtPanel.addView(this);setOnCheckedChangeListener { _,_->changed() } } }
         val printContent=if(landscapePrint) LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL } else printPanel

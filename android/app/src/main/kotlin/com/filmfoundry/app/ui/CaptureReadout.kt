@@ -15,7 +15,9 @@ class CaptureReadout(private val shell: MobileShell): LinearLayout(shell.root.co
         background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(0xFF151A17.toInt(),0xFF080C0A.toInt())).apply {
             setStroke(shell.dp(1),0xFF343B32.toInt());cornerRadius=shell.dp(10).toFloat()
         }
-        for((key,label) in listOf("iso" to "ISO","ev" to "EV","shutter" to shell.copy("快门","SPEED"),"wb" to "WB","lock" to shell.copy("AE 锁","AE LOCK"),"frame" to shell.copy("进度","FRAME"),"multi" to shell.copy("多曝","MULTI"),"print" to shell.copy("打印","PRINT"))) {
+        for((key,label) in listOf("iso" to "ISO","ev" to "EV","shutter" to shell.copy("快门","SPEED"),"wb" to "WB",
+            "meter" to shell.copy("测光","METER"),"lock" to shell.copy("AE 锁","AE LOCK"),"focus" to shell.copy("对焦","FOCUS"),
+            "frame" to shell.copy("进度","FRAME"),"multi" to shell.copy("多曝","MULTI"),"print" to shell.copy("打印","PRINT"))) {
             val cell=LinearLayout(context).apply { orientation=VERTICAL;gravity=android.view.Gravity.CENTER;setPadding(shell.dp(4),0,shell.dp(4),0) }
             cell.tag="finder_readout_$key"
             cells[key]=cell
@@ -35,6 +37,14 @@ class CaptureReadout(private val shell: MobileShell): LinearLayout(shell.root.co
                 cell.addView(this,LayoutParams(-1,0,.6f))
             }
         }
+    }
+    init { mode(false,false) }
+    fun mode(pro: Boolean,manualFocus: Boolean) {
+        fun display(key: String,show: Boolean) { cells.getValue(key).visibility=if(show) VISIBLE else GONE }
+        display("iso",pro);display("shutter",pro);display("lock",pro)
+        display("focus",pro && manualFocus)
+        display("meter",!pro)
+        display("print",!pro || !manualFocus)
     }
     fun value(key: String,value: String,description: String,active: Boolean=true) {
         val field=values.getValue(key)

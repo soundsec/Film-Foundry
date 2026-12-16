@@ -61,6 +61,7 @@ from film_foundry.contracts.spectral_exposure import SpectralExposureProfile
 from film_foundry.contracts.material_snapshot import MaterialSnapshot
 from film_foundry.contracts.process_mechanisms import process_control_trace
 from film_foundry.core.process_couplings import describe_process_couplings
+from film_foundry.core.grain_optics import project_layer_grain, project_bath_dye_grain
 from film_foundry.core.derived_cache import pseudoinverse_3x3
 from film_foundry.contracts.data_kernel import MATERIAL_SNAPSHOT_MODEL
 from film_foundry.contracts.data_kernel import SMITS_EXPOSURE_MODEL_ID
@@ -72,7 +73,6 @@ from film_foundry.core.spectral_optics import SpectralMedium, spectral_observati
 from film_foundry.core.film_process.bath_dyes import spectral_sources
 from film_foundry.core.spectral_grain import (
     SPECTRAL_GRAIN_MODEL,
-    apply_spectral_emulsion_grain,
     apply_spectral_silver_grain,
     conserve_spectral_grain_totals,
 )
@@ -298,6 +298,9 @@ def _force_bw_negative(config: DarkroomConfig, *, include_scanner: bool = False)
     # Material normalization is part of development. Scanner neutralization is
     # opt-in and is only requested after a monochrome final medium is observed.
     """黑白负片模式：把三层参数同步成单一银盐密度响应，避免彩色染料色偏。"""
+    if any("preloaded_dyes" in row for row in (config.film.coating_stack or {}).get("layers", ())):
+        # A silver developer does not redefine the camera response or the stock's dye colours.
+        return
     program_key = str(config.chemistry.program_key).strip().lower()
     legacy_bw_mode = program_key in {"", "auto"} and is_monochrome_process(config)
     material_is_mono = is_monochrome_material(config)
@@ -319,7 +322,8 @@ def _force_bw_negative(config: DarkroomConfig, *, include_scanner: bool = False)
     config.film.log_exposure_toe = tuple([float(np.mean(config.film.log_exposure_toe))] * 3)
     config.film.log_exposure_shoulder = tuple([float(np.mean(config.film.log_exposure_shoulder))] * 3)
     config.film.granularity_sigma = tuple([float(np.mean(config.film.granularity_sigma))] * 3)
-    if config.film.base_density_role is None:
+    if (material_is_mono and config.film.base_density_role is None
+            and tuple(config.film.film_base_density_rgb) != tuple(config.film.clear_support_density_rgb)):
         config.film.film_base_density_rgb = tuple([float(np.mean(config.film.film_base_density_rgb))] * 3)
     if not include_scanner:
         return
@@ -359,13 +363,19 @@ def _density_is_monochrome(density: np.ndarray, tolerance: float = 1e-5) -> bool
 def _developed_medium_is_monochrome(medium: DevelopedNegative) -> bool:
     """Use the final-medium contract, with a legacy layer-data fallback."""
     color_system = str(getattr(medium, "color_system", "")).strip().lower()
-    if medium.base_type in {"tinted_support", "integral_mask"}:
+    if medium.base_type in {"tinted_support", "integral_mask", "orange_mask"}:
         return False
     if color_system in {"silver_bw", "silver_on_color_material", "monochrome"}:
+        # Earlier archives could label a chromatic, mask-free support as clear.
+        optics = _final_medium_observation_payload(medium) or {}
+        support = optics.get("clear_support_density_rgb")
+        if support is not None and np.shape(support) == (3,) and max(support) != min(support):
+            return False
         return True
     if color_system in {
         "color_negative_dye",
         "positive_dye",
+        "image_dye",
         "color_coupler",
     }:
         return False
@@ -967,7 +977,7 @@ def _develop_reduced_material_tiled(
     latent_layer_exposure_addition: np.ndarray | LayerExposureAdditionField | None = None,
     silver_grain_plan: SilverGrainPlan | None = None,
     consume_input_as_density: bool = False,
-    strip_holes=None, strip_vertical=False, roll_window=None,
+    strip_holes=None, strip_vertical=False, strip_rows=(0, 0), roll_window=None, coating_output=None,
     spectral_component_output: np.ndarray | None = None,
     final_spectral_profile=None,
     spectral_base_output: list | None = None,
@@ -978,6 +988,7 @@ def _develop_reduced_material_tiled(
     non_imaging_output=None,
     colored_coupler_output=None,
     bath_dye_output=None,
+    geometry_output=None,
     bath_dye_spectral_output=None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, dict[str, object]]:
     """Run the selected pointwise pool transitions in bounded row tiles."""
@@ -1080,7 +1091,7 @@ def _develop_reduced_material_tiled(
                 dtype=np.float32,
             )
         tile_latent = None
-        punch_tile = strip_holes is not None and (strip_vertical or start < len(strip_holes)//2 or stop > height-len(strip_holes)//2)
+        punch_tile = strip_holes is not None and (strip_vertical or start < strip_rows[0] or stop > height-strip_rows[1])
         if punch_tile or roll_window is not None:
             # Only the pool arrays are consumed inside a tile. Avoid serializing a
             # complete stock snapshot for each block of the patterned emulsion.
@@ -1092,7 +1103,7 @@ def _develop_reduced_material_tiled(
                 exposure_duration_seconds=config.exposure.duration_seconds, roll_window=roll_window, row_start=start)
             if punch_tile:
                 from .native_film_strip import punch_latent
-                punch_latent(tile_latent, strip_holes, start, height, vertical=strip_vertical)
+                punch_latent(tile_latent, strip_holes, start, height, vertical=strip_vertical, edge_rows=strip_rows)
             tile_image, tile_layer_addition = None, None
         if program_kind == "bw_negative":
             reduced = develop_bw_negative_reduced(
@@ -1188,6 +1199,8 @@ def _develop_reduced_material_tiled(
     spans=((start,min(start+tile_rows,height)) for start in range(0,height,tile_rows))
     with ordered_results(spans,observe_tile_rows(calculate_tile),workers=workers) as (active_workers,results):
         for start,stop,reduced,tile_density,representation,tile_collector in results:
+            if geometry_output is not None:
+                geometry_output.capture(reduced.process_result.state, start)
             if colored_coupler_output is not None:
                 colored_coupler_output[start:stop] = reduced.process_result.final_medium.colored_coupler_amounts
             if bath_dye_output is not None:
@@ -1230,6 +1243,8 @@ def _develop_reduced_material_tiled(
             )
             density[start:stop] = tile_density
             optical_density[start:stop] = reduced.optical_density_rgb
+            if coating_output is not None:
+                coating_output[start:stop] = reduced.process_result.final_medium.emulsion_coverage
             if clear_base_optical_density_rgb is None:
                 clear_base_optical_density_rgb = np.asarray(
                     reduced.clear_base_optical_density_rgb,
@@ -1385,7 +1400,7 @@ def develop_negative_from_latent(
             frozen_mode = (parameters.get("coating_stack") or {}).get("mode", "ordered")
             runtime.film = runtime.formation_film(frozen_mode=frozen_mode)
         except (TypeError, ValueError) as exc:
-            raise ValueError("material snapshot cannot be evaluated by this desktop runtime") from exc
+            raise ValueError(f"Material snapshot cannot be used for this process: {exc}") from exc
     elif runtime.film.coating_stack is not None:
         runtime.film = runtime.formation_film(frozen_mode="reduced")
     runtime = replace(runtime, exposure=replace(runtime.exposure, duration_seconds=latent_state.exposure_duration_seconds,
@@ -1537,13 +1552,16 @@ def _develop_silver_halide_pipeline(
         from .film_border import resolve_film_border_layout
         strip_layout = resolve_film_border_layout(config.film_border, frame_shape, strip_coordinates=True)
         width, height = strip_layout.canvas_size
+        upper_margin = strip_layout.image_rect[1]
+        lower_margin = height - upper_margin - strip_layout.image_rect[3]
         frame_shape = (width, height, 3) if vertical else (height, width, 3)
     roll_window = exposed_latent.roll_window if exposed_latent is not None else None
     if config.film.halide_pattern is not None and exposed_latent is None:
-        from .film_border import picture_imprint_border
         from .roll_coating import RollWindow
-        roll_window = RollWindow.from_gate(picture_imprint_border(config), frame_shape,
-                                          strip_layout.image_rect[1] if strip_layout else 0)
+        roll_window = RollWindow.from_gate(config.film_border, frame_shape,
+                                          upper_margin if strip_layout else 0,
+                                          rebate_bottom=lower_margin if strip_layout and config.film_border.edge_design else None,
+                                          frame_size=config.chemistry.frame_size)
     intent_audit=None
     material_geometry = (
         exposed_latent.material_geometry
@@ -1621,7 +1639,8 @@ def _develop_silver_halide_pipeline(
 
     history_policy = str(config.processing.history_storage_policy).strip().lower()
     border=config.film_border
-    if (exposed_latent is None and border.enabled and (border.sprocket_wear or border.rebate_glow)
+    if (exposed_latent is None and border.enabled
+            and (border.sprocket_wear or border.rebate_glow or (border.edge_optics and border.edge_optics["hole_leak"]))
             and border.rebate_pattern_seed is None):
         # Sample a private copy so enabling a rebate never advances the image grain/bath stream.
         from copy import deepcopy
@@ -1709,9 +1728,10 @@ def _develop_silver_halide_pipeline(
             if not needs_rgb:
                 linear = np.repeat(luminance(linear)[..., None], 3, axis=-1)
         if strip_layout is not None and config.film_border.formation_mode == "native":
-            rw = strip_layout.image_rect[1]
-            pad = ((0,0),(rw,rw),(0,0)) if vertical else ((rw,rw),(0,0),(0,0))
-            linear = np.pad(linear, pad)
+            if upper_margin or lower_margin:
+                # Clockwise display rotation puts the lower strip on the left.
+                pad = ((0,0),(lower_margin,upper_margin),(0,0)) if vertical else ((upper_margin,lower_margin),(0,0),(0,0))
+                linear = np.pad(linear, pad)
         linear, exposure_occlusion_map = apply_exposure_occlusion_to_linear(
             linear,
             config.chemistry,
@@ -1744,7 +1764,9 @@ def _develop_silver_halide_pipeline(
         # is not blocked by dust on the emulsion face.
         if strip_layout is None:
             from .film_border import picture_imprint_border
-            after_mtf, edge_imprint_map = apply_edge_imprint_to_linear(after_mtf, picture_imprint_border(config))
+            # Spatial projection normalizes the chemistry gauge to 35mm.
+            # The date back still follows the physical gate used for coating.
+            after_mtf, edge_imprint_map = apply_edge_imprint_to_linear(after_mtf, picture_imprint_border(material_runtime_config))
         else:
             from .native_film_strip import expose_strip
             after_mtf, edge_imprint_map, strip_holes = expose_strip(after_mtf, config, strip_layout)
@@ -1793,7 +1815,7 @@ def _develop_silver_halide_pipeline(
         if strip_layout is not None:
             from .native_film_strip import bands
             strip_view = np.rot90(after_light_leak) if vertical else after_light_leak
-            for target, belt in bands(len(strip_view), strip_layout.image_rect[1]):
+            for target, belt in bands(len(strip_view), strip_layout.edge_rows):
                 strip_view[target][strip_holes[belt] >= 1.] = 0.
         material_layer_count = 1 if is_monochrome_material(config) else 3
         # 潜影前的层曝光：乳剂扩散、片基回返、片基光导，相加后一次进入材料。
@@ -1913,7 +1935,7 @@ def _develop_silver_halide_pipeline(
             )
             if strip_layout is not None:
                 from .native_film_strip import punch_latent
-                punch_latent(latent, strip_holes, vertical=vertical)
+                punch_latent(latent, strip_holes, vertical=vertical, edge_rows=strip_layout.edge_rows)
             latent.material_geometry = material_geometry
             latent.spectral_exposure_profile = spectral_profile
             latent.spectral_material_profile = material_spectrum
@@ -2108,16 +2130,35 @@ def _develop_silver_halide_pipeline(
     from film_foundry.contracts.formation_history import local_enabled
     grain_response_output=None
     silver_product = is_monochrome_material(config) or (tiled_program_kind or "").startswith("bw_")
+    from film_foundry.contracts.coating_stack import preloaded_dye_inventory
+    from .roll_coating import has_field
+    reserved_stock = roll_window is not None and has_field(config.film.halide_pattern, "reserve")
+    stock_dyes = preloaded_dye_inventory(config.film.coating_stack)
+    working_program = config.chemistry.coating_program
+    bath_records = None
+    if (config.enable_grain and working_program
+            and not stock_dyes and not silver_product and not reserved_stock
+            and tiled_program_kind and config.film.ordered_coatings):
+        from .coating_grain import BathRecordGrain
+        bath_program = program_from_develop_recipe(config.chemistry, mode=tiled_program_kind,
+            material_process=config.film.medium_process,
+            coupled_intervals=implementation_plan.coupled_intervals)
+        bath_records = BathRecordGrain.for_program(config.film, bath_program)
+        if coating_grain is not None:
+            coating_grain.bath_response = bath_records
+            bath_records = None
     grain_support = None
     grain_edge = _processing_work_long_edge(config, "grain")
     native_local_gain = (use_bath_history and local_enabled(config.chemistry)
                          and implementation_plan.local_grain_response_enabled
                          and (grain_edge is None or max(grain_shape) <= grain_edge))
-    if (config.enable_grain and tiled_program_kind and coating_grain is None
+    if (config.enable_grain and tiled_program_kind and coating_grain is None and bath_records is None
             and not config.chemistry.legacy_optical_artifacts and not native_local_gain
             and not (silver_grain_plan is not None and tiled_program_kind.startswith("bw_"))):
         grain_support = np.empty((*grain_shape, 1 if silver_product else 3), dtype=bool)
-    if use_bath_history and local_enabled(config.chemistry) and config.enable_grain and implementation_plan.local_grain_response_enabled:
+    if (use_bath_history and local_enabled(config.chemistry) and config.enable_grain
+            and implementation_plan.local_grain_response_enabled
+            and (bath_records is None or silver_grain_plan is not None)):
         from film_foundry.core.film_process.local_grain import LocalGrainCollector
         product='silver' if is_monochrome_material(config) or tiled_program_kind.startswith('bw_') else 'dye'
         grain_response_output=LocalGrainCollector(grain_shape,
@@ -2139,7 +2180,7 @@ def _develop_silver_halide_pipeline(
                                       latent_layer_exposure_addition, source_workers, roll_window)
         if strip_layout is not None:
             from .native_film_strip import punch_latent
-            punch_latent(processing_latent, strip_holes, vertical=vertical)
+            punch_latent(processing_latent, strip_holes, vertical=vertical, edge_rows=strip_layout.edge_rows)
     material_image = None if processing_latent is not None else after_accidents
     from .film_process.non_imaging import layer_definitions, optical_density as non_imaging_density
     passive_layers = layer_definitions(config.film.coating_stack)
@@ -2147,9 +2188,13 @@ def _develop_silver_halide_pipeline(
     colored_layers = layer_manifest(config.film.coating_stack)
     colored_coupler_amounts = None
     non_imaging_pools = None
-    bath_dyes = {} if config.chemistry.coating_program is not None else None
-    rgb_bath_product = bath_dyes is not None and any(
-        not isinstance(spec, dict) for spec in config.chemistry.coating_program["objects"]["products"].values())
+    bath_products = working_program["objects"]["products"] if working_program else {}
+    bath_dyes = {} if stock_dyes or working_program is not None else None
+    geometry_output = None
+    if config.chemistry.form_emulsion_geometry:
+        from .emulsion_geometry import EmulsionGeometry
+        geometry_output = EmulsionGeometry(frame_shape, config)
+    rgb_bath_product = bool(stock_dyes) or any(not isinstance(spec, dict) for spec in bath_products.values())
     external_spectral = None
     if material_image is not None and tiled_program_kind is not None:
         begin_exposure(material_image.shape)
@@ -2157,7 +2202,10 @@ def _develop_silver_halide_pipeline(
         None if processing_latent is not None else latent_layer_exposure_addition
     )
     # 材料池形成。分块只改变内存，不改变程序或随机流。
+    coating_area = None
     if tile_rows is not None and tiled_program_kind is not None and processing_latent is None:
+        if reserved_stock:
+            coating_area = np.empty(frame_shape[:2], np.float32)
         if material_spectrum is not None and (colored_layers or rgb_bath_product):
             external_spectral = np.zeros(frame_shape, np.float32)
         if colored_layers:
@@ -2186,9 +2234,12 @@ def _develop_silver_halide_pipeline(
             non_imaging_output=passive_tiles,
             colored_coupler_output=colored_coupler_amounts,
             bath_dye_output=bath_dyes,
+            geometry_output=geometry_output,
             bath_dye_spectral_output=external_spectral,
             strip_holes=strip_holes if strip_layout is not None else None,
+            strip_rows=strip_layout.edge_rows if strip_layout is not None else (0, 0),
             strip_vertical=strip_layout is not None and vertical, roll_window=roll_window,
+            coating_output=coating_area,
             consume_input_as_density=bool(
                 discard_history and not reference_execution_enabled()
             ),
@@ -2307,6 +2358,8 @@ def _develop_silver_halide_pipeline(
         if str(nominal_medium_contract(config)["image_polarity"]) == "positive":
             density_cmy = _positive_transparency_density_from_negative_proxy(density_cmy, config)
     formed_density_cmy = density_cmy
+    if geometry_output is not None and (reduced_bw is not None or reduced_color is not None):
+        geometry_output.capture((reduced_bw or reduced_color).process_result.state, 0)
     if grain_support is not None and (reduced_bw is not None or reduced_color is not None):
         reduced = reduced_bw if reduced_bw is not None else reduced_color
         _record_grain_support(grain_support, reduced.process_result.final_medium, silver_product)
@@ -2318,6 +2371,8 @@ def _develop_silver_halide_pipeline(
         del source
     if bath_dyes is not None and (reduced_color is not None or reduced_bw is not None):
         bath_dyes.update((reduced_color or reduced_bw).process_result.state.bath_dyes or {})
+    if stock_dyes.keys() - (bath_dyes or {}).keys():
+        raise ValueError("Preloaded dye inventory missing from the processed material")
     if colored_layers and colored_coupler_amounts is None:
         source = reduced_color or reduced_bw
         if source is None or source.process_result.final_medium.colored_coupler_amounts is None:
@@ -2347,6 +2402,13 @@ def _develop_silver_halide_pipeline(
     del layer_halation_addition, layer_light_piping_addition
     del latent_layer_exposure_addition
     transported_coverage=getattr(development_rate_field,'coverage_output',None)
+    if reserved_stock and transported_coverage is None:
+        if coating_area is None:
+            coating_area = (reduced_bw or reduced_color).process_result.final_medium.emulsion_coverage
+        if coating_area is None:
+            raise ValueError("Missing patterned emulsion area")
+        transported_coverage = coating_area
+    del coating_area
     prepared_process_surface=(development_rate_field.finish_surface() if incremental_surface or incremental_inhibitor
         else getattr(development_rate_field,'prepared_surface',None))
     operation_program=getattr(development_rate_field,'program',None)
@@ -2488,14 +2550,8 @@ def _develop_silver_halide_pipeline(
     )
     accident_stain_scale = accident_components.chemical_stain_layer_scale
     accident_plating_layer_scale = accident_components.surface_silver_layer_scale
-    accident_plating_optical_scale = float(
-        accident_components.surface_silver_density_scale
-    )
     accident_reticulation_layer_scale = (
         accident_components.reticulation_layer_scale
-    )
-    accident_reticulation_optical_scale = float(
-        accident_components.reticulation_density_scale
     )
     accident_density_aliases_formed = np.shares_memory(
         processed_density_cmy,
@@ -2509,7 +2565,6 @@ def _develop_silver_halide_pipeline(
         accident_map_name_set.add("uneven_development")
     accident_map_names = tuple(sorted(accident_map_name_set))
     has_silver_plating_map = "silver_plating" in accident_maps
-    del accident_components
     independent_silver_only_grain = bool(
         silver_grain_plan is not None
         and tiled_program_kind is not None
@@ -2531,7 +2586,18 @@ def _develop_silver_halide_pipeline(
         )
     consume_layer_density_for_deferred_accidents = False
     optical_layer_density_is_effective_delta = False
-    if config.enable_grain and not independent_silver_only_grain:
+    if not bath_dyes:
+        bath_records = None
+    if bath_records is not None:
+        # External developers leave the incorporated dye pool empty.
+        # Use the retained products for both amplitude and support.
+        bath_records.form(bath_dyes, config.chemistry, rng,
+            fast=implementation_plan.lower_order_enabled, work_long_edge=grain_edge,
+            image_polarity=str(nominal_medium_contract(config)["image_polarity"]),
+            component_scope="emulsion", workers=source_workers,
+            model=implementation_plan.emulsion_grain_model,
+            spatial_scale_factor=1.0 if material_geometry is None else material_geometry.radius_factor)
+    if config.enable_grain and not independent_silver_only_grain and bath_records is None:
         # Emulsion/dye-cloud grain is generated from the formed layer master.
         # Surface silver and chemical deposits are later optical components;
         # they must not retroactively change the emulsion-grain response.
@@ -2635,171 +2701,32 @@ def _develop_silver_halide_pipeline(
     if is_monochrome_material(config) and not discard_formation_layer_masters:
         density_grain = np.repeat(density_grain.mean(axis=-1, keepdims=True), 3, axis=-1)
 
-    spectral_post_process = (
-        np.zeros_like(formed_optical_density_rgb)
-        if spectral_components is not None and any(
-            name in accident_maps for name in ("chemical_stain", "silver_plating", "reticulation")
-        ) else None
+    spectral_post_process = project_layer_grain(
+        formed_optical_density_rgb, optical_layer_density, formed_density_cmy, density_grain,
+        accident_components, absorption_matrix=config.film.dye_absorption_matrix,
+        monochrome=is_monochrome_material(config),
+        optical_layer_density_is_effective_delta=optical_layer_density_is_effective_delta,
+        write_compatibility_master=consume_layer_density_for_deferred_accidents,
+        spectral_components=spectral_components, external_spectral=external_spectral,
+        spectral_grain_range=(spectral_grain_range if spectral_grain_totals is not None
+                              and not independent_silver_only_grain else None),
+        independent_silver=silver_grain_plan is not None,
     )
-    if external_spectral is not None:
-        spectral_post_process = external_spectral
-    if formed_optical_density_rgb is not None:
-        # Grain remains a layer/emulsion phenomenon and therefore passes
-        # through the dye absorption matrix. Chemical stain, deposited surface
-        # silver, and reticulation are separate post-process components: stain
-        # is converted from its own layer-colour definition; silver and reduced
-        # gelatin topography enter as neutral broadband RGB density. Do not send
-        # the combined compatibility-master delta through one matrix, or those
-        # neutral components would silently become coloured dye.
-        absorption = np.asarray(config.film.dye_absorption_matrix, dtype=np.float32).reshape(3, 3)
-        height, width = optical_layer_density.shape[:2]
-        delta_rows = max(1, min(height, int(2_000_000 / max(width, 1))))
-        stain_map = accident_maps.get("chemical_stain")
-        plating_map = accident_maps.get("silver_plating")
-        reticulation_map = accident_maps.get("reticulation")
-        stain_scale = accident_stain_scale
-        plating_scale = accident_plating_optical_scale
-        for start in range(0, height, delta_rows):
-            stop = min(start + delta_rows, height)
-            # Subtract the already-authored accident master first. Only the
-            # stochastic layer-grain delta belongs to this conversion.
-            if optical_layer_density_is_effective_delta:
-                layer_delta = optical_layer_density[start:stop]
-            else:
-                layer_delta = (
-                    optical_layer_density[start:stop]
-                    - formed_density_cmy[start:stop]
-                )
-            if spectral_grain_totals is not None and not independent_silver_only_grain:
-                apply_spectral_emulsion_grain(
-                    spectral_components[start:stop], layer_delta, spectral_grain_range,
-                    independent_silver=silver_grain_plan is not None,
-                )
-            if is_monochrome_material(config):
-                # The legacy dye-layer generator has partly independent layer
-                # noise.  Silver-only monochrome observation must collapse
-                # that proxy to one neutral broadband density contribution.
-                rgb_delta = np.mean(
-                    layer_delta,
-                    axis=-1,
-                    keepdims=True,
-                    dtype=np.float32,
-                )
-            else:
-                rgb_delta = np.einsum("...l,rl->...r", layer_delta, absorption).astype(
-                    np.float32,
-                    copy=False,
-                )
-            formed_optical_density_rgb[start:stop] += rgb_delta
-            if stain_map is not None and stain_scale is not None:
-                stain_layers = (
-                    stain_map[start:stop, ..., None]
-                    * np.asarray(stain_scale, dtype=np.float32).reshape(1, 1, 3)
-                )
-                if is_monochrome_material(config):
-                    stain_rgb = stain_layers
-                else:
-                    stain_rgb = np.einsum(
-                        "...l,rl->...r", stain_layers, absorption
-                    ).astype(np.float32, copy=False)
-                formed_optical_density_rgb[start:stop] += stain_rgb
-                if spectral_post_process is not None:
-                    spectral_post_process[start:stop] += stain_rgb
-                del stain_layers, stain_rgb
-            if plating_map is not None and plating_scale > 0.0:
-                formed_optical_density_rgb[start:stop] += (
-                    plating_map[start:stop, ..., None] * plating_scale
-                )
-                if spectral_post_process is not None:
-                    spectral_post_process[start:stop] += plating_map[start:stop, ..., None] * plating_scale
-            if (
-                reticulation_map is not None
-                and accident_reticulation_optical_scale > 0.0
-            ):
-                formed_optical_density_rgb[start:stop] += (
-                    reticulation_map[start:stop, ..., None]
-                    * accident_reticulation_optical_scale
-                )
-                if spectral_post_process is not None:
-                    spectral_post_process[start:stop] += (
-                        reticulation_map[start:stop, ..., None] * accident_reticulation_optical_scale
-                    )
-            np.maximum(formed_optical_density_rgb[start:stop], 0.0, out=formed_optical_density_rgb[start:stop])
-            if consume_layer_density_for_deferred_accidents:
-                # Reuse the private formed+grain layer buffer as the final
-                # compatibility master.  Keep the eager arithmetic order:
-                # formed -> stain -> plating proxy -> reticulation proxy
-                # -> pure grain delta.
-                density_tile = density_grain[start:stop]
-                np.copyto(density_tile, formed_density_cmy[start:stop])
-                compatibility_scalar = np.empty(
-                    density_tile.shape[:2],
-                    dtype=np.float32,
-                )
-                if stain_map is not None and accident_stain_scale is not None:
-                    for channel, scale_value in enumerate(accident_stain_scale):
-                        np.multiply(
-                            stain_map[start:stop],
-                            float(scale_value),
-                            out=compatibility_scalar,
-                        )
-                        density_tile[..., channel] += compatibility_scalar
-                if (
-                    plating_map is not None
-                    and accident_plating_layer_scale is not None
-                ):
-                    for channel, scale_value in enumerate(
-                        accident_plating_layer_scale
-                    ):
-                        np.multiply(
-                            plating_map[start:stop],
-                            float(scale_value),
-                            out=compatibility_scalar,
-                        )
-                        density_tile[..., channel] += compatibility_scalar
-                if (
-                    reticulation_map is not None
-                    and accident_reticulation_layer_scale is not None
-                ):
-                    for channel, scale_value in enumerate(
-                        accident_reticulation_layer_scale
-                    ):
-                        np.multiply(
-                            reticulation_map[start:stop],
-                            float(scale_value),
-                            out=compatibility_scalar,
-                        )
-                        density_tile[..., channel] += compatibility_scalar
-                density_tile += layer_delta
-                np.maximum(density_tile, 0.0, out=density_tile)
-                del compatibility_scalar, density_tile
-            del layer_delta, rgb_delta
+    del accident_components
     if spectral_grain_totals is not None:
         conserve_spectral_grain_totals(spectral_components, spectral_grain_totals)
-    if coating_grain is not None and bath_dyes and coating_grain.external_grain is not None:
-        from film_foundry.contracts.spectral_optics import SPECTRAL_COMPONENTS
-        from .film_process.substances import declared_product, ProfileDye
-
-        definitions = config.chemistry.coating_program["objects"]["products"]
-        products = {key: declared_product(key, definitions[key]) for key in bath_dyes}
-        if not discard_formation_layer_masters and np.shares_memory(density_grain, formed_density_cmy):
-            density_grain = density_grain.copy()
-        inverse = pseudoinverse_3x3(config.film.dye_absorption_matrix)
-        for key, change in coating_grain.bath_dye_grain(bath_dyes):
-            product = products[key]
-            rgb_change = change[..., None] * np.asarray(product.density_rgb, np.float32)
-            formed_optical_density_rgb += rgb_change
-            if spectral_components is not None:
-                if isinstance(product, ProfileDye):
-                    spectral_components[..., SPECTRAL_COMPONENTS.index(product.component)] += change
-                else:
-                    spectral_post_process += rgb_change
-            if not discard_formation_layer_masters:
-                density_grain += np.einsum("...r,lr->...l", rgb_change, inverse)
-        np.maximum(formed_optical_density_rgb, 0., out=formed_optical_density_rgb)
-        if not discard_formation_layer_masters:
-            np.maximum(density_grain, 0., out=density_grain)
+    if bath_records is not None or (coating_grain is not None and bath_dyes and coating_grain.external_grain is not None):
+        density_grain = project_bath_dye_grain(
+            bath_records or coating_grain, bath_dyes, bath_products, stock_dyes, formed_optical_density_rgb,
+            density_grain, formed_density_cmy, absorption_matrix=config.film.dye_absorption_matrix,
+            spectral_components=spectral_components, spectral_post_process=spectral_post_process,
+            discard_formation_layer_masters=discard_formation_layer_masters,
+        )
+    if coating_grain is not None:
+        bath_records = coating_grain.bath_response
     del coating_grain
+    bath_factors = bath_records.factors if bath_records is not None else None
+    del bath_records
     del processed_density_cmy
     del optical_layer_density
     optical_component_contract = {
@@ -2857,6 +2784,13 @@ def _develop_silver_halide_pipeline(
         inventory = describe(config.film, config.chemistry, final_medium_contract.get("process_trace", ()))
         if inventory:
             final_medium_contract["bath_dye_inventory"] = inventory
+            if stock_dyes:
+                cross = final_medium_contract.get("cross_process")
+                if cross is not None:
+                    cross["material_color_system"] = "preloaded_image_dye"
+                if final_medium_contract["components"].get("dye"):
+                    medium_contract["color_system"] = {"positive": "positive_dye", "negative": "color_negative_dye"}.get(
+                        medium_contract["image_polarity"], "image_dye")
             if final_medium_contract.get("cross_process") and is_monochrome_material(config):
                 formed = any(any(spec["formed_by_layer"]) for spec in inventory["products"].values())
                 final_medium_contract["cross_process"]["dye_formed"] = formed
@@ -2870,6 +2804,8 @@ def _develop_silver_halide_pipeline(
     if "material_polarity_response" in medium_contract:
         final_medium_contract["material_polarity_response"] = medium_contract["material_polarity_response"]
         final_medium_contract["program_reference_polarity"] = medium_contract["program_reference_polarity"]
+    from film_foundry.contracts.relief_response import material_response
+    final_medium_contract["relief_response"] = material_response(config.film)
     from film_foundry.contracts.film_time import record as time_history_record
     time_record=time_history_record(config)
     if colored_layers:
@@ -2891,7 +2827,7 @@ def _develop_silver_halide_pipeline(
         final_medium_contract["coating_stack"] = config.film.coating_stack
     if roll_window is not None:
         final_medium_contract["roll_window"] = asdict(roll_window)
-        final_medium_contract["halide_pattern"] = dict(config.film.halide_pattern)
+        final_medium_contract["halide_pattern"] = copy.deepcopy(config.film.halide_pattern)
     if captured_filter is not None:
         final_medium_contract['lens_filter'] = dict(captured_filter)
     final_medium_contract["development_adjacency"] = adjacency_audit
@@ -3053,6 +2989,12 @@ def _develop_silver_halide_pipeline(
     if use_bath_history and local_enabled(config.chemistry) and implementation_plan.local_grain_response_enabled:
         final_medium_contract['silver_grain_formation']['parameter_scope']='frame_summary_with_local_retained_response'
         final_medium_contract['emulsion_grain_formation']['response']='retained_mass_weighted_local_v2'
+    if bath_factors is not None:
+        final_medium_contract["emulsion_grain_formation"].update(
+            source_component="retained_bath_dyes",
+            random_field_scope="per_emulsion_coating_v1" if per_coating_grain_applied else "shared_bath_record_v1",
+            bath_grain_factors={key: dict(zip(("grain_factor","grain_radius_factor","grain_clump_factor"), values))
+                                for key, values in bath_factors.items()})
     final_medium_contract["execution_implementation"] = (
         implementation_plan.as_dict()
     )
@@ -3080,6 +3022,22 @@ def _develop_silver_halide_pipeline(
     final_polarity = str(medium_contract["image_polarity"]).strip().lower()
     existing_cross = final_medium_contract.get("cross_process")
     cross_payload = dict(existing_cross) if isinstance(existing_cross, dict) else {}
+    coating_program = config.chemistry.coating_program
+    if config.wet_light_requires_layers:
+        from .base_optics import base_and_mask_density, spectral_mask_present
+        _, uniform_mask = base_and_mask_density(config.film)
+        if any(uniform_mask) or spectral_mask_present(config.film.spectral_material_profile):
+            final_medium_contract["wet_exposure_mask_scope"] = "unlocated_integral_mask_omitted"
+    if coating_program and not is_monochrome_material(config):
+        baths = coating_program["objects"]["working_baths"]
+        sources = {
+            operation["bath"]: baths[operation["bath"]].get("coupling_model", "external_only")
+            for operation in coating_program["sequence"]
+            if "bath" in operation and "product" in baths[operation["bath"]]
+        }
+        composition = (config.film.reaction_profile or {}).get("composition", {})
+        if sources and composition.get("incorporated_couplers") != "absent":
+            cross_payload.update(material_color_system="color_coupler", bath_coupling_models=sources)
     if native_polarity != final_polarity or cross_payload:
         cross_payload.update(
             {
@@ -3139,12 +3097,20 @@ def _develop_silver_halide_pipeline(
     emulsion_coverage=None;covered_density=None
     if inhibitor_audit is not None:final_medium_contract['bath_inhibitor']=inhibitor_audit
     if fixing_audit is not None:final_medium_contract['premature_fixing']=fixing_audit
-    if process_surface is not None:
+    if reserved_stock or process_surface is not None:
         if formed_optical_density_rgb is None:raise ValueError('Surface operations require an optical material master')
         if not discard_formation_layer_masters and np.shares_memory(density_grain,formed_density_cmy):density_grain=density_grain.copy()
         from film_foundry.core.emulsion_integrity import form_optical_ownership
-        emulsion_coverage,covered_density=form_optical_ownership(config,process_surface,surface_audit,formed_optical_density_rgb,
+        ownership = surface_audit if process_surface is not None else {}
+        if reserved_stock:
+            final_medium_contract["artwork_reserve"] = "uncoated_support_v1"
+            ownership["stock_coverage"] = "uncoated_support_v1"
+        emulsion_coverage,covered_density=form_optical_ownership(config,process_surface,ownership,formed_optical_density_rgb,
             density_grain,spectral_components,spectral_post_process,final_medium_contract,retain_layers=not discard_formation_layer_masters,coverage_override=transported_coverage)
+        if reserved_stock and process_surface is None and "ownership" in ownership:
+            final_medium_contract["coating_ownership"] = ownership["ownership"]
+        if emulsion_coverage is not None:spectral_post_process=None
+    if process_surface is not None:
         if ((bath_dyes or colored_layers) and "emulsion_coverage" in process_surface and transported_coverage is None
                 and surface_audit.get("primary_emulsion_model") != "ordered_pool_removal_v1"):
             from .process_operations import sample_control_rows
@@ -3159,7 +3125,6 @@ def _develop_silver_halide_pipeline(
                 for pool in (bath_dyes or {}).values():
                     if pool.flags.writeable:
                         pool[start:stop] *= coverage[..., None]
-        if emulsion_coverage is not None:spectral_post_process=None
         if spectral_components is not None and spectral_post_process is None:spectral_post_process=np.zeros_like(formed_optical_density_rgb)
         inverse=pseudoinverse_3x3(config.film.dye_absorption_matrix)
         h,w=frame_shape[:2];rows=max(1,min(h,500000//max(w,1)))
@@ -3227,17 +3192,23 @@ def _develop_silver_halide_pipeline(
         if np.shares_memory(optical_density_output, density_grain_output):
             density_grain_output = density_grain_output.copy()
 
-    from .roll_coating import has_field
     dye_artwork = roll_window is not None and has_field(config.film.halide_pattern, "dye")
-    if dye_artwork:
+    base_artwork = roll_window is not None and has_field(config.film.halide_pattern, "base")
+    if dye_artwork or base_artwork:
+        from .roll_coating import sample_field
         if spectral_components is not None and spectral_post_process is None:
             spectral_post_process = np.zeros_like(optical_density_output)
         for rows, u, v in roll_window.blocks(0, roll_window.height):
-            dye_density = roll_window.dye_density(config.film, u, v)
+            dye_density = roll_window.dye_density(config.film, u, v) if dye_artwork else 0.
+            if base_artwork:
+                dye_density = dye_density + sample_field(u, v, config.film.halide_pattern, "base")
             optical_density_output[rows] += dye_density
             if spectral_post_process is not None:
                 spectral_post_process[rows] += dye_density
-        final_medium_contract["artwork_dye"] = "fixed_front_coat_cmy_v1"
+        if dye_artwork:
+            final_medium_contract["artwork_dye"] = "fixed_front_coat_cmy_v1"
+        if base_artwork:
+            final_medium_contract["artwork_base"] = "printed_support_v1"
     if material_geometry is not None:
         final_medium_contract["material_geometry"] = material_geometry.as_dict()
         final_medium_contract["emulsion_grain_formation"]["spatial_scale_factor"] = material_geometry.radius_factor
@@ -3263,7 +3234,8 @@ def _develop_silver_halide_pipeline(
                     | ({"process_surface"} if process_surface is not None else set())
                     | ({"bath_supplied_dye"} if rgb_bath_product else set())
                     | ({"colored_masking_coupler"} if colored_layers else set())
-                    | ({"artwork_dye"} if dye_artwork else set())),
+                    | ({"artwork_dye"} if dye_artwork else set())
+                    | ({"artwork_base"} if base_artwork else set())),
                 "stage": "final_medium_optical_overlay",
                 "destination": SPECTRAL_POST_PROCESS_ARRAY_KEY,
                 "scanner_owned": False,
@@ -3284,6 +3256,35 @@ def _develop_silver_halide_pipeline(
     if colored_layers:
         from .base_optics import base_type
         medium_contract["base_type"] = base_type(config.film, np.any(colored_coupler_amounts))
+        # A negative's unexposed reference retains the layer mask that survived
+        # processing. Compute that contribution once, outside the image tiles.
+        # A spatially treated strip has no single authoritative rebate sample.
+        reference_mode = "base_without_layer_mask"
+        if (medium_contract["image_polarity"] == "negative" and medium_contract["view_mode"] == "transmissive"
+                and clear_base_optical_density_rgb is not None and not config.film.halide_pattern
+                and not (config.chemistry.process_events or {}).get("events")
+                and config.film.spectral_material_profile is None):
+            develop_reference = develop_bw_negative_reduced if _uses_reduced_bw_negative(config) else develop_color_negative_reduced
+            coupon = develop_reference(np.zeros((1, 1, 3), np.float32), config.film, config.chemistry,
+                                       coupled_intervals=implementation_plan.coupled_intervals,
+                                       retain_latent_fraction=False, retain_grain_moments=False,
+                                       exposure_duration_seconds=config.exposure.duration_seconds)
+            clear_base_optical_density_rgb = (clear_base_optical_density_rgb
+                                              + coupon.process_result.final_medium.colored_coupler_density_rgb[0, 0])
+            reference_mode = "nominal_unexposed_layer_mask"
+        final_medium_contract["scan_reference_layer_mask"] = reference_mode
+    from film_foundry.contracts.coating_stack import support_reflectance
+    reflector = support_reflectance(config.film.coating_stack)
+    if reflector is not None:
+        from .optical_relay import support_density
+        floor = support_density(reflector)
+        np.maximum(optical_density_output, 0., out=optical_density_output)
+        optical_density_output *= 2.
+        optical_density_output += floor
+        if clear_base_optical_density_rgb is not None:
+            clear_base_optical_density_rgb = np.maximum(clear_base_optical_density_rgb, 0.) * 2. + floor
+        medium_contract.update(view_mode="reflective", base_type="opaque_reflecting_support")
+        final_medium_contract.update(view_mode="reflective", support_reflectance_rgb=reflector)
     negative = DevelopedNegative(
         process_surface=process_surface,
         non_imaging_pools=non_imaging_pools,
@@ -3312,7 +3313,7 @@ def _develop_silver_halide_pipeline(
         compatible_interpreters=tuple(str(v) for v in medium_contract["compatible_interpreters"]),
         metadata={
             "runtime_config": material_runtime_config,
-            "stage": {"positive": "developed_positive_transparency", "negative": "developed_negative",
+            "stage": "developed_reflection_print" if reflector is not None else {"positive": "developed_positive_transparency", "negative": "developed_negative",
                       "undetermined": "developed_transmissive"}.get(medium_contract["image_polarity"], "developed_medium"),
             "medium": config.medium,
             "medium_family": str(medium_contract["medium_family"]),
@@ -3427,7 +3428,11 @@ def _develop_silver_halide_pipeline(
     from .formed_film_border import border_snapshot, form_film_border
     frozen_border = (exposed_latent.film_border_snapshot if exposed_latent is not None
                      else border_snapshot(material_runtime_config.film_border, edge_rgb))
-    return form_film_border(negative, material_runtime_config, frozen_border, tiled_program_kind)
+    film = form_film_border(negative, material_runtime_config, frozen_border, tiled_program_kind,
+                            exposed_holes=strip_holes if strip_layout is not None else None)
+    if geometry_output is not None:
+        film = geometry_output.finish(film, surface_audit, operation_program)
+    return film
 
 
 def _positive_transparency_density_from_negative_proxy(
@@ -3526,6 +3531,7 @@ def _process_array_with_runtime(
     rng: np.random.Generator | None = None,
     *, input_encoding: str = "srgb",
     _stage_observer: Callable[[str], None] | None = None,
+    readings=None,
 ) -> tuple[np.ndarray, dict[str, np.ndarray], DarkroomConfig, DevelopedNegative]:
     """处理数组并返回关键中间结果，供 debug 输出使用。"""
     config = _runtime_config(config)
@@ -3546,6 +3552,8 @@ def _process_array_with_runtime(
         # Manual full workflow changes observation only; the developed medium
         # and its saved polarity/chemistry remain untouched.
         scanned = scan_medium_direct(negative, runtime_config, interpretation_mode)
+    if readings is not None:
+        readings.update({k: v for k, v in scanned.metadata.items() if k != "runtime_config"})
     scanned_runtime = scanned.metadata.get("runtime_config")
     if isinstance(scanned_runtime, DarkroomConfig):
         runtime_config = scanned_runtime
@@ -3578,6 +3586,7 @@ def _process_output_with_runtime(
     retain_layer_masters: bool = True,
     _consume_source: bool = False,
     _stage_observer: Callable[[str], None] | None = None,
+    readings=None,
 ) -> tuple[np.ndarray, DarkroomConfig, DevelopedNegative]:
     """Production path: form the full medium, retain only the observed output."""
     config = _runtime_config(config)
@@ -3680,6 +3689,7 @@ def _process_output_with_runtime(
         medium,
         runtime_config,
         str(config.scanner.interpretation_mode),
+        readings=readings,
     )
     if _stage_observer is not None:
         _stage_observer("after_scan")
@@ -3730,7 +3740,7 @@ from film_foundry.core.medium_export import (
 )
 
 
-def _render_file_frame(input_path, config, preview, resolved_seed_override, on_stage=None):
+def _render_file_frame(input_path, config, preview, resolved_seed_override, on_stage=None, readings=None):
     """The common formation and observation path up to output encoding."""
     from .incident_identity import bind_incident_frame
     config = bind_incident_frame(config or DarkroomConfig(), path=input_path)
@@ -3815,6 +3825,7 @@ def _render_file_frame(input_path, config, preview, resolved_seed_override, on_s
             rng=rng,
             input_encoding=input_color["encoding"],
             _stage_observer=observer,
+            readings=readings if config.save_sidecar else None,
         )
     else:
         result, runtime_config, negative = _process_output_with_runtime(
@@ -3828,6 +3839,7 @@ def _render_file_frame(input_path, config, preview, resolved_seed_override, on_s
             # histories, it can become the working exposure and material buffer.
             _consume_source=not retain_development_stages and not reference_execution_enabled(),
             _stage_observer=observer,
+            readings=readings if config.save_sidecar else None,
         )
         stages = None
         if not retain_development_stages and not reference_execution_enabled():
@@ -3872,8 +3884,9 @@ def _process_file_impl(
     input_path, output_path = Path(input_path), Path(output_path)
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Final output path must not overwrite the source input image.")
+    readings = {}
     result, runtime_config, negative, resolved_seed, execution_axes, stages, image = _render_file_frame(
-        input_path, config, preview, resolved_seed_override, on_stage)
+        input_path, config, preview, resolved_seed_override, on_stage, readings)
     developed_path = _developed_medium_path(input_path, output_path, negative)
     transaction_targets = [
         output_path,
@@ -3915,6 +3928,7 @@ def _process_file_impl(
                 runtime_config,
                 resolved_seed,
                 execution_axes.scaling_enabled,
+                readings=readings,
             )
     if artifact_paths is not None:
         artifact_paths.update(saved_paths)

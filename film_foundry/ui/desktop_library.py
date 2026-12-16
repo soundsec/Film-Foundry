@@ -8,7 +8,9 @@ from film_foundry.core.io_utils import SUPPORTED_EXTENSIONS
 
 from film_foundry.app.preview_budget import Priority, preview_budget
 from film_foundry.app.desktop_catalog import DesktopCatalog
-from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.qt import QtCore, QtGui, QtWidgets, literal_caption
+from film_foundry.ui.status_label import StatusLabel, reserve_when_hidden
+from film_foundry.ui.action_icons import IconButton
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_cache import preview_images
 from film_foundry.ui.gallery_layout import HEIGHTS, file_details, image_details, stack_materials, wall_tiles
@@ -62,7 +64,7 @@ class _AnnotationButton(QtWidgets.QPushButton):
         self.icon_factory = icon_factory
         self.marked = False
         self.setProperty("toolbarAction", True)
-        self.setFixedSize(32, 30)
+        self.setFixedSize(32, max(30, self.fontMetrics().height() + 14))
         self.setIconSize(QtCore.QSize(20, 20))
         self.setIcon(icon_factory())
 
@@ -386,7 +388,9 @@ class DesktopLibrary(QtWidgets.QWidget):
             combo.setAccessibleName(label);combo.setAccessibleDescription(hint);group.setToolTip(hint);combo.setToolTip(hint)
             display.addWidget(group)
             if combo is self.density:self.density_group=group
-        self.filters_button=QtWidgets.QPushButton(text('筛选','Filters'));self.filters_button.setCheckable(True);row.addWidget(self.filters_button)
+        self.filters_button = IconButton('filter', text('筛选', 'Filters'))
+        self.filters_button.setCheckable(True)
+        row.addWidget(self.filters_button)
         self.filters_panel=QtWidgets.QWidget();filters=FlowToolbar(self.filters_panel);layout.addWidget(self.filters_panel);self.filters_panel.hide()
         self.filters_button.toggled.connect(self.filters_panel.setVisible)
         self.type_filter=QtWidgets.QComboBox()
@@ -407,7 +411,7 @@ class DesktopLibrary(QtWidgets.QWidget):
         reset=QtWidgets.QPushButton(text('清除筛选','Clear filters'));reset.clicked.connect(self.clear_filters);filters.addWidget(reset)
         self.manage_panel=QtWidgets.QWidget()
         manage=QtWidgets.QHBoxLayout(self.manage_panel);manage.setContentsMargins(4,0,0,0);manage.setSpacing(4)
-        display.addWidget(self.manage_panel)
+        reserve_when_hidden(self.manage_panel)
         self.selection_button=QtWidgets.QPushButton(text('选择','Select'));self.selection_button.setCheckable(True)
         self.selection_button.toggled.connect(self.set_selection_mode);row.addWidget(self.selection_button)
         self.select_all_button=QtWidgets.QPushButton(text('全选','Select all'));self.select_all_button.clicked.connect(self.select_all);manage.addWidget(self.select_all_button);self.select_all_button.hide()
@@ -425,19 +429,26 @@ class DesktopLibrary(QtWidgets.QWidget):
         self.grid_pages=QtWidgets.QStackedWidget();self.grid_pages.addWidget(self.grid)
         self.welcome=LibraryWelcome(self);self.grid_pages.addWidget(self.welcome);layout.addWidget(self.grid_pages,1)
         self.drop_target=LibraryDropTarget(self)
-        bottom=QtWidgets.QHBoxLayout();layout.addLayout(bottom)
+        selection = QtWidgets.QHBoxLayout()
+        layout.addLayout(selection)
+        self.status = StatusLabel(lines=1)
+        selection.addWidget(self.status, 1)
+        from film_foundry.ui.film_task_context import ScanVersionButton
+        self.scan_version_button = ScanVersionButton(open_scan, self)
+        selection.addWidget(self.scan_version_button)
+        self.scan_version_button.failed.connect(self.status.setText)
+        selection.addWidget(self.manage_panel)
+        bottom = QtWidgets.QHBoxLayout()
+        layout.addLayout(bottom)
         self.stars=[]
         for value in range(1,6):
             button=_AnnotationButton(rating_icon)
             button.setToolTip(text(f'{value} 星；再次点击当前评级清除',f'{value} stars; click the current rating to clear'))
             button.clicked.connect(lambda _=False,value=value:self.rate(value));bottom.addWidget(button);self.stars.append(button)
-        bottom.addSpacing(18)
+        bottom.addSpacing(6)
         self.heart=_AnnotationButton(favorite_icon);self.heart.setToolTip(text('收藏','Favorite'));self.heart.clicked.connect(lambda:self.favor());bottom.addWidget(self.heart)
-        self.status=QtWidgets.QLabel();bottom.addWidget(self.status,1)
-        from film_foundry.ui.film_task_context import ScanVersionButton
-        self.scan_version_button=ScanVersionButton(open_scan,self);bottom.addWidget(self.scan_version_button)
-        self.scan_version_button.failed.connect(self.status.setText)
-        self.print_button=QtWidgets.QPushButton(text('印刷与制版','Print & plate studio'));bottom.addWidget(self.print_button)
+        bottom.addStretch(1)
+        self.print_button=QtWidgets.QPushButton(literal_caption(text('印刷与制版','Print & plate studio')));bottom.addWidget(self.print_button)
         self.print_button.setVisible(print_asset is not None);self.print_button.clicked.connect(self.print_selected)
         self.cancel_append = QtWidgets.QPushButton(text('取消追加', 'Cancel adding'))
         self.cancel_append.clicked.connect(lambda: self.append_callback([]) if self.append_callback else None)
@@ -737,13 +748,15 @@ class DesktopLibrary(QtWidgets.QWidget):
                     self.grid.addItem(item);self.items[entry['id']]=item
                 item.setToolTip((asset_label(entry)+'\n' if 'kind' in entry else '')+entry['path'])
                 item.setData(QtCore.Qt.ItemDataRole.UserRole,entry)
-                if entry['id']==identity:self.grid.setCurrentItem(item,QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
+                if entry['id']==identity and self.grid.currentItem() is not item:
+                    self.grid.setCurrentItem(item,QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
                 item.setSelected(entry['id'] in selection)
         if select_paths and identity is not None:
             self.grid.scrollToItem(self.items[identity])
         self.welcome.update_state(bool(entries))
         active=bool(self.type_filter.currentData() or self.family_filter.currentData() or self.source_filter.text() or self.relation.currentData()!='any')
-        self.filters_button.setText(text('筛选 · 已启用','Filters · active') if active else text('筛选','Filters'))
+        self.filters_button.set_marked(active)
+        self.filters_button.describe(text('筛选 · 已启用', 'Filters · active') if active else text('筛选', 'Filters'))
         self.selection_changed();self.timer.start()
 
     def selection_changed(self,*_):
@@ -751,7 +764,7 @@ class DesktopLibrary(QtWidgets.QWidget):
         image=selected is None or ('runs' not in selected and selected.get('kind','source') in ('source','scan','preview'))
         count=len(self.grid.selectedItems())
         self.scan_version_button.select_asset(selected if count==1 and selected and 'runs' not in selected and self.work_mode.currentData()=='photos' else None,self.catalog)
-        self.start.setText((text('选材料，创建工作…','Choose material…') if image else text('管理材料','Manage material'))+(text(f' · {count} 张',f' · {count} images') if count>1 else ''))
+        self.start.setText(text('选材料，创建工作…', 'Choose material…') if image else text('管理材料', 'Manage material'))
         self.print_button.setEnabled(bool(self.print_asset and selected and 'runs' not in selected and selected.get('kind','source') in ('source','scan','preview','medium','material','auxiliary','scanner_raw')))
         for i,button in enumerate(self.stars):button.set_marked(i<rating);button.setEnabled(selected is not None)
         favorite=bool(selected and selected['favorite']);self.heart.set_marked(favorite)
@@ -1055,18 +1068,21 @@ class ResultStackView(QtWidgets.QWidget):
         from film_foundry.ui.image_view import ImageView
         layout=QtWidgets.QVBoxLayout(self)
         from film_foundry.ui.typography import ui_font
-        self.heading=QtWidgets.QLabel();self.heading.setFont(ui_font("heading"))
+        self.heading=StatusLabel(lines=1);self.heading.setFont(ui_font("heading"))
         layout.addWidget(self.heading)
         split=QtWidgets.QSplitter();self.split=split;layout.addWidget(split,1)
         self.tree=QtWidgets.QTreeWidget();self.tree.setHeaderLabels([text('材料 / 结果','Material / result'),text('文件','File')]);split.addWidget(self.tree)
         self.preview=ImageView();split.addWidget(self.preview);split.setStretchFactor(1,1);split.setSizes([320,800])
         bar=QtWidgets.QHBoxLayout();layout.addLayout(bar)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);bar.addWidget(self.status,1)
+        self.status=StatusLabel();bar.addWidget(self.status,1)
         from film_foundry.ui.film_task_context import ScanVersionButton
         self.scan_version_button=ScanVersionButton(None if browse_only else open_scan,self);bar.addWidget(self.scan_version_button)
         self.scan_version_button.failed.connect(self.status.setText)
         self.open_button=QtWidgets.QPushButton(text('进入材料工作区','Open material workspace'));bar.addWidget(self.open_button)
         self.open_button.clicked.connect(self.open_selected)
+        self.material_scan_button=QtWidgets.QPushButton(text('进入扫描','Scan'))
+        bar.addWidget(self.material_scan_button)
+        self.material_scan_button.clicked.connect(self.scan_selected_body)
         self.rework_button=QtWidgets.QPushButton(text('处理附属片体','Treat companion'));bar.addWidget(self.rework_button)
         self.rework_button.setToolTip(text('恢复整组真实处理状态并选中该片体；清理、刷洗或表面痕迹按材料已有能力执行。原结果保留，新处理另存。','Restore the real group state and select this body. Cleaning and handling use the material’s existing operations; save changes separately.'))
         self.rework_button.clicked.connect(self.rework)
@@ -1081,7 +1097,7 @@ class ResultStackView(QtWidgets.QWidget):
         self.tree.currentItemChanged.connect(self.show_selected)
         if not browse_only:self.tree.itemDoubleClicked.connect(lambda *_:self.open_selected())
         annotations=QtWidgets.QHBoxLayout();layout.addLayout(annotations)
-        self.print_button=QtWidgets.QPushButton(text('印刷与制版','Print & plate studio'))
+        self.print_button=QtWidgets.QPushButton(literal_caption(text('印刷与制版','Print & plate studio')))
         self.print_button.setToolTip(text('以完整工作尺寸观察所选片体；底片使用当前扫描设置，其他材料使用默认观看条件。需要指定反光角度或白边时，从材料工作区送往制版。','Observe the selected body at full working size. Film uses current scan settings; other media use default viewing conditions. Send from the material workspace to specify angles or borders.'))
         self.print_button.clicked.connect(lambda: self.print_asset(self.selected_asset()))
         self.print_button.setVisible(print_asset is not None);annotations.addWidget(self.print_button)
@@ -1181,6 +1197,9 @@ class ResultStackView(QtWidgets.QWidget):
             if self.pending is not None:self.pending.cancel()
             self._preview_request=request
         self.scan_version_button.select_asset(asset,self.catalog)
+        self.material_scan_button.setVisible(bool(not self.browse_only and self.open_asset and
+                                                   'observe' in actions and 'scan' in actions))
+        self.material_scan_button.setEnabled(exists)
         self.print_button.setEnabled(bool(self.print_asset and exists and asset['kind'] in ('source','scan','preview','scanner_raw','medium','material','auxiliary')))
         self.open_button.setEnabled(bool(actions));self.rework_button.setEnabled(bool(asset and asset.get('process_path') and asset['kind']=='auxiliary' and self.open_asset))
         self.rework_button.setVisible(not self.browse_only and self.rework_button.isEnabled())
@@ -1266,6 +1285,14 @@ class ResultStackView(QtWidgets.QWidget):
             try:self.open_artifact(path,family)
             except Exception as exc:self.status.setText(str(exc))
         else:self.show_selected()
+
+    def scan_selected_body(self):
+        if self.browse_only or not self.open_asset or not self.selected_asset():
+            return
+        try:
+            self.open_asset(self.selected_asset(), 'scan')
+        except (ValueError, OSError, KeyError) as exc:
+            self.status.setText(str(exc))
 
     def reexpose(self):
         data=self.selected()

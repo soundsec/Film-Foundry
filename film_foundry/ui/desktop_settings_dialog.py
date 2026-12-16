@@ -3,7 +3,8 @@ from pathlib import Path
 import os
 from film_foundry.app.desktop_settings import load_settings, save_settings
 from film_foundry.ui.i18n import tr
-from film_foundry.ui.qt import QtCore, QtWidgets, QtGui
+from film_foundry.ui.qt import QtCore, QtWidgets, QtGui, literal_caption
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 
 
@@ -16,7 +17,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.tabs=tabs = QtWidgets.QTabWidget();root.addWidget(tabs)
         tabs.tabBar().setUsesScrollButtons(True)
         tabs.tabBar().setElideMode(QtCore.Qt.TextElideMode.ElideNone)
-        locations = QtWidgets.QWidget();tabs.addTab(locations, text('工作区与图库', 'Workspace & library'))
+        locations = QtWidgets.QWidget();tabs.addTab(locations, literal_caption(text('工作区与图库', 'Workspace & library')))
         layout = QtWidgets.QVBoxLayout(locations)
         form = QtWidgets.QFormLayout();layout.addLayout(form)
         self.workspace = QtWidgets.QLineEdit(self.values['workspace'])
@@ -68,7 +69,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.policy.setCurrentIndex(self.policy.findData(self.values['leave_policy']));form.addRow(text('关闭或替换工作','Closing or replacing work'),self.policy)
         defaults.setToolTip(text('形成默认值只用于新建胶片工作；已有会话、其他实验材料与扫描设置保留。',
             'Formation defaults apply only to new film work. Existing sessions, experimental media and scanning retain their settings.'))
-        appearance = QtWidgets.QWidget();tabs.addTab(appearance,text('外观与布局','Appearance & layout'))
+        appearance = QtWidgets.QWidget();tabs.addTab(appearance,literal_caption(text('外观与布局','Appearance & layout')))
         appearance_layout = QtWidgets.QVBoxLayout(appearance)
         appearance_layout.setContentsMargins(0, 0, 0, 0)
         appearance_scroll = QtWidgets.QScrollArea()
@@ -142,9 +143,9 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         self.language.setCurrentIndex(self.language.findData(current_language()))
         self.language.setEnabled(change_language is not None)
         form.addRow(text('语言','Language'),self.language)
-        self.appearance_status=QtWidgets.QLabel(text('主题即时应用并保存。语言更新主工作台；已打开的材料页、编辑器和设置窗口重开后使用新语言。',
+        self.appearance_status=StatusLabel(text('主题即时应用并保存。语言更新主工作台；已打开的材料页、编辑器和设置窗口重开后使用新语言。',
             'Theme changes apply and save immediately. Language updates the main workbench; reopen existing material pages, editors and settings to translate them.'))
-        self.appearance_status.setWordWrap(True);layout.addWidget(self.appearance_status)
+        layout.addWidget(self.appearance_status)
         def save_ui_size():
             try:
                 save_preferences(ui_size=self.ui_size.currentData())
@@ -207,7 +208,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         from film_foundry.ui.shortcut_settings import ShortcutSettingsPanel
         self.shortcut_settings=ShortcutSettingsPanel();tabs.addTab(self.shortcut_settings,text('快捷键','Shortcuts'))
         preview = QtWidgets.QWidget()
-        tabs.addTab(preview, text('预览与恢复', 'Preview & recovery'))
+        tabs.addTab(preview, literal_caption(text('预览与恢复', 'Preview & recovery')))
         form = QtWidgets.QFormLayout(preview)
         from film_foundry.ui.preferences import load_preferences
         options = load_preferences().get('preview_options', {})
@@ -228,7 +229,7 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
             choice.setCurrentIndex(choice.findData(options[key] if options.get(key) in choices else default))
             choice.currentIndexChanged.connect(lambda _, c=choice, k=key: update(k, c.currentData()))
             form.addRow(text(zh, en), choice)
-        maintenance = QtWidgets.QWidget();tabs.addTab(maintenance,text('缓存与软件信息','Cache & information'))
+        maintenance = QtWidgets.QWidget();tabs.addTab(maintenance,literal_caption(text('缓存与软件信息','Cache & information')))
         layout = QtWidgets.QVBoxLayout(maintenance)
         self.cache_status = QtWidgets.QLabel();layout.addWidget(self.cache_status)
         from film_foundry.ui.image_cache import preview_images
@@ -255,14 +256,14 @@ class DesktopSettingsDialog(QtWidgets.QDialog):
         note=QtWidgets.QLabel(text('包含选材、预设和图库小图。需要时自动重建；不包含原图、介质或“上一次工作”。','Includes material, preset and library thumbnails. Rebuilt as needed; excludes originals, media and Last work.'));note.setWordWrap(True);layout.addWidget(note)
         from film_foundry.identity import PROJECT_NAME
         layout.addWidget(QtWidgets.QLabel(PROJECT_NAME))
-        about = QtWidgets.QPushButton(text('版本、许可与致谢…','Version, licenses & credits…'));layout.addWidget(about)
+        about = QtWidgets.QPushButton(literal_caption(text('版本、许可与致谢…','Version, licenses & credits…')));layout.addWidget(about)
         from film_foundry.ui.about import show_about
         about.clicked.connect(lambda:show_about(self));layout.addStretch()
         from film_foundry.ui.storage_settings import StorageSettings
         self.storage = StorageSettings()
-        tabs.addTab(self.storage, text('个人资料与备份', 'Personal data & backup'))
+        tabs.addTab(self.storage, literal_caption(text('个人资料与备份', 'Personal data & backup')))
         self.add_compute_tab()
-        self.status = QtWidgets.QLabel();self.status.setWordWrap(True);root.addWidget(self.status)
+        self.status = StatusLabel();root.addWidget(self.status)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save|QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Save).setText(text('保存并关闭','Save and close'))
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setText(text('关闭','Close'))

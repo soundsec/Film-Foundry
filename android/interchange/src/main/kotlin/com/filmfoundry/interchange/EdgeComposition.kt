@@ -14,6 +14,10 @@ class EdgeComposition(val font: String, val top: List<EdgeSlot>, val bottom: Lis
         val initial = EdgeComposition("grid", listOf(EdgeSlot("text", 4.0, 76.0)),
             listOf(EdgeSlot("barcode", 4.0, 68.0), EdgeSlot("number", 78.0, 89.0), EdgeSlot("direction", 92.0, 99.0)))
 
+        /** A finished master already contains these effects. This applies only to forming new film. */
+        fun requiresDesktop(border: Map<*, *>): Boolean =
+                border["edge_design"] != null || border["edge_optics"] != null || border["imprint_optics"] != null
+
         fun parse(value: Any?): EdgeComposition? {
             if (value == null) return null
             if (value is Map<*, *> && "version" in value) {
@@ -63,6 +67,7 @@ internal class SlotRaster(val w: Int, val h: Int, private val thinFace: Boolean=
                 return bits[y*rowBytes+x/8].toInt() and (128 ushr (x%8)) != 0
             }
         }
+        private val print by lazy { readGlyphs("/edge_print_sans.txt") }
         private val sans by lazy { readGlyphs("/edge_sans.txt") }
         private val rounded by lazy { readGlyphs("/edge_rounded.txt") }
         private fun readGlyphs(resource: String): Map<Char, Glyph> {
@@ -75,12 +80,32 @@ internal class SlotRaster(val w: Int, val h: Int, private val thinFace: Boolean=
                 }
             }
         }
+        private fun punctuation(char: Char,h: Int): Glyph {
+            val w=if(char=='.') maxOf(3,h/4) else h/2
+            val stride=(w+7)/8
+            val mask=ByteArray(h*stride)
+            for(y in 0 until h) for(x in 0 until w) {
+                val lit=when(char) {
+                    '.' -> (x-w/2)*(x-w/2)+(y-h*7/8)*(y-h*7/8)<=maxOf(1,h/16)*maxOf(1,h/16)
+                    '/' -> kotlin.math.abs(x-1-(h-1-y)*(w-3.0)/(h-2))<=maxOf(.6,h/24.0)
+                    else -> x==w/2 || y==h/2
+                }
+                if(lit) {
+                    val i=y*stride+x/8
+                    mask[i]=(mask[i].toInt() or (128 ushr (x%8))).toByte()
+                }
+            }
+            return Glyph(w,h,mask)
+        }
         fun pattern(p: EdgeMarkPattern) = SlotRaster(p.width, p.height, ink=p::ink)
         fun text(label: String, font: String): SlotRaster {
-            if (font == "sans" || font == "rounded") {
-                val face=if (font == "rounded") rounded else sans
-                val gap=if (font == "rounded") 2 else 0
-                val glyphs=label.map { face[it] ?: face.getValue(' ') }
+            if(label.isBlank()) return SlotRaster(1,1) { _,_->false }
+            if (font == "sans" || font == "rounded" || font == "print_sans") {
+                val face=when(font) { "rounded" -> rounded; "print_sans" -> print; else -> sans }
+                val gap=if (font == "sans") 0 else 2
+                val glyphs=label.map { char ->
+                    face[char] ?: if(char in "./+") punctuation(char,face.getValue('A').height) else face.getValue(' ')
+                }
                 val width=glyphs.sumOf { it.width }+gap*(glyphs.size-1)
                 val height=glyphs.first().height
                 val bits=BooleanArray(width*height)
@@ -89,7 +114,7 @@ internal class SlotRaster(val w: Int, val h: Int, private val thinFace: Boolean=
                     for(y in 0 until height) for(x in 0 until g.width) bits[y*width+offset+x]=g.ink(x,y)
                     offset+=g.width+gap
                 }
-                return SlotRaster(width,height,thinFace=font=="sans") { x,y -> bits[y*width+x] }
+                return SlotRaster(width,height,thinFace=font!="rounded") { x,y -> bits[y*width+x] }
             }
             return SlotRaster(label.length * 6 - 1, 7) { x,y -> x % 6 < 5 && ExposureGlyphs.lit(label[x / 6], x % 6, y) }
         }

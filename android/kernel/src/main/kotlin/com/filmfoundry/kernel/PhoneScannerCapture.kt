@@ -1,10 +1,13 @@
 package com.filmfoundry.kernel
 
 import com.filmfoundry.interchange.PiecewiseCurve
+import com.filmfoundry.interchange.PhoneScanModels
 
-/** Device sampling only: illuminated transmission -> response matrix -> clip -> raw curves. */
-internal class PhoneScannerCapture(private val scanner: Map<String,Any?>?,private val recipe: Map<String,Any?>) {
-    private fun field(key: String)=scanner?.get(key) ?: recipe[key]
+/** Parse device settings once. V7 and later consume linear samples. Older jobs apply the RAW curve here. */
+internal class PhoneScannerCapture(private val scanner: Map<String,Any?>?,private val recipe: Map<String,Any?>,
+                                   paper: Boolean=false) {
+    private val defaults=PhoneScanModels.lightDefaults(recipe)
+    private fun field(key: String)=scanner?.get(key) ?: recipe[key] ?: defaults[key]
     private val matrix: Array<FloatArray>?=field("scanner_response_matrix")?.let { raw ->
         val rows=raw as? List<*> ?: error("scanner_response_matrix must be 3x3")
         require(rows.size==3)
@@ -20,6 +23,21 @@ internal class PhoneScannerCapture(private val scanner: Map<String,Any?>?,privat
             require(it.x.toFloat().isFinite() && it.y.toFloat().isFinite()) { "Device curve exceeds Float range" }
             it.x.toFloat() to it.y.toFloat()
         } }.takeUnless { channelsParsed -> channelsParsed.all { points -> points.all { it.first==it.second } } }
+    }
+    val sensor=if(PhoneScanModels.linear(recipe)) PhoneSensorReadout(::field,matrix,curves) else null
+    val reflection=if(PhoneScanModels.reflected(recipe)) PhoneReflection(::field,paper) else null
+    val slab by lazy { if(PhoneScanModels.slab(recipe)) PhoneSlab(PhoneScanModels.slabSettings(recipe),reflection) else null }
+    val relief by lazy { if(PhoneScanModels.relief(recipe)) PhoneReliefScan(PhoneScanModels.reliefSettings(recipe),
+        PhoneScanModels.slabSettings(recipe),checkNotNull(reflection)) else null }
+    init {
+        if(PhoneScanModels.slab(recipe)) reflection?.meterSurface {
+            checkNotNull(slab).through(0.0)+checkNotNull(relief).flat
+        }
+    }
+    fun reflectionField(metadata: Map<String,Any?>,width: Int,height: Int,firstRow: Int,
+                        spectral: Boolean,cancel: (()->Unit)?): PhoneReflectionField? {
+        if(reflection?.lights==null) return null
+        return PhoneReflectionField(reflection,slab,metadata,width,height,firstRow,spectral,cancel)
     }
     val active get()=matrix!=null || curves!=null
     val curveActive get()=curves!=null

@@ -1,4 +1,4 @@
-# Windows desktop 0.5.0 build versions; runtime requirements stay in ../requirements.txt.
+# Windows desktop 0.5.3 build dependencies. See ../requirements.txt for runtime requirements.
 numpy==2.4.4
 opencv-python==4.13.0.92
 Pillow==12.2.0

@@ -4,13 +4,15 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ExperimentalMaterialShotTest {
-    @Test fun easterEggCodeIsExactAndTheEntryStaysHidden() {
-        assertTrue(ExperimentalMaterialAccess.matches("  filmfoundry \n"))
-        assertFalse(ExperimentalMaterialAccess.matches("FFC2:OPEN-MATERIALS"))
-        assertFalse(ExperimentalMaterialAccess.matches("FILMFOUNDARY"))
-        assertFalse(ExperimentalMaterialAccess.visible(developmentPath = false, unlocked = false))
-        assertTrue(ExperimentalMaterialAccess.visible(developmentPath = true, unlocked = false))
-        assertTrue(ExperimentalMaterialAccess.visible(developmentPath = false, unlocked = true))
+    @Test fun cameraPagesListEachSheetExactlyOnceAndKeepRollSeparate() {
+        assertEquals(0,ExperimentalMaterialShot.pageOf(null))
+        assertEquals(0,ExperimentalMaterialShot.pageOf("obsolete"))
+        val pages=ExperimentalMaterialShot.families
+        assertEquals(7,pages.size)
+        assertEquals(ExperimentalMaterialShot.choices.size,pages.flatten().distinctBy { it.id }.size)
+        pages.forEachIndexed { i,group ->
+            assertTrue(group.all { it.familyId==group.first().familyId && ExperimentalMaterialShot.pageOf(it.id)==i+1 })
+        }
     }
 
     @Test fun quarterTurnAndLongEdgeFitKeepThePixelsAddressable() {
@@ -20,6 +22,10 @@ class ExperimentalMaterialShotTest {
         val fitted = ExperimentalMaterialShot.fit(8, 4, FloatArray(8 * 4 * 3) { 1f }, longEdge = 4)
         assertEquals(4, fitted.width); assertEquals(2, fitted.height)
         assertTrue(fitted.values.all { it == 1f })
+        val pixels=IntArray(13*9) { it*0x135273 }
+        val encoded=FloatArray(pixels.size*3) { ((pixels[it/3] ushr (16-it%3*8)) and 255)/255f }
+        val bands=ExperimentalMaterialShot.fitArgb(13,9,5) { y,count,out -> pixels.copyInto(out,0,y*13,(y+count)*13) }
+        assertArrayEquals(ExperimentalMaterialShot.fit(13,9,encoded,5).values,bands.values,0f)
     }
 
     @Test fun rotationsPreserveOrientationOfAnAsymmetricImage() {

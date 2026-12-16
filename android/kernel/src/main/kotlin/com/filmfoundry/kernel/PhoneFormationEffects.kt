@@ -5,7 +5,7 @@ import kotlin.math.*
 /** Independent phone creative models. Bounded row scratch, absolute material coordinates. */
 internal class PhoneFormationEffects(recipe: Map<String,Any?>, source: Map<String,Any?>,
     private val width: Int, private val height: Int, private val lightweight: Boolean=false,
-    val calibratedCloud: Boolean=false) {
+    val calibratedCloud: Boolean=false, recordRanges: FloatArray?=null, private val recordPositive: Boolean=false) {
     private val film=recipe["film"] as? Map<*,*> ?: emptyMap<Any,Any>()
     private val develop=recipe["develop"] as? Map<*,*> ?: emptyMap<Any,Any>()
     private val identity=source["frame_identity"] as? Map<*,*> ?: emptyMap<Any,Any>()
@@ -20,7 +20,19 @@ internal class PhoneFormationEffects(recipe: Map<String,Any?>, source: Map<Strin
     private val baseGrain=if(profile != null) (profile["grain_strength"] as Number).toFloat().also { require(it.isFinite() && it in 0f..1f) }
         else if(recipe["enable_grain"] == false) 0f else amount(film,"grain_strength",.25f)
     val grain=(baseGrain*((bathGrain?.get("strength") as? Number)?.toFloat() ?: 1f)).coerceIn(0f,1f)
+    private val sigma = if (recordRanges != null && grain>0f && calibratedCloud)
+        (profile?.get("granularity_sigma") as? List<*>)?.let { values ->
+            require(values.size==3)
+            FloatArray(3) { c ->
+                val value=(values[c] as Number).toFloat()
+                require(value.isFinite() && value in 0f..1f)
+                // Convert density perturbation to the material's unit dye inventory.
+                value * (grain/.025f) / recordRanges[c].coerceAtLeast(1e-6f)
+            }
+        } else null
+    val recordCloud = sigma != null
     val grainModel=when {
+        recordCloud -> "phone_shared_record_density_v3"
         calibratedCloud -> "phone_sampled_density_cloud_v2"
         lightweight -> "phone_shared_density_cloud_v1"
         else -> profile?.get("model")?.toString() ?: "phone_density_cloud_v1"
@@ -69,7 +81,7 @@ internal class PhoneFormationEffects(recipe: Map<String,Any?>, source: Map<Strin
     private val cloudAmplitude=.82f*grain/cloudNorm
     private val fineFrequency=1f/fineRadius
     private val coarseFrequency=1f/coarseRadius
-    private val densityResponse=if(lightweight && grain>0f) FloatArray(1025) { i ->
+    private val densityResponse=if(lightweight && grain>0f && !recordCloud) FloatArray(1025) { i ->
         val t=(i/1024f-grainMu)/grainSigma;.06f+.94f*exp(-.5f*t*t)
     } else null
     private fun value(x: Int,y: Int,seed: Long): Float {
@@ -102,6 +114,43 @@ internal class PhoneFormationEffects(recipe: Map<String,Any?>, source: Map<Strin
         return cloudAmplitude*((1f-coarseMix)*fine+coarseMix*coarse)
     }
     fun densityGain(cloud: Float,amount: Float)=1f+(cloud*envelope(amount)).coerceIn(-.42f,.42f)
+
+    private val span = recordRanges
+    // The desktop shared amplitude is .32. Fold unresolved high-frequency
+    // variance into the common field as the grain radius grows.
+    private val residualMix = sqrt(1f-.32f*.32f) * fineFrequency
+    private val commonMix = sqrt(1f-residualMix*residualMix)
+    private val shadow = floatArrayOf(1.18f,.92f,1.10f)
+    private fun smooth(value: Float): Float {
+        val t=value.coerceIn(0f,1f)
+        return t*t*(3f-2f*t)
+    }
+
+    /** A single coordinate draw supplies the common and three complementary
+     * projections. The low-frequency clump is evaluated once for all layers. */
+    fun varyRecords(x: Int, y: Int, dye: FloatArray) {
+        val density = (dye[0]+dye[1]+dye[2])/3f
+        val taper = 1f - (if(recordPositive) .55f else .20f)*smooth((density-.70f)/.30f)
+        val toe = if(recordPositive) 0f else .42f*(1f-smooth((density-.10f)/.36f))
+        var bits = frame + x*104729L + y*130363L
+        bits = (bits xor (bits ushr 30)) * -4658895280553007687L
+        bits = (bits xor (bits ushr 27)) * -7723592293110705685L
+        bits = bits xor (bits ushr 31)
+        val fine = if(fineFrequency==1f) unit(bits) else 2f*sampledCloud(x,y,fineFrequency,frame+11)
+        val coarse = if(coarseMix>0f) 2f*sampledCloud(x,y,coarseFrequency,frame+712) else 0f
+        val shared = ((1f-coarseMix)*fine+coarseMix*coarse)/cloudNorm
+        val common = shared * commonMix
+        for (l in 0..2) {
+            bits = bits ushr 16
+            val amount = dye[l]
+            if (amount <= 0f) continue
+            val signal = amount*span!![l]*taper*taper
+            val dark = toe*shadow[l]
+            val amplitude = sigma!![l]*sqrt(signal+dark*dark)
+            dye[l] = max(0f, amount + amplitude*(common + residualMix*unit(bits)))
+        }
+    }
+    private fun unit(bits: Long) = ((bits and 65535L).toFloat()-32767.5f)*.000052857996f
     private fun envelope(amount: Float): Float {
         densityResponse?.let {
             val v=amount.coerceIn(0f,1f)*1024f;val i=v.toInt().coerceAtMost(1023);val t=v-i
@@ -209,7 +258,10 @@ internal class PhoneFormationEffects(recipe: Map<String,Any?>, source: Map<Strin
         "coordinates" to "absolute_material_pixels_v1") + (if(profile != null) mapOf("grain_profile" to profile) else emptyMap()) +
         (if(plating>0f) mapOf("silver_plating" to plating) else emptyMap()) +
         (if(bathGrain!=null) mapOf("bath_grain_character" to bathGrain) else emptyMap()) +
-        (if(lightweight && grain>0f) mapOf("density_response" to "material_midtone_envelope_v1",
+        (if(recordCloud) mapOf("density_response" to "retained_dye_sqrt_v1",
+            "shared_grain_radii_px" to listOf(fineRadius,coarseRadius),"coarse_mix" to coarseMix,
+            "independent_layer_noise" to false,"record_projections" to 3)
+        else if(lightweight && grain>0f) mapOf("density_response" to "material_midtone_envelope_v1",
             "shared_grain_radii_px" to listOf(fineRadius,coarseRadius),"coarse_mix" to coarseMix,
             "independent_layer_noise" to false) else emptyMap()) +
         (if(layered!=null) mapOf("dye_cloud" to if(singleLayer) "omitted_v0" else "layer_density_coarse_cloud_v1",

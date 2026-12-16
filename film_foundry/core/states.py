@@ -46,8 +46,24 @@ class DevelopedNegative:
     non_imaging_pools: np.ndarray | None = None
     bath_dyes: dict[str, np.ndarray] | None = None
     colored_coupler_amounts: np.ndarray | None = None
+    # Optional, read-only sum of archived dye pools for a viewing copy only.
+    # Full masters already have bath_dyes. Never written back to the archive.
+    relief_dye_load: np.ndarray | None = None
+    emulsion_geometry: np.ndarray | None = None
 
     def __post_init__(self) -> None:
+        if self.emulsion_geometry is not None:
+            g = self.emulsion_geometry
+            if (g.shape != (*self.frame_shape[:2], 2) or g.dtype != np.float32
+                    or not np.isfinite(g).all() or np.any(g[..., 0] < 0.)
+                    or np.any(g[..., 1] < .025) or np.any(g[..., 1] > 1.)):
+                raise ValueError("Invalid developed emulsion geometry")
+            g.setflags(write=False)
+        if self.relief_dye_load is not None:
+            if (self.relief_dye_load.shape != self.frame_shape[:2] or
+                    not np.isfinite(self.relief_dye_load).all() or np.any(self.relief_dye_load < 0.)):
+                raise ValueError("Invalid observation dye map")
+            self.relief_dye_load.setflags(write=False)
         if self.colored_coupler_amounts is not None:
             from .film_process.masking import declared_layers, validate_amounts
             validate_amounts(self.colored_coupler_amounts, self.frame_shape[:2], declared_layers(self.metadata))
@@ -219,10 +235,11 @@ def developed_medium_metadata(medium: DevelopedMedium) -> dict[str, Any]:
     metadata = getattr(medium, "metadata", {})
     inventory = metadata.get("film_process_model", {}).get("bath_dye_inventory")
     if inventory:
-        for product in inventory["products"]:
+        for product, spec in inventory["products"].items():
             payload["array_semantics"]["bath_dye_pool_" + product] = {
                 "axes": ["y", "x", "layer"], "layer_ids": inventory["layer_ids"],
-                "role": "remaining_bath_supplied_dye", "product": product, "read_only": True}
+                "role": "remaining_image_dye" if "preloaded_equivalents_per_pixel_by_layer" in spec else "remaining_bath_supplied_dye",
+                "product": product, "read_only": True}
     colored_layers = metadata.get("film_process_model", {}).get("colored_coupler_layers")
     if colored_layers:
         payload["array_semantics"]["colored_coupler_amounts"] = {

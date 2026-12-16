@@ -1,4 +1,4 @@
-"""Portable inventories of image dyes supplied by a working bath."""
+"""Portable inventories of identified dyes supplied by a coating or a working bath."""
 import numpy as np
 
 from .substances import DyeProduct, ProfileDye, declared_product
@@ -13,9 +13,12 @@ def declaration(medium):
 
 def describe(film, recipe, trace):
     from .coatings import emulsions
+    from film_foundry.contracts.coating_stack import preloaded_dye_inventory
     ids = ([row["id"] for row in emulsions(film)] if film.ordered_coatings else
            ["Ag"] if film.effective_record_count == 1 else list("RGB"))
-    products = {}
+    stock = preloaded_dye_inventory(film.coating_stack)
+    products = {key: {"density_rgb": list(rgb), "preloaded_equivalents_per_pixel_by_layer": initial,
+                      "formed_by_layer": [0.] * len(ids)} for key, (rgb, initial) in stock.items()}
     for step in trace:
         key = step.get("bath_dye_product")
         if key is None:
@@ -29,12 +32,13 @@ def describe(film, recipe, trace):
         for i in range(len(ids)):
             amounts[i] += step["pool_changes"][f"bath_dye_formed_layer_{i}"]
     if products:
-        return {"model": "bath_dye_inventory_v1", "layer_basis": "coating" if film.ordered_coatings else "record",
+        return {"model": "coating_dye_inventory_v2" if stock else "bath_dye_inventory_v1",
+                "layer_basis": "coating" if film.ordered_coatings else "record",
                 "formation_scope": "processed_frame_before_finishing", "layer_ids": ids, "products": products}
 
 
 def validate_header(info):
-    if not isinstance(info, dict) or info.get("model") != "bath_dye_inventory_v1" or info.get("layer_basis") not in ("coating", "record"):
+    if not isinstance(info, dict) or info.get("model") not in ("bath_dye_inventory_v1", "coating_dye_inventory_v2") or info.get("layer_basis") not in ("coating", "record"):
         raise ValueError("Invalid bath dye inventory model")
     layers = info.get("layer_ids")
     if (not isinstance(layers, list) or not layers or any(not isinstance(k, str) or not k.strip() for k in layers)
@@ -55,6 +59,12 @@ def validate_header(info):
         if not isinstance(amounts, list) or len(amounts) != len(layers) or any(
                 type(v) not in (int, float) or not np.isfinite(v) or v < 0 for v in amounts):
             raise ValueError("Invalid bath dye formation totals")
+        if "preloaded_equivalents_per_pixel_by_layer" in spec:
+            initial = spec["preloaded_equivalents_per_pixel_by_layer"]
+            if (info["model"] != "coating_dye_inventory_v2" or info["layer_basis"] != "coating"
+                    or not isinstance(initial, list) or len(initial) != len(layers) or any(
+                        type(v) not in (int, float) or not np.isfinite(v) or v < 0 for v in initial)):
+                raise ValueError("Invalid initial coating dye inventory")
 
 
 def validate_pools(info, pools, shape):
@@ -79,11 +89,21 @@ def archive_fields(medium):
 
 
 def read(data, metadata, *, load):
-    info = metadata.get("film_process_model", {}).get("bath_dye_inventory")
+    from film_foundry.contracts.coating_stack import preloaded_dye_inventory
+    model = metadata.get("film_process_model", {})
+    info = model.get("bath_dye_inventory")
+    stock = preloaded_dye_inventory(model.get("coating_stack"))
     keys = {name[len(PREFIX):] for name in data.files if name.startswith(PREFIX)}
-    if info is None and not keys:
+    if info is None and not keys and not stock:
         return None
     validate_header(info)
+    if stock or info["model"] == "coating_dye_inventory_v2":
+        stack = model.get("coating_stack") or {}
+        ids = [row["id"] for row in stack.get("layers", ()) if row["kind"] == "emulsion"]
+        initial = {key: (tuple(spec["density_rgb"]), spec["preloaded_equivalents_per_pixel_by_layer"])
+                   for key, spec in info["products"].items() if "preloaded_equivalents_per_pixel_by_layer" in spec}
+        if not stock or stock != initial or ids != info["layer_ids"]:
+            raise ValueError("Archived preloaded dyes do not match the material coating declaration")
     if keys != info["products"].keys():
         raise ValueError("Missing or undeclared bath dye arrays")
     return {key: data[PREFIX + key] for key in keys} if load else None

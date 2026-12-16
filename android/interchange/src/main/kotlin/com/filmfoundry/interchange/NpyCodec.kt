@@ -50,27 +50,9 @@ object NpyCodec {
         }
         when (value) {
             is NpyValue.Float32 -> {
-                output.write(header(if(value.storageBits==16) "<f2" else "<f4", value.array.shape))
-                if(value.storageBits==16) {
-                    for(v in value.array.values) {
-                        require(v.isFinite() && v in -65504f..65504f) { "Value exceeds finite FP16 storage" }
-                        scratch.putShort(binary16(v).toShort())
-                        if(!scratch.hasRemaining()) flushChunk()
-                    }
-                    if(scratch.position()!=0) flushChunk()
-                    return
-                }
-                val values=value.array.values;val floats=scratch.asFloatBuffer()
-                var offset=0
-                while(offset<values.size) {
-                    val n=minOf(floats.capacity(),values.size-offset)
-                    for(i in offset until offset+n) {
-                        val v=values[i]
-                        if(!(v>=-Float.MAX_VALUE && v<=Float.MAX_VALUE)) throw NpyException("array cannot contain NaN or Infinity.")
-                    }
-                    floats.clear();floats.put(values,offset,n)
-                    output.write(scratch.array(),0,n*4);offset+=n
-                }
+                output.write(floatHeader(value.array.shape,value.storageBits))
+                writeFloats(value,output,scratch)
+                return
             }
             is NpyValue.UnicodeScalar -> {
                 val text = value.text
@@ -153,7 +135,8 @@ object NpyCodec {
     /** Unretained numeric arrays receive exactly the same validation, using only chunk scratch. */
     internal fun readValue(input: InputStream, maxBytes: Long, retain: Boolean,
         numericSink: ((IntArray, Int, FloatArray, Int) -> Unit)? = null,
-        maxStringBytes: Long = MAX_BYTES,maxRetainedBytes: Long = MAX_BYTES): NpyValue? {
+        maxStringBytes: Long = MAX_BYTES,maxRetainedBytes: Long = MAX_BYTES,
+        requireFloat: Boolean = false): NpyValue? {
         val header=readHeader(input,maxBytes)
         val descr=header.descriptor;val shape=header.shape
         val available = maxBytes - header.headerBytes
@@ -191,6 +174,7 @@ object NpyCodec {
             return NpyValue.UnicodeScalar(result.toString())
         }
         val itemBytes = numericItemBytes(descr)
+        if (requireFloat && itemBytes == 1) throw NpyException("Expected floating-point samples.")
         if (shape.isEmpty()) throw NpyException("numeric NPY array must have a shape.")
         val count = shape.fold(1L) { acc, n ->
             if (n <= 0) throw NpyException("array dimensions must be positive.")
@@ -252,7 +236,7 @@ object NpyCodec {
         else -> throw NpyException("unsupported NPY dtype '$descriptor'.")
     }
 
-    private fun halfToFloat(bits: Int): Float {
+    internal fun halfToFloat(bits: Int): Float {
         val sign=(bits and 0x8000) shl 16
         val exponent=(bits ushr 10) and 31
         val fraction=bits and 1023
@@ -265,7 +249,31 @@ object NpyCodec {
         return Float.fromBits(sign or (expanded shl 23) or (fraction shl 13))
     }
 
-    internal fun floatHeader(shape: IntArray): ByteArray = header("<f4", shape)
+    internal fun floatHeader(shape: IntArray,bits: Int=32): ByteArray = header(if(bits==16) "<f2" else "<f4",shape)
+
+    internal fun writeFloats(value: NpyValue.Float32,output: OutputStream,scratch: ByteBuffer) {
+        scratch.clear()
+        if(value.storageBits==16) {
+            for(v in value.array.values) {
+                require(v.isFinite() && v in -65504f..65504f) { "Value exceeds finite FP16 storage" }
+                scratch.putShort(binary16(v).toShort())
+                if(!scratch.hasRemaining()) { output.write(scratch.array(),0,scratch.position()); scratch.clear() }
+            }
+            if(scratch.position()!=0) output.write(scratch.array(),0,scratch.position())
+            return
+        }
+        val values=value.array.values;val floats=scratch.asFloatBuffer()
+        var offset=0
+        while(offset<values.size) {
+            val n=minOf(floats.capacity(),values.size-offset)
+            for(i in offset until offset+n) {
+                val v=values[i]
+                if(!(v>=-Float.MAX_VALUE && v<=Float.MAX_VALUE)) throw NpyException("array cannot contain NaN or Infinity.")
+            }
+            floats.clear();floats.put(values,offset,n)
+            output.write(scratch.array(),0,n*4);offset+=n
+        }
+    }
 
     private fun header(descr: String, shape: IntArray): ByteArray {
         val shapeText = when (shape.size) { 0 -> "()"; 1 -> "(${shape[0]},)"; else -> shape.joinToString(prefix = "(", postfix = ")", separator = ", ") }

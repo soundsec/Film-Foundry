@@ -4,7 +4,7 @@
 
 Choose a stock and format before shooting. After sealing the roll, choose the baths that will form a negative or slide. The scan controls the final photograph.
 
-**Android 0.2.0 · Android 8.0+ · Chinese / English (community language packs) · Four themes**
+**Android 0.2.1 · Android 8.0+ · Chinese / English (community language packs) · Four themes**
 
 ![Workflow illustration: load, shoot, develop, scan, and keep](images/mobile-0.2.0/workflow.en.svg)
 
@@ -101,7 +101,7 @@ Export the rolls, film, and photos you want to keep before uninstalling or chang
 - **APK architectures**: Available as `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`, and `universal` packages, each installable standalone. Device validation currently focuses on **ARM64 phones**; there is no iOS version. [Build and architecture instructions](../android/README.md)
 - **Capture formats**: JPEG is standard. RAW supports uncompressed 8/16-bit Bayer DNG and interleaved 3-channel LinearRaw DNG; Ultra HDR requires Android 14+, a compatible sRGB base, and a real gain map. Compressed DNG and wide-gamut P3 are not fully supported, and scanned outputs remain SDR photographs.
 - **GPU acceleration**. Under *Compute & acceleration*, run the self-test to select eligible OpenGL ES 3.1 operations. The remaining stages use the CPU.
-- **Desktop interchange**. Desktop and phone share 16 everyday film stocks and five additional variants. Exchange latent images and developed film as NPZ files, and recipes as FFC2 codes.
+- **Desktop interchange**　The phone offers 17 everyday stocks and five variants, including Blue Phoenix (Phoenix II D55). Exchange latent images and developed film as NPZ files. Share recipes with FFS1 offline short codes or full FFC2 codes.
 
 ### Image notes
 

@@ -20,7 +20,7 @@ import kotlinx.coroutines.runBlocking
 /** Thin UI wrapper over the headless material-master session. */
 class MovieMasterActions(private val activity: ComponentActivity,column: LinearLayout,private val worker: Executor,
     private val sources: ()->List<MovieSource>,private val busy: (Boolean)->Unit,private val statusChanged: (String)->Unit,
-    private val available: ()->Boolean={true}) {
+    private val available: ()->Boolean={true}, private val exportOnly: Boolean = true) {
     private val taskOwner=Any()
     private val status: (String)->Unit={ message ->
         com.filmfoundry.app.session.ProcessingWork.progress(taskOwner,message)
@@ -41,7 +41,7 @@ class MovieMasterActions(private val activity: ComponentActivity,column: LinearL
     private val words = MobileLanguages.forContext(activity)
     private fun copy(zh: String,en: String)=words.text(zh,en)
     private val importMaster=activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri != null) job { control ->
+        if(!exportOnly && uri != null) job { control ->
             val target=File(library,UUID.randomUUID().toString())
             activity.contentResolver.openInputStream(uri)?.use { transport.import(it,target,control) }
                 ?: error("Cannot open master ZIP")
@@ -62,7 +62,7 @@ class MovieMasterActions(private val activity: ComponentActivity,column: LinearL
             }
         }
     }
-    init {
+    private fun addPreparationControls(column: LinearLayout) {
         column.addView(TextView(activity).apply { text=copy(
             "材料母带：逐帧NPZ保留完整时间轴，占用可能很大。冲洗另存结果，观察不改母带。声音留在采集源，不进入材料母带。",
             "Material masters: NPZ per frame, original timestamps, potentially large storage. Development creates a separate result; observation is read-only. Audio remains in the source.") })
@@ -91,7 +91,11 @@ class MovieMasterActions(private val activity: ComponentActivity,column: LinearL
             else importMaster.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))
         }
         column.addView(importZip)
-        browse.text=copy("材料母带库：冲洗／观察／导出","Master library: develop / observe / export")
+    }
+    init {
+        if (!exportOnly) addPreparationControls(column)
+        browse.text=if (exportOnly) copy("导出已有母带…","Export existing master…")
+            else copy("材料母带库：冲洗／观察／导出","Master library: develop / observe / export")
         browse.setOnClickListener {
             job { control ->
                 session.recover(library,control)
@@ -111,10 +115,15 @@ class MovieMasterActions(private val activity: ComponentActivity,column: LinearL
         cancel.setOnClickListener { cancelled.set(true);cancel.isEnabled=false }
         column.addView(cancel)
         preview.adjustViewBounds=true;preview.scaleType=ImageView.ScaleType.FIT_CENTER
-        column.addView(preview,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,(260*activity.resources.displayMetrics.density).toInt()))
+        if (!exportOnly) column.addView(preview,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,(260*activity.resources.displayMetrics.density).toInt()))
     }
     private fun readRecipe(): Map<String,Any?> = recipe.text.toString().trim().let { if(it.isEmpty()) emptyMap() else RecipeShareCodec.decode(it) }
     private fun chooseMaster(root: File,document: MovieMaterialMaster) {
+        if (exportOnly) {
+            export=root
+            exportMaster.launch(root.name+".material-master.zip")
+            return
+        }
         val form=document.stage == "exposed_latent"
         val actions=arrayOf(if(form) copy("冲洗为新光学母带","Develop new optical master") else copy("只读观察所选帧","Observe a frame"),copy("导出完整材料母带ZIP","Export complete material master ZIP"))
         AlertDialog.Builder(activity).setItems(actions) { _,which ->

@@ -3,6 +3,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from film_foundry.contracts.roll_coating import edge_hardness
+
 
 @lru_cache(maxsize=128)
 def _outline(kind, width, height, angle, vertices):
@@ -139,20 +141,48 @@ def _gaussian(x,y,row,pitch):
     return across*along
 
 
-def beam_weight(u,v,row,pitch):
+def _sharp(u, v, row, pitch, *, mask):
     from .roll_coating import shape_mask
-    beam = row.get("beam") or {}
-    mode = beam.get("profile","hard")
-    x,y = u-row["center_mm"][0],v-row["center_mm"][1]
-    if mode == "diffuse":
-        return _diffuse(x,y,row,pitch,beam["spread_mm"]).astype(np.float32)
-    if mode == "gaussian":
-        field = _gaussian(x,y,row,pitch)
-        if beam["aperture"]:
-            field *= shape_mask(u,v,row,pitch)
-        return field.astype(np.float32)
     width,height = row["size_mm"]
     angle = np.deg2rad(row["angle_deg"])
-    if pitch and abs(np.cos(angle))*width+abs(np.sin(angle))*height > pitch:
-        return repeated_aperture(x,y,row,pitch)
+    if not mask and pitch and abs(np.cos(angle))*width+abs(np.sin(angle))*height > pitch:
+        return repeated_aperture(u-row["center_mm"][0], v-row["center_mm"][1], row, pitch)
     return shape_mask(u,v,row,pitch)
+
+
+def aperture_weight(u, v, row, pitch, hardness, radius, *, mask=False):
+    """A single transmission mask is bounded. Repeated roll exposures add."""
+    if hardness == 1.:
+        return _sharp(u, v, row, pitch, mask=mask)
+    x, y = u-row["center_mm"][0], v-row["center_mm"][1]
+    field = np.asarray(_diffuse(x, y, row, pitch, radius))
+    if mask:
+        np.clip(field, 0., 1., out=field)
+    if hardness:
+        field *= 1.-hardness
+        field += hardness*_sharp(u, v, row, pitch, mask=mask)
+    return field.astype(np.float32)
+
+
+def beam_weight(u, v, row, pitch):
+    beam = row.get("beam") or {}
+    hardness = edge_hardness(beam)
+    radius = beam.get("spread_mm", 1.)
+    if beam.get("profile") != "gaussian":
+        return aperture_weight(u, v, row, pitch, hardness, radius)
+    x, y = u-row["center_mm"][0], v-row["center_mm"][1]
+    if beam["aperture"]:
+        field = _gaussian(x, y, row, pitch)
+        field *= aperture_weight(u, v, row, pitch, hardness, radius, mask=True)
+    elif hardness == 1.:
+        field = _gaussian(x, y, row, pitch)
+    else:
+        # Unmasked Gaussian: match the tent's per-axis variance r²/6 with
+        # a Gaussian diffuser. Broaden both FWHMs and conserve integrated dose.
+        size = np.asarray(row["size_mm"], np.float64)
+        wide = np.sqrt(size*size + (8.*np.log(2.)/6.)*radius**2)
+        field = _gaussian(x, y, dict(row, size_mm=wide), pitch)
+        field *= (1.-hardness)*np.prod(size/wide)
+        if hardness:
+            field += hardness*_gaussian(x, y, row, pitch)
+    return field.astype(np.float32)

@@ -224,7 +224,7 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
         row[key]=_control_value(spin);self.controls[key]=spin;self.display_values.pop(old,None);self.display_values[key]=row[key]
         self.form.labelForField(spin).setText(text(*LABELS[key]))
 
-    def add(self):
+    def add(self, *, bath=None):
         self.commit();kind=self.kind.currentData();row={'kind':kind,**{key:limits[0] for key,limits in EVENT_FIELDS[kind].items()}}
         if self.stages and kind in CONTACT_KINDS:
             row['bath'] = next((i for i, (_, action) in enumerate(self.stages, 1) if action in CONTACT_BATH_ACTIONS), 1)
@@ -242,6 +242,13 @@ class ProcessOperationsEditor(QtWidgets.QWidget):
             row.update(placement='automatic',contact_seed=randbelow(2147483647))
             if 'radius_mm' in row and kind not in ('backing_condition','backing_wash'):
                 row['radius_mm']=2.5
+        if bath is not None:
+            if kind in CONTACT_KINDS:
+                row['bath'] = bath
+            elif kind in ('fixer_contact', 'developer_inhibitor', 'backing_condition', 'backing_wash'):
+                row['before_bath'] = bath
+            else:
+                row['after_bath'] = bath
         self.rows.insert(index,row);self.refresh(index)
 
     def remove(self):

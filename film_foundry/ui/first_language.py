@@ -24,6 +24,12 @@ class LanguageDialog(QtWidgets.QDialog):
             self.languages.addItem(item)
         self.languages.setCurrentRow(codes.index(current_language()))
         self.confirm=QtWidgets.QPushButton('继续 / Continue')
+        def update_button():
+            code=self.languages.currentItem().data(QtCore.Qt.ItemDataRole.UserRole)
+            self.confirm.setText({'zh_CN':'继续 / Continue','en_US':'Continue','fr_FR':'Continuer',
+                                  'ja_JP':'続ける','de_DE':'Weiter'}.get(code,'Continue'))
+        self.languages.currentItemChanged.connect(update_button)
+        update_button()
         self.confirm.setDefault(True)
         self.confirm.clicked.connect(self.accept)
         self.languages.itemDoubleClicked.connect(self.accept)
@@ -32,7 +38,12 @@ class LanguageDialog(QtWidgets.QDialog):
         rows = sum(self.languages.sizeHintForRow(row) for row in range(min(len(codes), 6)))
         self.languages.setFixedHeight(rows + 2*self.languages.frameWidth())
         line=self.fontMetrics().lineSpacing()
-        self.resize(line*22,self.sizeHint().height())
+        # Use the widest actual label, including the translation marker, before laying out rows.
+        width=max(self.languages.sizeHintForColumn(0),max(
+            self.languages.fontMetrics().horizontalAdvance(self.languages.item(i).text())
+            for i in range(len(codes))))
+        limit=self.screen().availableGeometry().width()-2*line
+        self.resize(min(limit,max(line*22,width+5*line)),self.sizeHint().height())
 
 
 def initialize_language():

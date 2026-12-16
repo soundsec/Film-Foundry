@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument("--gpu-probe", action="store_true", help="Only record synthetic GPU/CPU numeric probes; no pipeline or UI")
     parser.add_argument("--hardware-self-test", action="store_true", help="Run the production synthetic hardware self-test; no media pipeline")
     parser.add_argument("--capture-ingest", action="store_true", help="Synthetic DNG/Ultra HDR file ingest and pipeline; never opens a camera")
-    parser.add_argument("--viewer-ui", action="store_true", help="Only synthetic viewer transition/cache and safe-area checks")
+    parser.add_argument("--viewer-ui", action="store_true", help="Synthetic YUV, relief and silver tilt plus viewer UI checks. No camera or motion sensors needed.")
     parser.add_argument("--spectral", action="store_true", help="Use matching 31-wavelength material/observer integration (requires --focused)")
     parser.add_argument("--capture-ui", action="store_true", help="Synthetic landscape imprint controls; never opens a camera")
     parser.add_argument("--scan-ui", action="store_true", help="Scan drawer, tool gestures, accessibility actions and comparison memory")

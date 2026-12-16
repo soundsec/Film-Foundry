@@ -31,6 +31,21 @@ def editable_bath_rows(config, program):
     return rows
 
 
+def remap_bath_events(events, sources):
+    """Map old 1-based source positions to a new order. None denotes a new bath."""
+    from copy import deepcopy
+    positions = {old: new for new, old in enumerate(sources, 1) if old is not None}
+    result = deepcopy(events)
+    for event in result:
+        for key in ('bath', 'before_bath', 'after_bath'):
+            bath = event.get(key)
+            if bath:  # after_bath=0 stays at the end of the entire program.
+                if bath not in positions:
+                    raise ValueError(f'Operation still attached to bath {bath}')
+                event[key] = positions[bath]
+    return result
+
+
 def swap_coating_stages(recipe, first, second):
     """Swap two 1-based source positions, retaining each stage's incident and bath settings."""
     sequence = list(recipe.coating_program['sequence'])

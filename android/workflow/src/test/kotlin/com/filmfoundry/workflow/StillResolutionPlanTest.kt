@@ -12,7 +12,9 @@ class StillResolutionPlanTest {
         assertFalse(StillResolutionPlan.isMaximum(1280 to 720,original,"135"))
         assertEquals(3264 to 2448,StillResolutionPlan.forLens(8000 to 6000,alternate,"135",true))
         assertEquals(1280 to 720,StillResolutionPlan.forLens(1280 to 720,alternate,"135",false))
-        assertEquals(1280 to 720,StillResolutionPlan.forLens(1600 to 900,alternate,"135",false))
+        assertThrows(IllegalArgumentException::class.java) {
+            StillResolutionPlan.forLens(1600 to 900,alternate,"135",false)
+        }
         assertEquals(8000 to 6000,StillResolutionPlan.forLens(3264 to 2448,original,"135",true))
         assertNull(StillResolutionPlan.forLens(null,alternate,"135",false))
     }

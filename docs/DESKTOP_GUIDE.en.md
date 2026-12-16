@@ -2,7 +2,7 @@
 
 [中文](DESKTOP_GUIDE.md) · [Technical reference](REFERENCE.en.md) · [Examples & recipes](SHOWCASE.en.md) · [Project home](../README.en.md)
 
-This guide covers desktop installation, the gallery and single-window workbench, presets, test strips and density probes, export and hardware compute, CLI batch processing, and material movie masters. See the [Technical Reference](REFERENCE.en.md) for the formation model and complete parameter dictionary, and [Examples & Recipes](SHOWCASE.en.md) for visual comparisons.
+This guide covers desktop installation, the gallery and single-window workbench, presets, test strips and density probes, export and hardware compute, CLI batch processing, film preparation and capture geometry. See the [Technical Reference](REFERENCE.en.md) for the formation model and complete parameter dictionary, and [Examples & Recipes](SHOWCASE.en.md) for visual comparisons.
 
 ## Table of Contents
 
@@ -14,7 +14,7 @@ This guide covers desktop installation, the gallery and single-window workbench,
 - [Scan Tone References](#scan-tones)
 - [Dimensions, Quality, Output, and Hardware Compute](#output)
 - [Command Line & Batch Processing](#cli) · [Python / IDE Scripts](#scripts) · [Standalone Editors](#editors)
-- [Video Frame-by-Frame and Material Masters](#video)
+- [Film preparation and workspace overrides](#preparation) · [Light paths, lamps and gain](#scan-light)
 
 ---
 
@@ -51,13 +51,15 @@ Download the portable package from GitHub Releases, extract the entire ZIP into 
 
 <a id="profile-backup"></a>
 
-## Personal data and backup (Windows 0.5.2)
+## Personal data and backup
 
-Open **Global settings → Personal data & backup**. The default profile is `%LOCALAPPDATA%\FilmFoundry\user_presets` and the default thumbnail cache is `%LOCALAPPDATA%\FilmFoundry\cache`. You can choose each folder independently. Save and restart to use the selected profile in the desktop app, standalone editors and CLI.
+Open **Global settings → Personal data & backup**. Settings and user presets default to `%LOCALAPPDATA%\FilmFoundry\user_presets`, and the thumbnail cache defaults to `%LOCALAPPDATA%\FilmFoundry\cache`. Each directory can be set independently. Save and restart to apply the selected profile across the desktop workbench, standalone editors, and CLI.
 
-- **Upgrade or change drives.** When upgrading from 0.5.1, select the `user_presets` folder beside the old executable. To move to another drive, choose **Copy current profile to another location…**, pick the destination, then save and restart.
-- **Back up or restore.** Choose **Back up current settings and presets…** to create an `.ffbackup` file. On another computer, choose **Restore backup into a new folder…**, select the parent folder, then save and restart. The backup includes presets, insect silhouettes, available masks and the gallery index. Back up original photos, work files and scans separately.
-- **Remove gallery paths.** Under **Global settings → Workspace & library → Manage remembered paths**, select source folders, recent work or the last import folder to remove. **Select unavailable paths** can help you find old entries. Deselect any temporarily disconnected drives you want to keep. Removing a reference preserves the files on disk.
+- **Upgrade or move drives**: When upgrading from 0.5.1, select the `user_presets` folder beside the previous executable to retain existing presets. To move to another drive, select **Copy current profile to another location…**, pick the destination, then save and restart.
+- **Backup and restore**: Select **Back up current settings and presets…** to export an `.ffbackup` archive. On another computer, select **Restore backup into a new folder…**, pick the parent folder, then save and restart. Backups include presets, insect silhouettes, resolvable masks, and the gallery index; original photos, work files, and outputs must be backed up separately.
+- **Gallery path cleanup**: Under **Global settings → Workspace & library → Manage remembered paths**, select source folders, recent work, or last import folders to remove. **Select unavailable paths** filters unreachable entries; deselect temporarily disconnected removable drives before confirming. Removing a reference leaves files on disk intact.
+
+---
 
 <a id="workbench"></a>
 
@@ -66,14 +68,11 @@ Open **Global settings → Personal data & backup**. The default profile is `%LO
 ### 1. Gallery entry, onboarding, and specialty workflows
 
 - **Start in the gallery**: Import individual files or register source folders (indexed in place without moving originals). Double-click any item for read-only high-resolution viewing, ratings, favorites, and related-artifact inspection; select one or more images and click **Choose material, create work…** to open a workspace. All workspaces and full editors switch inside one main window while preserving drafts.
-- **Add photos to the current work** with **Add photos…** above the preview. Select photos in the library, then click **Add to current work**. For other files, use **Import…**, then select them. Double-click a thumbnail to return to the large preview.
-- **Share a darkroom setup** via **Materials & presets → Save and share darkroom preset…**. Send the single `.ffroom` file. Select your own photos in the library, choose **Start from preset… → Import preset…**, compare presets on the same photo, then click **Create work with this preset**. Installed presets appear in the sidebar. Open a 0.5.0 film workspace to export its setup.
-- **Exposure optics** on the exposure page controls the halation threshold, strength and edge compensation, emulsion MTF and digital artifact suppression. Principle mode uses the stock’s optical parameters. Choose black-and-white negative mode under **Material & format**. Adjust random bath variation under **Development → Process controls**.
-
-When a numeric value can be repaired, review the field, original value and proposed default or limit. Choose **Use corrections and continue** to import the corrected copy, or cancel to keep your current work. Unknown fields and unsupported format versions block the entire import. If a named base preset is missing, install it locally and import again. Partial recipes may contain only the selected settings.
-
-**Compatibility**　Desktop photo work requires support for the saved process and its named base presets. Locate any external leak mask locally. To transfer the original photos as well, share the complete film work package.
-
+- **Append photos to the current work**: Click **Add photos…** above the large preview to return to the library, select photos, and click **Add to current work** (use **Import…** first for files outside the library). Double-click a thumbnail to switch the active preview.
+- **Darkroom presets (`.ffroom`)**: Export a complete film workflow via **Materials & presets → Save and share darkroom preset…** as a single `.ffroom` file. On the receiving side, select photos in the library, open **Start from preset… → Import preset…**, preview installed presets on the same image, and click **Create work with this preset**; local presets are listed in the left **Darkroom presets** sidebar. Open a 0.5.0 film workspace first to export its setup.
+  - **Import validation**: When numeric values can be repaired, the dialog lists each field, its original value, and the proposed default or range limit; select **Use corrections and continue** to accept or cancel to leave current work unchanged. Unknown fields and unsupported format versions reject the entire preset. Missing named base presets must be installed locally first; partial recipes may contain only selected settings.
+  - **Compatibility**: Darkroom presets apply to desktop photo jobs; both sides must support the referenced process and have the named base presets installed, and external leak masks must be selected by filename locally. To transfer original photos and progress together, share the full film work package directory.
+- **Exposure optics and process switches**: **Exposure optics** on the exposure page adjusts halation threshold, strength, edge compensation, emulsion MTF, and digital artifact suppression (Principle mode edits the stock's optical parameters directly). Black-and-white negative mode sits under **Material & format**, and random bath variation under **Development → Process controls**.
 - **First darkroom walkthrough**: On first launch, click **Start walkthrough** in the gallery to step through selection, exposure, development, scanning, and saving on a bundled sample photo. Confirmed parameter edits refresh the sample automatically (or click **Update sample**). Reopen anytime via **Tools → First Darkroom Workflow…**.
 - **Drag-and-drop & filters**: An empty gallery offers direct buttons for **Import photos… / Open negative or latent… / Electronic roll darkroom…**, or drop local photos, NPZ files, result records, or folders directly (folders index recursively in the background; open `.fffilm` / `.ffworkspace` directory bundles via *Open existing work…*). Detailed type, family, origin, and rating filters collapse under **Filters**, and batch actions appear once items are selected.
 - **Shared toolbar & contextual guide**: Work, File, Materials & presets, FFC2 share codes, and Tools sit on the left; **Settings** and **? Page guide** (`F1`) stay pinned on the right to summarize your source, editable stages, output settings, or completed steps with direct jump buttons.
@@ -84,11 +83,11 @@ When a numeric value can be repaired, review the field, original value and propo
 
 ### 2. Material chooser, three-scene A/B comparison, and favorites
 
-Click **Choose material, create work…** or **Current material → Change…** on the film page to pick a family and preset (spanning 17 daily film stocks and 32 presets across seven experimental material families; see the [Material, Development, and Scanner Catalog](#presets)), with search and filters for polarity, category (Color, B&W, Special), and origin. Selecting a film stock pairs its recommended development and scanner presets automatically, and the material editor's **Build material…** provides panchromatic, orthochromatic, and blue-sensitive B&W templates.
+Click **Choose material, create work…** or **Current material → Change…** on the film page. Choose a material family, then search by name or filter by polarity, category (Color, B&W, Special) and source. The [catalog](#presets) includes 17 everyday stocks shared with Android, the desktop Kodachrome-like series and 32 presets across seven experimental material families. Choosing a stock also selects its recommended process and scanner. In the material editor, **Build material…** offers panchromatic, orthochromatic and blue-sensitive B&W templates.
 
 - Open **Darkroom presets…** below the material families to create work with the selected photos. **Pin as A** and **Compare A/B…** sit beside the selected material preview. The 1024-colour chart has red and green at the top corners, blue and black at the bottom corners, and white in the centre.
-- **Reference previews & exposure inversion**: Compare presets on either the **24-colour chart**, **1024-colour gradient grid** or **first source photograph** (240 px long edge, fixed seed; the 24-colour chart uses the **94 bundled factory previews** for default combinations; the 1024-colour grid renders on demand). **Invert exposure** above the preview starts off; enabling it inverts RGB channels prior to material exposure—useful for contact-printing positive digital photos onto negative-working paper, cyanotype, or Pt/Pd—and carries into the created workspace. On peel-apart stocks, switch the preview among **receiver print**, **peeled donor**, and (for silver positive/negative pairs) **cleared negative**.
-- **Pinned A/B & three-scene view**: Select a stock and click **Pin as A**, then pick another and click **Compare A/B…** to render matched 640 px references (film defaults to neutral scan or neutral light table, with a toggle for **Recommended pairing**). Click **Three-scene view** to compare **portrait, landscape, and architecture** scenes simultaneously (each row accepts a custom photo), open any pair for synchronized zoom/pan/region inspection, and click **Select B** to return and apply.
+- **Reference previews & exposure inversion**: Compare presets on either the **24-colour chart**, **1024-colour gradient grid** or **first source photograph** (240 px long edge, fixed seed). If no matching preview is available, the workbench renders a thumbnail from the current recipe. **Invert exposure** above the preview starts off; enabling it inverts RGB channels prior to material exposure—useful for contact-printing positive digital photos onto negative-working paper, cyanotype, or Pt/Pd—and carries into the created workspace. On peel-apart stocks, switch the preview among **receiver print**, **peeled donor**, and (for silver positive/negative pairs) **cleared negative**.
+- **Pinned A/B & three-scene view**: Select a stock and click **Pin as A**, then pick another and click **Compare A/B…** to render matched 640 px references (the neutral view follows the medium and uses negative scanning, a light table or front reflection, with a toggle for **Recommended pairing**). Click **Three-scene view** to compare three photographs taken by the project team — **Red fruit and leaves**, **Eaves bell** and **City at night** (each row accepts a custom photo), open any pair for synchronized zoom/pan/region inspection, and click **Select B** to return and apply.
 - **Disk thumbnail cache**: Chooser and gallery thumbnails cache locally in SQLite (up to 128 MiB / 2048 entries, LRU eviction) across restarts. Clear anytime under **Settings → Cache & Info → Clear disk thumbnails** without touching originals, media, or saved work.
 - **Favorites & recent**: Filter choosers by **All / Favorites / Recent** (up to 512 favorites and 40 recent confirmations, stored by stable ID independent of UI language).
 
@@ -132,9 +131,7 @@ python -m film_foundry.app.cli separations scene.jpg --seed 19 --output Tricolou
 python -m film_foundry.app.cli separations red.darkroom_negative.npz green.darkroom_negative.npz blue.darkroom_negative.npz --red-offset 2 0 --output Registered
 ```
 
-> To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
-
-**Model scope**: The matched RED 125 recipe fits neutral RGB density to the published 135 C41 wedge ([manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf), 18% gray at ~0.50 D net red density, holding the final reading above $\log_{10} H \approx 3.86$), with estimated blue cross-sensitivity and grain. Lens filters use visible-light linear RGB transmittances and do not model vendor filter spectra, UV, or IR.
+> **Model scope**: The matched RED 125 recipe fits neutral RGB density to the published 135 C41 wedge ([manufacturer data, pp. 2–3](https://ilford.co.jp/photo/wp-content/uploads/2026/09/TDS_HARMAN_-RED125.pdf), 18% gray at ~0.50 D net red density, holding the final reading above $\log_{10} H \approx 3.86$), with estimated blue cross-sensitivity and grain. Lens filters use visible-light linear RGB transmittances and do not model vendor filter spectra, UV, or IR.
 
 <a id="coatings"></a>
 
@@ -150,8 +147,6 @@ New film workspaces start with the stock’s effective response. For stocks with
 
 The work recipe stores the two processing choices. The material stores the layer order and properties and can be edited while using effective records. [See the spectral and grain comparisons](SHOWCASE.en.md#coatings).
 
-To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
-
 **Model scope**
 
 RGB reconstruction estimates incident spectra. Built-in coating values are authored stock designs. Stocks with only whole-film calibration, including the RED 125 reference, use effective records. Mobile uses effective records; develop desktop layered latents on desktop.
@@ -162,11 +157,11 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
   - **Work**: Navigate workspaces (instant film, plates, and printing papers live under *Experimental materials*);
   - **File**: Save/open film workspaces and `.ffworkspace` material workspaces, plus crash recovery;
   - **Materials & Presets**: Preset Manager, full resource editors, and recipe sharing;
-  - **Tools**: Light table, video movie masters, density/exposure probe, full-scale local preview, shortcuts, and onboarding.
+  - **Tools**: Medium viewer, material scanning, density/exposure probe, full-scale local preview, shortcuts, and onboarding.
 - **Adaptive layout & memory**: Single- and dual-sidebar layouts keep extra space for the preview as windows widen. Splitter widths and histogram/viewing heights persist per layout and can be reset anytime via **Settings → Appearance & Layout → Reset window & panel layout**. Unfocused sliders, spinboxes, and closed combo boxes ignore scroll wheels to prevent accidental edits.
 - **Interface size**. Choose Standard or Large under **Global settings → Appearance & layout → Interface size**. The setting applies at the next launch. Text, common controls, and chart labels use shared desktop measurements, with Windows display scaling applied per monitor. Actual-pixel preview zoom has its own control.
 - **Control tiers & units**: Development offers **Common / Expected effect / By bath** tiers (each retaining its draft); scanning offers an independent **Show advanced controls** toggle (`F8` toggles the active tier on Develop or Scan). Numeric inputs display unit suffixes (`min`, `°C`, `EV`, `×`) inline with per-control reset buttons.
-- **Themes & language packs**: Choose Black & amber, Ivory, Slate, Silver, or custom colors and import community language packs under **Settings → Appearance & Layout** (see [Desktop Translation Guide](TRANSLATING.en.md)).
+- **Themes and languages**　Open **Settings → Appearance & Layout** to change the theme and language. Choose Chinese, English or one of the three AI translations in Japanese, French and German. The main workbench keeps your draft. Reopen any separate editors or material pages to use the new language. You can also [import a community translation](TRANSLATING.en.md).
 - **Experimental material workspaces**:
   - Loading a source before formation shows a **Source preview · Not exposed** badge. The single-row adaptive step bar underlines the inspected step and marks currently executable steps with **●**; clicking a step inspects parameters without executing.
   - **Peel-apart, integral instant, and daguerreotype** offer **Run standard steps with current parameters** before formation begins (built-in peel-apart stocks default to 180 s transfer), while optional clean-up, gilding, and accident actions live under **Optional interventions**.
@@ -217,7 +212,17 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
 - **Experimental material test strips**: New sheets preview along standard steps at the chosen long edge; already-formed sheets keep their formation dimensions and test only the active executable step or viewing controls (viewing-only sweeps reuse one formed preview state).
 - **Full-scale local preview**: Available from Film **Tools**, Material **Quick setup**, or the side-by-side test-strip window. Computes the recipe at your formal output dimensions (preserving spatial neighborhoods and whole-frame scan statistics), crops the selected region, and displays it at `100%` physical pixels to judge grain and halation (caches up to 32 MiB for quick re-cropping).
 - **Material process checkpoints**: Under **Quick setup → Process Checkpoints…**, review completed steps, **Branch from selected step** into a new tab (replaying earlier steps from recorded seeds and parameters), or save the current full-precision state to a `.ffworkspace` directory.
-- **Electronic roll cheat peek**: Sealed, undeveloped rolls do not use test strips; instead, **Development Recipe… → Cheat Peek…** renders a 640 px modal preview of the first exposed frame using your uncommitted bath draft and discards the image immediately on close.
+
+#### Process blocks and node previews
+
+- **Views and canvas**: The film bath editor shares one draft and active bath selection across **List**, **Vertical blocks**, and **Workbench**. Drag empty canvas space to pan and scroll to zoom around the pointer; click **Fit** to frame the entire sequence or click the percentage readout to return to `100%`. Selecting a node displays its parameters below; **Panel left** switches the inspector side and the divider resizes it. Standard sequences and shared chemistry reside under **Process and shared conditions**.
+- **Layout and reordering**: Dragging a node body changes canvas position only; **Arrange** aligns nodes in a single row by process order. Under **Custom steps**, reorder baths by dragging the top-right grip onto a target bath or using `Alt + ← / →` (in **Vertical blocks**, drag the block directly or use `Alt + ↑ / ↓`). **Add bath** inserts or duplicates a bath; **Attach operation** adds contact, washing, and related operations, which move with their bath when reordered and stay on the original bath when duplicated.
+- **Wire probes and node preview**: In **Workbench** or **Vertical blocks**, click the outgoing wire of any bath (including the final bath) and click the eye icon at the probe tip to inspect the reaction state after that bath. Click another wire to move the probe, or click empty space / press `Esc` to dismiss; selecting a bath and clicking **Preview node** opens the same view. The left menu switches between the initial latent image and each bath endpoint; the right menu switches between RGB composite density and individual chemical pools (brighter pixels indicate larger quantities; select **Metallic silver** across development and bleach nodes to inspect bleaching).
+- **Branching from steps and baths**:
+  - Under **Quick setup → Process checkpoints…**, enable **Workbench**, select a completed step, and click **New branch** to open an independent tab stopped at that step while keeping fixing and washing intact on the original tab.
+  - Under **Film reaction stages**, enable **Workbench**, select a reaction inside an editable subsequent bath, and click **Branch bath…** to alter that bath's conditions and save a separate checkpoint without modifying the original archive. When a bath contains multiple reactions, edits apply to the bath as a whole.
+- **Roll arrangement and frame re-exposure**: **Roll darkroom → Process editor…** opens in **Workbench**. Before developing a sealed roll, select an exposed frame and click **Preview whole frame…** for a 640 px forecast. After development, select a frame and click **Re-expose frame** to project the optical master onto film, paper, or another material. **Projection scale** ranges from `1×` to `16×` (`2×` maps the central half of width and height across the receiver); framing can be inspected in **Dodge / burn…**.
+- **Preview and model scope**: Node coordinates and zoom persist only for the current editing session. Node previews compute from the active photo, latent, or built-in chart up to 480 px on the long edge; the density view uses fixed white illumination. Previews neither commit drafts nor advance rolls and are discarded on close. Projection scale adjusts the centered crop only; receiver exposure is set by EV and time without modeling magnification-dependent lens light loss.
 
 ### 11. Running tasks and completion
 
@@ -229,12 +234,6 @@ RGB reconstruction estimates incident spectra. Built-in coating values are autho
 <a id="preset-sharing"></a>
 
 ## Saving Work, Automatic Recovery, and Preset Sharing
-
-In **Share presets**, select entries and choose **Copy offline short code**. A complete code of up to 400 characters copies directly. For longer recipes, choose Film, Process or Scan and copy one stage at a time. The recipient can paste any stage into **Enter share code** and save or apply it independently. Film includes selected exposure and rebate settings. Process includes selected bath solutions. If a single stage exceeds 400 characters, save that stage as an `.ffc2` file.
-
-`share-config shorten file.ffc2` prints the full short code or lists the stage lengths. Use `--stage develop` to get the process code, or add `--save-ffc2 process.ffc2` to save that stage. Use `film` or `scanner` for the other stages. Run `share-config expand CODE` to recover the FFC2 carried by that code.
-
-**Compatibility**　Both clients need FFS1 support. Send the full FFC2 to older clients. Copy the characters verbatim and preserve their original forms.
 
 ### Manual saves, crash recovery, and fault logs
 
@@ -249,8 +248,14 @@ Choose **FFC2 share codes** at the top of the library or workbench to enter a co
 
 Under **Materials & presets → Preset library**, you can search and filter materials, bath solutions, development processes, scanners, and exposure/edge presets. You can also edit a copy of a built-in preset.
 
-- **Share current / Share selected.** Generate a multi-item **FFC2 collection** or a legacy single-item-per-category code for older Android builds and the CLI. Current Android development builds accept collections in Settings. Coating stacks travel with materials, and `FFPL2:` plates can also be exchanged independently. [Phone workflow and execution scope](MOBILE_GUIDE.en.md#baths-and-recipes)
+- **Share current / Share selected**: Supports multiple presets of the same type. For older Android builds, enable **Legacy single recipe**, select one item per category, and save an `.ffc2` file. Materials carry their complete coating stack; standalone edge layouts use `FFPL2:`. [Phone workflow and execution scope](MOBILE_GUIDE.en.md#baths-and-recipes)
 - **Selective import**: Independently check **Keep in my presets** and **Apply to current work** per item (default Keep only; duplicates auto-number; frozen stages allow Keep only). Processes embed their bath solutions and do not rely on matching local filenames.
+
+#### Offline short codes and recipe files (FFS2 / FFS1 / FFC2)
+
+- **GUI**: Select entries in **Share presets** and click **Copy code**. When the short code exceeds 400 characters, copying is disabled and **Save share file** stores the entire selection in a single `.ffc2` file; special stocks must be selected together with their paired processes.
+- **CLI**: Run `share-config encode recipe.json` to emit a code, `share-config shorten file.ffc2` to shorten an existing recipe (pass `--stage film|develop|scanner` for a single stage), or `share-config expand CODE` to restore `FFC2`. All three commands cap text output at 400 characters and accept `--save-ffc2 path.ffc2` to write the complete selection to disk.
+- **Encoding and compatibility**: `FFS2:` uses ASCII letters, digits, hyphens, and underscores; historical long codes and `FFS1:` codes with Chinese characters remain readable. Send a complete `.ffc2` file when the recipient lacks a matching baseline.
 
 <a id="preset-screens"></a>
 
@@ -269,17 +274,26 @@ Under **Materials & presets → Preset library**, you can search and filter mate
 
 ## Material, Development, and Scanner Catalog
 
-### Trying the Kodachrome-like stocks and tracking lots
+### Kodachrome-like stocks, storage lots, and silver deposition
 
-Select a Kodachrome-like stock to see its recommended EI and process. To compare 25, 64 and 200, use the same photo, expose at each stock’s recommended EI, develop with its recommended process and use the same neutral scan for all three. To compare baths, expose once and develop the saved latent image with each recipe.
+- **Kodachrome-like family**: Desktop includes 11 Kodachrome-like slide stocks; 10 appear by default and enabling **More film variants** reveals the 64 remjet stock. Selecting a stock displays its recommended exposure index (EI) and process. Comparing 25, 64, and 200 uses one source photo exposed at each stock's recommended EI with its recommended process and one shared neutral scan; comparing baths reuses one saved latent image while varying only the process recipe. The family models historical mechanisms, and commercial product-specific color and density responses await independent calibration.
+- **Storage lots**: Record starting dates, storage conditions, and intervals for materials or solutions in the storage lots dialog. Splitting a bottle creates a child lot to track each bottle separately; reopening saved work resumes from the last recorded interval.
+- **Silver-deposition supply**: To configure silver deposition in older accident recipes, set **Plating bath silver (mg/L)** and **Reducing equivalents (mmol/L)** in the process editor. Legacy exhausted monobath and kelp light-leak files retain their original deposition strength; selecting the corresponding preset from the current catalog loads its supply parameters as well.
 
-In the storage lots dialog, record the starting date, storage conditions and interval for the material or solution. When splitting a bottle, create a child lot and record each bottle’s subsequent history separately. Reopen the saved work to continue from the last recorded interval.
+### New materials in Windows 0.5.3
 
-To continue experimenting with silver deposition in an older recipe, set Plating bath silver (mg/L) and Reducing equivalents (mmol/L) in the process editor. An old exhausted monobath or kelp light-leak recipe retains its deposition setting. Selecting the corresponding preset from the new catalog also loads its supply parameters.
+To compare the two black-and-white stocks, use [Red fruit and leaves](images/fruit-and-leaves.jpg) with the recommended processes. Keep the exposure compensation and neutral B&W scan settings the same.
 
-**Model scope**　The family models mechanisms described for the historical stocks and processes. Product-specific color and density responses await independent calibration.
+| Material | Recommended process | Usage |
+| --- | --- | --- |
+| Kodak TRI-X 400 | D-76 stock | Panchromatic film. Compare the gray levels of the fruit and leaves. |
+| FOMA Ortho 400 | Microphen stock | Orthochromatic film. Red objects generally appear darker in the positive scan. |
+| Silver Stripe 135 | Standard B&W negative | Open Film preparation, change the stripe spacing and expose the image again. |
+| Ilfochrome Classic | P30 silver dye bleach | Choose the stock from the paper tab. Print from a developed slide by transmitted light, then view the paper with the neutral reflection scan. |
 
-Desktop and mobile share **17 everyday film stocks**. The desktop workbench also offers **5 daily development programs**, **5 daily scanner presets**, and **32 presets** across seven non-film material families. Enable **Show more film variants / style variants / bath recipes** for all 22 regular film stocks, scanner-channel compensation, and specialty baths; user presets and the current selection remain visible.
+### Shared film stocks and desktop presets
+
+The table below lists the **17 everyday stocks** shared by Windows 0.5.3 and Android 0.2.2. In addition to the slide stocks above, the desktop app offers **32 presets** across seven non-film material families and **six standard scanner presets**. Enable **More film variants**, **Show more style variants** or **Show more bath recipes** to explore more options.
 
 | Film category | Daily stocks (17) |
 | --- | --- |
@@ -305,7 +319,9 @@ Desktop and mobile share **17 everyday film stocks**. The desktop workbench also
 | Development catalog | Included processes |
 | --- | --- |
 | Daily five | Color negative, B&W negative, Color reversal, B&W reversal, Experimental negative reversal with mask bleach |
+| Seven Kodachrome-like processes | 1935 controlled bleach, 1938 selective re-exposure, K-11, K-12, K-14, K-14 with ferricyanide bleach, K-14M |
 | Extended baths | Fine grain, Compensating, High acutance (enables first-dev adjacency), B&W push, Clean monobath, Exhausted silver-retaining monobath |
+| New material processes | D-76 stock, Microphen stock, P30 silver dye bleach |
 | Diagnostic / accident | Retained as explicit files outside the daily list |
 
 | Scanner / interpreter | Typical use |
@@ -315,6 +331,7 @@ Desktop and mobile share **17 everyday film stocks**. The desktop workbench also
 | Negative · Color · Channel Compensation (more style variants) | Explicit scanner-side blue/green compensation |
 | Negative · B&W · Neutral Scan | Monochrome negative interpretation |
 | Positive · Neutral Light Table | Standard slide viewing baseline |
+| Paper · Neutral Reflection Scan | View a positive print on a white support |
 | Chrome Vivid | Higher saturation and contrast |
 
 **Reference Soft** and **Reference Deep** in the tone editor replace only the output tone curve on any scanner preset. On mobile, choose **Standard · match this film** on a sealed roll to run its native process (the standalone recipe editor also offers fixed programs across rolls); processes that bleach away silver on a dye-free B&W roll are grouped under **No image on this roll** for base-inspection experiments.
@@ -337,6 +354,10 @@ Split presets into three clean subdirectories (`film_foundry/presets/film/`, `de
 - **`film/high_contrast_push`**: Punchy, coarser-grained base stock (actual process pushing still belongs to `push_stops`, time, and temperature in development).
 
 ### Representative scanner presets
+
+Transparent film supports transmission and backed reflection. Opaque prints use reflected light.
+
+- **`scanner/paper_reflection_scan`** uses reflected white light and preserves the positive image on paper.
 
 - **`scanner/neutral_scan`**: Moderate `luma` normalization (scales RGB equally without auto white balance); ideal for scan-only baselines.
 - **`scanner/color_restored_scan`**: Enables bounded scanner-side blue/green compensation (`0.35`) without inverting material dye matrices.
@@ -587,21 +608,38 @@ User presets live in the configured profile folder and take precedence over buil
 
 ---
 
-<a id="video"></a>
+<a id="preparation"></a>
 
-## Video Frame-by-Frame and Material Masters
+## Film preparation and workspace overrides
 
-Finite still rolls remain the primary workflow; as an optional tool, existing videos can be unpacked frame by frame into a **material movie master** that stores per-frame latents or developed media along the original timeline (no NLE editing, audio mixing, or video encoding—audio stays in the original source).
+Open **Materials & presets → Film preparation** to load a preparation preset or configure the three editors below. The processed preview uses the active material and process; on transparent stock, enable **Direct transmission** to inspect the base directly.
 
-- **Desktop**: Open the video/master tool under **Tools** to import videos using your active material/process/curve/compute settings, save new developed masters without altering original latents, preview individual frames, or export ZIP interchange packages.
-- **CLI** (requires optional `video` extra):
+| Editor | Scope and behavior |
+| --- | --- |
+| Coating, print & pre-exposure | Defines regions left as uncoated clear base, base-printed ink, or pre-exposure to compare post-development color and density. Uncoated regions retain the support; physical perforations pass through the support. |
+| Picture imprint & date | Provides laser and date styles with adjustable position, exposure, spot size, and halo. Operates independently even when film rebates are disabled. |
+| Edge lettering & perforations | Starts from 135 or 120 templates with independent margin, perforation, and image-intrusion controls on each side (allowing one solid edge and one intruding perforated edge), plus frame numbers, aperture, shutter speed, focal length, ISO, or custom film dimensions. |
 
-```bash
-python -m pip install -e ".[video]"
-film-foundry movie-expose input.mp4 latent-master --seed-strategy fixed --seed 42
-film-foundry movie-develop latent-master optical-master --seed-strategy fixed --seed 42
-film-foundry movie-observe optical-master frame.png --frame 1
-film-foundry movie-export optical-master optical-master.zip
-```
+- **Barcodes and transport marks**: A centre-number layout places frame numbers between barcode runs. With a barcode selected, enabling millimetre layout sets the narrowest module width and target length (for example, at `0.270 mm`, increasing length from `8.10 mm` to `15.12 mm` increases the count from 30 to 56 modules); expand the bounding box to fit the requested length, as numeric codes fit only in complete copies including both quiet zones. Transport controls set perforation wear, light leaks, and exposed-lettering glow independently.
+- **Workspace overrides and saving**: **Apply** updates the active workspace. Individual sections (such as the current roll's imprint date) can be overridden after loading a preset and reset individually with the section reset arrow, or reset together via **Restore preset**; **Save preset as** saves all three sections. Previously exposed latents and developed media retain the settings active at exposure.
 
-- **Current limits & cross-platform interchange**: Accepts SDR, single-video-track, square-pixel inputs (wide gamut not yet supported). Frame-by-frame media can use substantial disk space and require a new output directory (interrupted temporary files are cleaned up automatically). Desktop ZIP exports can be imported directly into the mobile master library for redevelopment or viewing; mobile ZIP exports can be extracted and opened via their manifest on desktop.
+### Files and versions
+
+Preparation JSON files (`film_preparation_v1`) open via **Film preparation → Load preset**; CLI `--preset` and API `config_path` expect a complete darkroom configuration. These preparation and capture-geometry controls apply to Windows 0.5.3. Android 0.2.1 supports only the earlier edge format; Android 0.2.2 reads developed media with new edges and preserves or forwards updated recipes. Layouts the mobile engine cannot form must be prepared on desktop, switched to a supported mobile layout, or disabled on mobile.
+
+<a id="scan-light"></a>
+
+## Choosing a light path and setting scanner gain
+
+1. **Light path**: Open a developed medium and choose **Match medium**, **Transmission**, or **Reflection** under viewing controls. Transparent negatives and slides support both paths; opaque materials lock to reflection. Select the light path before choosing image interpretation.
+2. **Base illumination**: Set backlight intensity and colour temperature for transmission, or front illumination for reflection. **Directional** sets incident and viewing angles independently relative to the surface normal (`0°`); **Uniform diffuse** provides even illumination for flat prints.
+3. **Free placement**: Select **Free placement · advanced** to place point lights, strip lights, or projected beams and adjust strip orientation, edge hardness, and diffusion. Reusing the pre-exposure layout illuminates the developed medium without re-exposing it.
+4. **Film optics and relief**:
+   - **Effective path and parallel slab**: **Effective path** serves routine viewing; **Slab · multiple reflections** adds transmission cone half-angle and backing reflectance controls. Different light paths can be compared on the same developed master without redeveloping.
+   - **Fast reflection lookup**: During light placement, **Slab · fast reflection** with **Emulsion reflection and relief** computes backing feedback and diffuse angular integrals by density lookup while evaluating surface detail and lamp geometry at native resolution; switch back to **Slab · multiple reflections** for final comparison. Both slab modes share the same transmission calculation.
+   - **Emulsion relief and dry-layer geometry**: Ordinary negatives default to weak relief. To alter film surface parameters prior to exposure, open **Material → Emulsion relief and drying** in the material editor and enable custom retention, gelatin thickness, base roughness, and drying time constant. To archive computed dry-layer geometry for reflection relief, enable **Archive thickness and roughness** and set drying time before development (adding 8 bytes per pixel); on already developed film, the height scale modifies observation only.
+5. **Scanner gain and fixed endpoints**: After setting illumination, adjust **Scanner gain (EV)** while monitoring dense regions and highlights. To apply uniform black/white points across a roll, refresh the preview and select **Lock this frame** to store luminance or per-channel RGB endpoints; select **Auto per frame** to resume per-frame measurement.
+
+### Measurement limits
+
+Nominal base balance may be used for negative inversion. Net density measurements require capturing a same-exposure blank and sample under identical light and gain using linear readings before the device curve. Retain the accompanying JSON alongside scanner RAW TIFF outputs to distinguish linear values from device-encoded data; response plateaus and clipping discard per-pixel information. Parallel-slab and relief options are optional optical models whose results depend on refractive-index, surface, and lighting parameters.

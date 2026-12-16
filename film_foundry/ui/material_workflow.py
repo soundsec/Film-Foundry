@@ -3,7 +3,8 @@
 No material defaults, recipes or stage authority live here. Operations remain
 enabled by MaterialLabSession; moving a widget never changes its value.
 """
-from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets, literal_caption
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 
 
@@ -85,8 +86,9 @@ class MaterialWorkflow:
         # Material definitions have their own short, material-specific sections.
         owner.material_group = QtWidgets.QGroupBox(text('材料', 'Material'))
         material_layout = QtWidgets.QVBoxLayout(owner.material_group)
+        material_layout.addWidget(owner.material_controls["artwork"])
         owner.material_sections = QtWidgets.QToolBox();material_layout.addWidget(owner.material_sections)
-        used = set()
+        used = {"artwork"}
         sections=list(MATERIAL_SECTIONS[owner.kind])
         if owner.kind in ('peel','integral'):
             from film_foundry.core.transfer_inventory import DYE_CHANNEL_LIMITS
@@ -107,7 +109,7 @@ class MaterialWorkflow:
                 owner.dye_compare = QtWidgets.QPushButton(text('同图试调…', 'Compare adjustments…'))
                 owner.dye_compare.clicked.connect(owner.compare_dye_channels)
                 form.addRow(owner.dye_compare)
-            owner.material_sections.addItem(page, text(zh, en))
+            owner.material_sections.addItem(page, literal_caption(text(zh, en)))
         remaining = set(owner.material_controls) - used
         if remaining:
             page, form = form_page()
@@ -120,7 +122,7 @@ class MaterialWorkflow:
         owner.process_group = QtWidgets.QGroupBox(text('处理步骤', 'Processing'))
         process_layout = QtWidgets.QVBoxLayout(owner.process_group)
         self.choice = QtWidgets.QComboBox();process_layout.addWidget(self.choice)
-        self.action_scope = QtWidgets.QLabel();self.action_scope.setWordWrap(True)
+        self.action_scope = StatusLabel()
         self.action_scope.setObjectName('sectionNote');process_layout.addWidget(self.action_scope)
         from film_foundry.ui.current_page_stack import CurrentPageStack
         self.pages = CurrentPageStack();process_layout.addWidget(self.pages)
@@ -152,7 +154,7 @@ class MaterialWorkflow:
         owner.standard_button.setToolTip(text('仅用于尚未开始的片张。按主干顺序使用各步当前参数，不自动清理负片、镀金或施加事故；处理不足时保留真实阶段，可继续单步操作。',
             'For a fresh source. Uses current controls in the reference sequence, excluding negative clearing, gilding and accidents. Incomplete processing retains its actual stage for further steps.'))
         start.addWidget(owner.standard_button)
-        self.progress_note=QtWidgets.QLabel();self.progress_note.setWordWrap(True);self.progress_note.setObjectName('sectionNote')
+        self.progress_note=StatusLabel();self.progress_note.setObjectName('sectionNote')
         start.addWidget(self.progress_note,1)
         bar=QtWidgets.QHBoxLayout();flow_layout.addLayout(bar)
         from film_foundry.ui.stage_button import StageButton,StageStrip
@@ -217,7 +219,7 @@ class MaterialWorkflow:
                 ('铺展与接触','Spread & contact',[w.direction,*[w.process_controls[key] for key in ('coverage','contact','spread_seconds','roller_streaks','edge_loss')]]),
                 ('药剂与瑕疵','Reagent & defects',[w.process_controls['reagent_load'],w.shortage_enabled,w.shortage_strength,*[w.defect_controls[key] for key in ('reagent_decay','contact_defects','reagent_leak','spread_unevenness')]]),
                 ('显影环境','Development environment',[w.process_controls['temperature_c'],*[w.defect_controls[key] for key in ('shield_seconds','light_protection','ambient_light','solar_warming') if key in w.defect_controls]])):
-                page,form=form_page();sections.addItem(page,text(zh,en))
+                page,form=form_page();sections.addItem(page,literal_caption(text(zh,en)))
                 for control in controls:move_row(control,form)
                 if en=='Spread & contact':self.spread_form=form
             self.spread_sections=sections

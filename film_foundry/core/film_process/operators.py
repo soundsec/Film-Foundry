@@ -24,13 +24,16 @@ from .program_model import (
     FilmProcessStep, FilmProcessStepReport,
 )
 from .execution import apply_process_program  # Historical public import.
-from .bath_dyes import product_density, couple_from_bath, remove_dyes
+from .bath_dyes import product_density, remove_dyes
+from .dye_bleach import apply_silver_dye_bleach, remove_image_dyes
+from .shared_coupling import apply_bath_coupling
 
 
 _CONVERSION_ATTRIBUTE = {
     "develop_color": "silver_development", "develop_silver": "silver_development",
     "bleach_silver": "silver_bleach", "remove_silver": "silver_removal",
     "fix_halide": "halide_fixing",
+    "silver_dye_bleach": "silver_dye_bleach",
 }
 
 
@@ -49,6 +52,12 @@ def _pair_response(compatibility, step, layers):
         return compatibility, step, None
     record = resolve_response(compatibility.reaction_profile, action, step.reagent)
     if step.bath_coupler is not None:
+        shared = step.bath_coupler.coupling_model == "shared_inventory_v1"
+        native_absent = ((compatibility.reaction_profile or {}).get("composition", {})
+                         .get("incorporated_couplers") == "absent")
+        if shared and not native_absent and (record["factors"].get("dye_yield_factor", 1.) != 1.
+                       or any(v != 1. for v in record["factors"].get("dye_yield_by_record", {}).values())):
+            raise ValueError("Equal-reactivity shared coupling cannot apply a separate incorporated dye yield")
         # The stock's dye-yield evidence describes its incorporated couplers.
         # Silver conversion still follows the material/developer relationship.
         for group in ("factors", "origins", "sources", "analogues"):
@@ -57,6 +66,9 @@ def _pair_response(compatibility, step, layers):
                                  if k not in ("dye_yield_factor", "dye_yield_by_record")}
         record["pools"] = ["halide", "metallic_silver", "bath_coupler", "bath_dye"]
         record["coupler_source"] = "working_bath"
+        if shared:
+            record["pools"].extend(("coupler", "dye"))
+            record["coupler_source"] = "working_bath_and_stock"
     factors = record["factors"]
     updates = {}
     if factors.get("conversion_factor", 1.0) != 1.0:
@@ -370,6 +382,7 @@ def provisional_formed_dye_for_program(
 
     state = latent_state if consume_private_state else latent_state.copy()
     state.validate()
+    after_external_bath = False
     for index,step in enumerate(program.steps):
         resolver=getattr(local_development_rate,'contact_for_step',None)
         contact=resolver(index,step) if callable(resolver) else None
@@ -383,7 +396,23 @@ def provisional_formed_dye_for_program(
                 material=material,
             )
             continue
+        shared = step.bath_coupler is not None and step.bath_coupler.coupling_model == "shared_inventory_v1"
+        if state.coupler is not None and (shared or (after_external_bath and step.bath_coupler is None)):
+            before = state.coupler.copy()
+            _apply_step(state, step, compatibility, local_development_rate=local_development_rate,
+                        bath_contact=contact, material=material)
+            return before - state.coupler, step
         if step.bath_coupler is not None:
+            if state.coupler is not None and any(
+                later.action == FilmProcessAction.DEVELOP_COLOR
+                and (later.bath_coupler is None or later.bath_coupler.coupling_model == "shared_inventory_v1")
+                for later in program.steps[index + 1:]
+            ):
+                # The external-only bath can consume silver before a later bath releases stock DIR.
+                _apply_step(state, step, compatibility, local_development_rate=local_development_rate,
+                            bath_contact=contact, material=material)
+                after_external_bath = True
+                continue
             # The DIR estimator reads coupling by the stock's incorporated
             # couplers. Dye supplied by an external bath has its own inventory.
             return np.zeros_like(state.halide), step
@@ -497,7 +526,7 @@ def _develop(
     if not color:
         return reacted
     if step.bath_coupler is not None:
-        couple_from_bath(state, delta_silver, step, compatibility, pool_changes)
+        apply_bath_coupling(state, delta_silver, step, compatibility, pool_changes)
         return reacted
     if state.coupler is None and state.dye is None:
         return reacted
@@ -614,7 +643,7 @@ def _develop_with_history(state, step, compatibility, color, local_development_r
     add_product(state, 'silver', converted, fog, response)
     reacted = float(np.sum(converted, dtype=np.float64))
     if color and step.bath_coupler is not None:
-        couple_from_bath(state, converted, step, compatibility, pool_changes)
+        apply_bath_coupling(state, converted, step, compatibility, pool_changes, fog=fog)
         return reacted
     if color and (state.coupler is not None or state.dye is not None):
         if state.coupler is None or state.dye is None:
@@ -665,12 +694,13 @@ def _apply_step(
         if step.bath_coupler is None:
             return develop_contact(state, material, step.silver_contact, pool_changes,
                                    temperature=temperature, nucleator_dose=step.nucleator_dose)
-        if compatibility.dye_coupling != 1. or (state.coupler is not None and np.any(state.coupler)):
-            raise ValueError("Explicit chromogenic contact requires external-only coupling in reaction equivalents")
+        if compatibility.dye_coupling != 1. or (step.bath_coupler.coupling_model == "external_only"
+                                                and state.coupler is not None and np.any(state.coupler)):
+            raise ValueError("Explicit chromogenic contact requires unit yield and a coupling model for the available stock")
         oxidation = np.zeros_like(state.halide, dtype=np.float64)
         gained = develop_contact(state, material, step.silver_contact, pool_changes, color_oxidation=oxidation,
                                  temperature=temperature, nucleator_dose=step.nucleator_dose)
-        couple_from_bath(state, oxidation, step, compatibility, pool_changes, oxidation_balance=True)
+        apply_bath_coupling(state, oxidation, step, compatibility, pool_changes, oxidation_balance=True)
         return gained
     if step.wet_path is not None:
         from .wet_exposure import expose_wet_state
@@ -728,7 +758,7 @@ def _apply_primary_step(
         if not callable(resolver):raise ValueError('Emulsion removal requires an ordered timeline provider')
         from film_foundry.core.film_process.emulsion import remove_emulsion
         target=resolver(step)
-        if getattr(local_development_rate,'has_shear',False):
+        if getattr(local_development_rate,'relative_wear',getattr(local_development_rate,'has_shear',False)):
             target=target*(1. if state.emulsion_coverage is None else state.emulsion_coverage)
         return remove_emulsion(state,target)
     if action == FilmProcessAction.DEVELOP_SILVER:
@@ -803,7 +833,7 @@ def _apply_primary_step(
             state.conditioned_silver *= 1. - rate
         retain_product(state, "silver", 1. - rate)
         retain_product(state, "dye", 1. - rate)
-        destroyed = _remove_image_dyes(state, rate)
+        destroyed = remove_image_dyes(state, rate)
         totals = regenerated.sum(axis=(0, 1), dtype=np.float64)
         amount = float(totals.sum())
         if pool_changes is not None:
@@ -954,6 +984,10 @@ def _apply_primary_step(
         removed = state.metallic_silver * rate
         state.metallic_silver -= removed
         return float(np.sum(removed, dtype=np.float64))
+    if action == FilmProcessAction.SILVER_DYE_BLEACH:
+        rate = _rate_field(state, step, compatibility.silver_dye_bleach, compatibility)
+        return apply_silver_dye_bleach(state, step, rate, compatibility.silver_dye_bleach,
+                                      bath_contact, pool_changes)
     if action == FilmProcessAction.DESTROY_DYE:
         if state.dye is None and not state.bath_dyes:
             return 0.0
@@ -972,12 +1006,12 @@ def _apply_primary_step(
             # External dye attack is independent of the original process's
             # cross-process layer balance; it acts only on surviving dye.
             retain_product(state, 'dye', 1.-destruction)
-            return _remove_image_dyes(state, destruction)
+            return remove_image_dyes(state, destruction)
         else:
             raise ValueError(f"unsupported dye destruction basis: {basis}")
         rate = _rate_field(state, step, destruction, compatibility)
         retain_product(state, 'dye', 1.-rate)
-        return _remove_image_dyes(state, rate)
+        return remove_image_dyes(state, rate)
     if action == FilmProcessAction.REMOVE_AUXILIARY:
         rate = float(
             np.clip(
@@ -991,17 +1025,6 @@ def _apply_primary_step(
         state.auxiliary_remaining -= removed
         return float(removed)
     raise ValueError(f"Unsupported film process action: {action}")
-
-
-def _remove_image_dyes(state, fraction):
-    amount = 0.
-    if state.dye is not None:
-        removed = state.dye * fraction
-        state.dye -= removed
-        amount = float(np.sum(removed, dtype=np.float64))
-    if state.bath_dyes:
-        amount += remove_dyes(state, fraction)
-    return amount
 
 
 def _finalize(
@@ -1104,3 +1127,12 @@ def _finalize(
             else tuple(float(v) for v in material.bleached_halide_density_rgb)
         ),
     )
+
+
+def reaction_density_rgb(material, state, program):
+    """Evaluate pool optics at a boundary. Return only the RGB density field.
+
+    The detached optical sources use the same coverage, masking and dye
+    coefficients as finalization. No additional reaction or scan is applied.
+    """
+    return _finalize(material, state, program).optical_density_rgb()

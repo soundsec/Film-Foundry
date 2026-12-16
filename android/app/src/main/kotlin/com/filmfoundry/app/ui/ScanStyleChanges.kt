@@ -21,8 +21,12 @@ object ScanStyleChanges {
             changes+=when(key) {
                 "scan_saturation"->Kind.COLOR
                 "tone_curve","color_curve_rgb"->Kind.CURVES
-                "transmission_light_ev","transmission_light_temperature_k","scanner_light_color"->Kind.LIGHT
-                "scan_normalize","scan_normalize_strength","scan_normalize_mode","scan_black_percentile","scan_white_percentile"->Kind.TONE
+                "transmission_light_ev","transmission_light_temperature_k","scanner_light_color","capture_geometry",
+                "reflection_light_ev","reflection_light_temperature_k","reflection_lighting","reflection_lights",
+                "film_optics","slab_refractive_index","slab_quadrature_order","transmission_cone_deg","slab_backing_reflectance",
+                "emulsion_relief","relief_height_um","relief_roughness","relief_azimuth_deg",
+                "reflection_light_angle","reflection_view_angle"->Kind.LIGHT
+                "scan_fixed_range","scan_normalize","scan_normalize_strength","scan_normalize_mode","scan_black_percentile","scan_white_percentile"->Kind.TONE
                 else->Kind.DEVICE
             }
         }

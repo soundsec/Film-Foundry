@@ -1,8 +1,10 @@
 package com.filmfoundry.workflow
 
+import com.filmfoundry.interchange.PhoneMaterialPhenomena
+
 /** New-roll defaults only; never applied to an existing roll or latent. */
 object PhoneMaterialDefaults {
-    const val REVISION="phone_exposure_optics_v1"
+    const val REVISION=PhoneMaterialPhenomena.SAMPLED_OPTICS
     /** Stock-picker previews describe a newly loaded lightweight roll, never migrate an existing roll. */
     fun previewCaptureSettings(): Map<String,Any?> = mapOf(
         "spatial_effects_revision" to REVISION,"material_model" to com.filmfoundry.interchange.PhoneProcessModels.CURRENT,
@@ -30,7 +32,9 @@ object PhoneMaterialDefaults {
         val grainMultiplier=listOf(0.0,.48,1.0,2.0)[grain]
         val values=mutableMapOf<String,Any?>(
             "grain_strength" to strength("grain_strength",.025,grainMultiplier,.25),
-            "emulsion_mtf_strength" to strength("emulsion_mtf_strength",.22,listOf(0.0,1.0,.5/.22)[mtf],1.0),
+            // Natural inherits the desktop stock default. Keep the existing
+            // Soft preset's gain for materials with an explicit strength.
+            "emulsion_mtf_strength" to strength("emulsion_mtf_strength",if(mtf==1) .25 else .22,listOf(0.0,1.0,.5/.22)[mtf],1.0),
             "halation_strength" to strength("halation_strength",.12,listOf(0.0,1.0,2.5)[halo],2.0))
         // Grain Off must also disable a stock's independent retained-silver grain.
         if(film.containsKey("silver_grain_strength")) {
@@ -38,7 +42,7 @@ object PhoneMaterialDefaults {
             require(silver.isFinite() && silver in 0.0..0.5)
             values["silver_grain_strength"]=(silver*grainMultiplier).coerceAtMost(.5)
         }
-        return withEffects(film,.22,.12,size)+values
+        return withEffects(film,.25,.12,size)+values
     }
     fun withEffects(film: Map<String,Any?>,mtf: Double,halo: Double,size: Double): Map<String,Any?> {
         require(mtf in 0.0..1.0 && halo in 0.0..2.0 && size in .1..8.0)
@@ -53,7 +57,9 @@ object PhoneMaterialDefaults {
         return result
     }
     fun exposureRecipe(film: Map<String,Any?>,captureSettings: Map<String,Any?>): Map<String,Any?> {
-        var base: Map<String,Any?> =if(captureSettings["spatial_effects_revision"] == REVISION) mapOf("film" to film)
+        val revision = captureSettings["spatial_effects_revision"]
+        var base: Map<String,Any?> =if(revision == REVISION) mapOf("film" to film, PhoneMaterialPhenomena.OPTICS_OPTION to REVISION)
+            else if (revision == PhoneMaterialPhenomena.BOX_OPTICS) mapOf("film" to film)
             else mapOf("film" to (film-"grain_scales"-"grain_scale_weights"),"enable_mtf" to false,"enable_halation" to false)
         if(captureSettings[com.filmfoundry.interchange.PhoneMaterialPhenomena.ROLL_SETTING]==com.filmfoundry.interchange.PhoneMaterialPhenomena.CURRENT)
             base=base+(com.filmfoundry.interchange.PhoneMaterialPhenomena.EXPOSURE_OPTION to com.filmfoundry.interchange.PhoneMaterialPhenomena.CURRENT)
@@ -70,9 +76,13 @@ object PhoneMaterialDefaults {
             base=base+(com.filmfoundry.interchange.PhoneGrainModels.EXPOSURE_OPTION to it)
         }
         val model=captureSettings["material_model"]
-        if(!com.filmfoundry.interchange.PhoneProcessModels.interactive(model)) return base
-        val format=captureSettings["format"]?.toString() ?: "135"
-        return base+mapOf(com.filmfoundry.interchange.PhoneProcessModels.OPTION to model,
-            "develop" to mapOf("frame_long_edge_mm" to com.filmfoundry.interchange.StillFrameFormat.longEdgeMm.getValue(format)))
+        val format = captureSettings["format"]?.toString() ?: "135"
+        // Equal long edges do not identify a gate (6x4.5 and 6x6 both use 56 mm).
+        val gate = if (film["halide_pattern"] == null) emptyMap() else
+            mapOf("frame_size" to when (format) { "135" -> "35mm"; "half" -> "half_frame"; else -> format })
+        if (!com.filmfoundry.interchange.PhoneProcessModels.interactive(model))
+            return if (gate.isEmpty()) base else base + ("develop" to gate)
+        return base + mapOf(com.filmfoundry.interchange.PhoneProcessModels.OPTION to model,
+            "develop" to (gate + ("frame_long_edge_mm" to com.filmfoundry.interchange.StillFrameFormat.longEdgeMm.getValue(format))))
     }
 }

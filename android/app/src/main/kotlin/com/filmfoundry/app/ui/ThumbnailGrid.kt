@@ -80,9 +80,9 @@ class ThumbnailGrid(private val shell: MobileShell,private val cache: DisplayThu
                 frame.addView(selected,FrameLayout.LayoutParams(shell.dp(40),shell.dp(40),android.view.Gravity.TOP or android.view.Gravity.END))
                 entry.bindSelection?.invoke(cell,selected)
                 val textPanel=if(columns==1) LinearLayout(context).apply { orientation=VERTICAL;setPadding(shell.dp(12),0,0,0);cell.addView(this,LayoutParams(0,-2,1f)) } else cell
-                shell.note(textPanel,entry.title,entry.title).apply { visibility=if(columns==1) VISIBLE else GONE;textSize=12f;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,shell.dp(6),0,0) }
+                shell.note(textPanel,entry.title,entry.title).apply { visibility=if(columns==1) VISIBLE else GONE;textSize=12f;reserveLines(2);setPadding(0,shell.dp(6),0,0) }
                 val caption=if(columns==1) entry.detail else entry.compact
-                val detail=shell.note(textPanel,caption,caption).apply { textSize=11f;maxLines=if(columns==1) 12 else 2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,shell.dp(2),0,0) }
+                val detail=shell.note(textPanel,caption,caption).apply { textSize=11f;reserveLines(if(columns!=1) 2 else if(entry.negative) 4 else 6);setPadding(0,shell.dp(2),0,0) }
                 tiles+=Tile(entry,image,label,detail,entry.information==null)
                 cache.get(entry.key)?.let { image.setImageBitmap(it);if(entry.rotationDegrees!=0) orientOutputView(image,entry.rotationDegrees,!entry.negative);label.visibility=GONE }
             }

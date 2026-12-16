@@ -2,6 +2,8 @@
 
 [中文](TRANSLATING.md) · [Desktop guide](DESKTOP_GUIDE.en.md) · [Project home](../README.en.md)
 
+Desktop includes Chinese, English and three AI translations in Japanese, French and German. Keep the top-level field `"ai_translated": true` when revising a machine translation so the label appears in the language picker. Guides are available in Chinese and English.
+
 Place a UTF-8 dictionary such as `fr_FR.json` in the **languages folder beside FilmFoundry.exe** (the project root for source runs). Reopen **Settings → Appearance & Layout** and select its native name. Settings can open the folder, export a template, or import a personal copy. Personal copies take precedence over shared dictionaries with the same code. Reopen Settings to discover added or removed files. Restart the workbench after editing the active translation.
 
 ## Creating and importing a language pack

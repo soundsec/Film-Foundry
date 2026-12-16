@@ -8,6 +8,7 @@ from film_foundry.app.selection_preview import SelectionPreviewSession
 from film_foundry.app.control import CancelFlag, WorkflowCancelled, WorkflowControl
 from film_foundry.ui.i18n import tr
 from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.status_label import StatusLabel
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.image_view import ImageView
 
@@ -84,9 +85,9 @@ class SelectionPreview(QtWidgets.QWidget):
         self.canvas.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Expanding)
         layout.addWidget(self.canvas, 1)
         self.canvas.installEventFilter(self)
-        self.status=QtWidgets.QLabel();self.status.setWordWrap(True);layout.addWidget(self.status)
-        for widget in (self.target,self.status):
-            widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Fixed)
+        self.status = StatusLabel(lines=1 if bank == 'material' else 2)
+        layout.addWidget(self.status)
+        self.target.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,QtWidgets.QSizePolicy.Policy.Fixed)
         self.canvas.setMaximumHeight(self.session.long_edge)
         choices.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         choices.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
@@ -224,6 +225,7 @@ class SelectionPreview(QtWidgets.QWidget):
                         if isinstance(old, int):
                             self.choices.item(old).setIcon(self.placeholder)
                     if key==display:self.pixmap=pixmap;self.fit()
+                    self.status.setToolTip('')
                     self.status.setText(text('缩略预览已更新','Thumbnail updated'))
             except WorkflowCancelled:pass
             except Exception as exc:

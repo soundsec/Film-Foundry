@@ -42,11 +42,13 @@ class OpticalRelay:
     output_shape: tuple[int, int] | None = None
     flip_horizontal: bool = False
     local_exposures: tuple[PrintExposureRegion, ...] = ()
+    backing_reflectance_rgb: tuple[float, float, float] | None = None
+    projection_scale: float = 1.
 
     def __post_init__(self):
         if self.model != 'relative_rgb_optical_relay_v1' or self.mode not in ('transmission', 'reflection'):
             raise ValueError('Unsupported optical relay model or mode')
-        for key, low, high in (('exposure_seconds', 0., 86400.), ('exposure_ev', -20., 20.),
+        for key, low, high in (('projection_scale', 1., 16.), ('exposure_seconds', 0., 86400.), ('exposure_ev', -20., 20.),
                                ('light_angle', -80., 80.), ('view_angle', -80., 80.)):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
@@ -72,11 +74,23 @@ class OpticalRelay:
         except TypeError as exc:
             raise ValueError('Invalid local exposure record') from exc
         object.__setattr__(self,'local_exposures',regions)
+        if self.backing_reflectance_rgb is not None:
+            values = self.backing_reflectance_rgb
+            if (self.mode != 'reflection' or not isinstance(values, (tuple, list)) or len(values) != 3
+                    or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in values)):
+                raise ValueError('A reflection backing requires three reflectances between zero and one')
+            if any(self.background_rgb):
+                raise ValueError('An opaque backing blocks the transmitted background')
+            object.__setattr__(self, 'backing_reflectance_rgb', tuple(map(float, values)))
         if type(self.flip_horizontal) is not bool:
             raise ValueError('Relay flip_horizontal must be boolean')
 
     def as_dict(self):
         result = asdict(self)
+        if self.projection_scale == 1.:
+            result.pop('projection_scale')
+        if self.backing_reflectance_rgb is None:
+            result.pop('backing_reflectance_rgb')
         if not self.local_exposures:
             result.pop('local_exposures')
         else:

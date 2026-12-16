@@ -70,7 +70,7 @@ def available_axes(config,mode):
     for bank in ('look','exposure','chemistry','scanner','film','film_border'):
         for key,value in values[bank].items():
             if 'seed' in key or key in ('process_steps','bath_overrides'):continue
-            if bank=='film_border' and key=='imprint_source_orientation':continue
+            if bank=='film_border' and key in ('imprint_source_orientation', 'frame_data'):continue
             if bank=='chemistry':
                 if intent and intent.get('enabled',True) and key in intent.get('amounts',{}):continue
                 if principle and key not in {*RAW_CONDITIONS,*RAW_CHEMISTRY,'latent_wait','post_process_light','process_events','frame_long_edge_mm'} and not key.startswith(('light_leak_','exposure_occlusion_')):continue

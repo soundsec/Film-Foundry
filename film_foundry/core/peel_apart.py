@@ -12,7 +12,9 @@ import numpy as np
 from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingConditions, frozen_fields, frame_observation
 from film_foundry.core import material_defects as defects
 from film_foundry.core.material_metadata import ProcessAnnotations
-from film_foundry.core.material_family import cached_body_validation
+from film_foundry.core.material_family import cached_body_validation, through_print
+from film_foundry.core.material_preparation import apply_reserve, prepare_exposure, print_layer
+from film_foundry.core.roll_coating import has_field
 from film_foundry.core.material_arrays import array_bounds, uniform_field
 from film_foundry.core import transfer_environment as segmented, material_structure as ms, scaled_structure as scaled, peel_separation as separation
 
@@ -21,7 +23,22 @@ BASE_FIELDS={"exposure_response","immobile","remaining","received","coverage","c
 CHEMISTRY_FIELDS={"reagent","escaped_reagent","stain_density","channel_activity","transfer_yield","paper_texture","backing_texture","developed_donor"}
 
 
-def state_fields(version):return BASE_FIELDS | (CHEMISTRY_FIELDS if version>=2 else set()) | (segmented.FIELDS if version>=3 else set()) | (inventory.FIELDS if version>=5 else set())
+def state_fields(version, material=None):
+    names = BASE_FIELDS | (CHEMISTRY_FIELDS if version>=2 else set()) | (segmented.FIELDS if version>=3 else set()) | (inventory.FIELDS if version>=5 else set())
+    if material is not None and has_field(material.artwork, "reserve"):
+        names.add("image_capacity")
+    return names
+
+
+def image_capacity(fields):
+    """Available donor stock is independent of the later reagent coverage."""
+    if "image_capacity" not in fields:
+        return 1.
+    capacity = fields["image_capacity"]
+    low, high = array_bounds(capacity)
+    if capacity.shape != fields["received"].shape[:2] or not 0. <= low <= high <= 1.:
+        raise ValueError("Invalid initial transfer capacity")
+    return capacity[..., None]
 
 
 @dataclass(frozen=True)
@@ -81,7 +98,7 @@ class PeelState(ProcessAnnotations):
         if not self.group_id or not isinstance(self.seed,int) or self.seed<0:raise ValueError("Process identity and nonnegative seed required")
         if not math.isfinite(self.elapsed_seconds) or self.elapsed_seconds < 0:raise ValueError("Invalid process time")
         fields=frozen_fields(self.fields)
-        required=state_fields(self.schema_version)
+        required=state_fields(self.schema_version, self.material)
         if self.schema_version>=4 and self.stage in ("separated","cleared"):required|=separation.FIELDS
         if set(fields)!=required:raise ValueError("Incomplete peel state")
         shape=fields["received"].shape
@@ -101,7 +118,7 @@ class PeelState(ProcessAnnotations):
         if self.schema_version>=3:segmented.validate(fields,shape)
         if self.schema_version>=5:inventory.validate(fields,shape,self.material)
         if self.schema_version>=4 and self.stage in ("separated","cleared"):separation.validate(fields,shape[:2])
-        if not np.allclose(fields["immobile"]+fields["remaining"]+fields["received"]+fields.get('transfer_loss',0),1,atol=2e-6,rtol=0):
+        if not np.allclose(fields["immobile"]+fields["remaining"]+fields["received"]+fields.get('transfer_loss',0),image_capacity(fields),atol=2e-6,rtol=0):
             raise ValueError("Transfer pool is not conserved")
         if not np.array_equal(fields["immobile"],fields["exposure_response"]):raise ValueError("Exposure pool mismatch")
         object.__setattr__(self,"fields",fields)
@@ -130,6 +147,7 @@ def expose(image_linear, material=PeelMaterial(), *, group_id, seed=0,schema_ver
     if image.ndim!=3 or image.shape[2]!=3 or not np.isfinite(image).all() or (image<0).any():
         raise ValueError("Exposure requires nonnegative finite HxWx3 linear RGB")
     if schema_version not in (2,3,4,5):raise ValueError('Only v2/v3/v4/v5 material formation is supported')
+    image = prepare_exposure(image, material)
     inhibitor=segmented.contamination_map(image.shape[:2],seed,material.initial_contamination) if schema_version>=3 else None
     if schema_version>=3 and material.initial_contamination:image=image*10**(-inhibitor[...,None]*segmented.RESIDUE_RGB)
     if material.transfer=="silver_compound":image=(image @ np.array([.2126,.7152,.0722],np.float32))[...,None]
@@ -160,6 +178,11 @@ def expose(image_linear, material=PeelMaterial(), *, group_id, seed=0,schema_ver
         "channel_activity":uniform_field(image.shape,channel_activity),"transfer_yield":uniform_field(image.shape,1.),"developed_donor":uniform_field(image.shape),
         "paper_texture":uniform_field((h,w),material.paper_reflectance),
         "backing_texture":(.4*ms.noise((h,w),seed,material,415,material.process_scale_mm)+.6*ms.noise((h,w),seed,material,425,material.texture_scale_mm) if ms.enabled(material) else .4*defects.clouds((h,w),seed,415,cells=9)+.6*defects.clouds((h,w),seed,416,cells=97))}
+    if has_field(material.artwork, "reserve"):
+        capacity = apply_reserve(material, uniform_field((h, w), 1.))
+        fields["image_capacity"] = capacity
+        fields["exposure_response"] = fields["immobile"] = response*capacity[..., None]
+        fields["remaining"] = capacity[..., None]-fields["immobile"]
     snapshot=json.dumps(dict(batch=dict(identity=material.batch_seed,variation=variation,sensitivity=sensitivity.tolist(),contrast=contrast.tolist(),activity=activity.tolist())),sort_keys=True)
     if schema_version>=5:fields.update(inventory.empty(image.shape))
     if schema_version>=3:
@@ -179,9 +202,10 @@ def light_leak(state, *, strength=0., edge="left"):
         dose=dose*state.material.light_sensitivity*10**(-state.fields['inhibitor']*.65)
     fields=dict(state.fields)
     affected=fields["remaining"]*(-np.expm1(-dose))[...,None]
-    fields["immobile"]=np.minimum(fields["immobile"]+affected,1)
+    capacity = image_capacity(fields)
+    fields["immobile"]=np.minimum(fields["immobile"]+affected,capacity)
     fields["exposure_response"]=fields["immobile"]
-    fields["remaining"]=1-fields["immobile"]
+    fields["remaining"]=capacity-fields["immobile"]
     return replace(state,fields=fields,process_json=defects.record_event(state.process_json,"light_leak",strength=strength,edge=edge))
 
 
@@ -303,7 +327,7 @@ def advance(state, *, seconds):
         activity=1-decay*rng.uniform(.25,.85,state.fields["received"].shape[-1])
         progress=-np.expm1(-dose[...,None]*activity.astype(np.float32))
     else:progress=(-np.expm1(-dose))[...,None]
-    available=1-fields["immobile"]
+    available=image_capacity(fields)-fields["immobile"]
     fields["received"]=available*progress
     fields["remaining"]=available-fields["received"]
     if state.schema_version==2:fields["developed_donor"]=fields["immobile"]*progress
@@ -394,6 +418,11 @@ def _separated_bodies(state):
     return receiver,donor
 
 
+def _printed(state, body, side):
+    layer = print_layer(state.material, state.fields["coverage"].shape, negative=body.usable_negative, side=side)
+    return body if layer is None else replace(body, print_throughput_rgb=layer)
+
+
 def products(state):
     if state.stage not in ("separated","cleared"):raise ValueError("Peel before saving independent final products")
     material=state.material
@@ -420,18 +449,20 @@ def products(state):
         seed=state.seed,process_seconds=state.elapsed_seconds,donor_negative_available=donor.usable_negative,
         group_id=state.group_id,members=[receiver.body_id,donor.body_id]),sort_keys=True)
     if state.schema_version>=5:provenance=json.dumps({**json.loads(provenance),"reagent_budget":inventory.budget(state.fields,material)})
-    return ProductGroup(state.group_id,(receiver,donor),provenance)
+    return ProductGroup(state.group_id,(_printed(state,receiver,"receiver"),_printed(state,donor,"donor")),provenance)
 
 
 def preview_body(state):
     """The current receiver, without separating or advancing process time."""
-    if state.schema_version>=4 and state.stage in ("separated","cleared"):return _separated_bodies(state)[0]
+    if state.schema_version>=4 and state.stage in ("separated","cleared"):
+        return _printed(state, _separated_bodies(state)[0], "receiver")
     extra={"stain_density":state.fields["stain_density"]} if state.schema_version>=2 else {}
     shape=state.fields["coverage"].shape
     return MediumBody(FAMILY,state.schema_version,state.group_id,state.group_id+":preview","receiver_preview",f"diffuse_paper_v{state.schema_version}",
         {"paper":state.fields["paper_texture"] if state.schema_version>=2 else uniform_field(shape,state.material.paper_reflectance),
          "density_per_unit":uniform_field(shape,state.material.maximum_density),
-         "transferred":state.fields["received"],**extra},presentation_json=json.dumps({"frame":state.material.border_style}) if state.schema_version>=2 else "{}")
+         "transferred":state.fields["received"],**extra},presentation_json=json.dumps({"frame":state.material.border_style}) if state.schema_version>=2 else "{}",
+         print_throughput_rgb=print_layer(state.material, shape, side="receiver"))
 
 
 def preview(state, view=ViewingConditions()):
@@ -468,6 +499,7 @@ def validate_body(body):
     if body.schema_version>=2 and body.fields["stain_density"].shape!=paper.shape+(3,):raise ValueError("Invalid residue geometry")
 
 
+@through_print
 def observe(body, view=ViewingConditions()):
     validate_body(body)
     light=np.asarray(view.illuminant_rgb,dtype=np.float32)

@@ -1,6 +1,8 @@
 """Read a published preview in its original image coordinates."""
 import math
-from film_foundry.ui.qt import QtCore, QtGui, QtWidgets
+from film_foundry.ui.qt import QtCore, QtGui, QtWidgets, literal_caption
+from film_foundry.ui.status_label import StatusLabel
+from film_foundry.ui.action_icons import IconButton
 from film_foundry.ui.curve_editor import text
 from film_foundry.ui.plot_labels import PlotLabels
 
@@ -10,7 +12,7 @@ class ExposurePlot(QtWidgets.QWidget):
         super().__init__(parent)
         self.probe = None
         self.point = None
-        self.setMinimumSize(360,210)
+        self.setMinimumSize(360, 112)
 
     def paintEvent(self, event):
         p = QtGui.QPainter(self)
@@ -73,10 +75,11 @@ class FilmProbe(QtCore.QObject):
         self.refresh_pending = False
         self.view.viewport().setMouseTracking(True)
         self.view.viewport().installEventFilter(self)
-        self.action = owner.utilities_menu.addAction(text('密度与曝光落点','Density & exposure placement'))
+        title = text('密度与曝光落点','Density & exposure placement')
+        self.action = owner.utilities_menu.addAction(literal_caption(title))
         self.action.setCheckable(True)
         self.dialog = QtWidgets.QDialog(self.view)
-        self.dialog.setWindowTitle(self.action.text())
+        self.dialog.setWindowTitle(title)
         self.dialog.setMinimumSize(470,345)
         self.dialog.resize(610,365)
         layout = QtWidgets.QVBoxLayout(self.dialog)
@@ -86,21 +89,27 @@ class FilmProbe(QtCore.QObject):
         self.aperture=QtWidgets.QComboBox()
         for n in (1,5,15):self.aperture.addItem(f'{n} × {n}',n)
         row.addWidget(self.aperture)
-        row.addWidget(QtWidgets.QLabel(text('Shift + 单击钉点（最多 4 个）','Shift + click to pin (up to 4)')))
-        clear=QtWidgets.QPushButton(text('清除钉点','Clear pins'));row.addWidget(clear)
-        self.pinned=QtWidgets.QLabel();layout.addWidget(self.pinned)
-        curve=QtWidgets.QPushButton(text('特性曲线…','Characteristic curve…'));layout.addWidget(curve)
+        row.addStretch()
+        clear = QtWidgets.QPushButton(text('清除钉点', 'Clear pins'))
+        row.addWidget(clear)
+        curve = QtWidgets.QPushButton(text('特性曲线…', 'Curve…'))
+        curve.setToolTip(text('查看特性曲线', 'Characteristic curve…'))
+        row.addWidget(curve)
+        pin_hint = text('Shift + 单击钉点（最多 4 个）', 'Shift + click to pin (up to 4)')
+        self.pinned = StatusLabel(pin_hint, lines=3)
+        self.pin_hint = pin_hint
+        layout.addWidget(self.pinned)
         from film_foundry.ui.characteristic_curve import show_curve
         curve.clicked.connect(lambda:show_curve(owner,self.dialog))
         clear.clicked.connect(self.clear_pins)
         self.aperture.currentIndexChanged.connect(self.update_pins)
         self.plot = ExposurePlot()
-        layout.addWidget(self.plot,1)
-        note=QtWidgets.QLabel(text('曲线为各层曝光到可显影比例（0–1）；柱形为本图各层曝光分布，按各层峰值归一。指向结果图可读显示值、RGB 光学密度及逐层曝光。log₁₀ H 的读数下限为 −6。','Curves show layer exposure versus developable fraction (0–1). Bars show each layer’s exposure distribution relative to its peak. Point at the result for display values, RGB optical densities and layer exposures. The log₁₀ H readout is floored at −6.'))
-        note.setWordWrap(True);layout.addWidget(note)
-        self.readout = QtWidgets.QLabel()
-        self.readout.setWordWrap(True)
-        self.readout.setMinimumHeight(2*self.readout.fontMetrics().height()+4)
+        layout.addWidget(self.plot, 1)
+        explanation = pin_hint + "\n\n" + text('曲线为各层曝光到可显影比例（0–1）；柱形为本图各层曝光分布，按各层峰值归一。指向结果图可读显示值、RGB 光学密度及逐层曝光。log₁₀ H 的读数下限为 −6。','Curves show layer exposure versus developable fraction (0–1). Bars show each layer’s exposure distribution relative to its peak. Point at the result for display values, RGB optical densities and layer exposures. The log₁₀ H readout is floored at −6.')
+        help_button = IconButton('help', text('曲线与读数说明', 'About curves and readings'), explanation)
+        help_button.clicked.connect(lambda: QtWidgets.QMessageBox.information(self.dialog, title, explanation))
+        row.addWidget(help_button)
+        self.readout = StatusLabel()
         layout.addWidget(self.readout)
         self.dialog.finished.connect(lambda:self.action.setChecked(False))
         def toggle(active):
@@ -129,7 +138,7 @@ class FilmProbe(QtCore.QObject):
                     x,y=int(u*w),int(v*h)
                     _,msg=self.measure(x,y,w,h)
                     lines.append(f'{i}   {msg}')
-        self.pinned.setText('\n'.join(lines))
+        self.pinned.setText('\n'.join(lines) or self.pin_hint)
         self.view.viewport().update()
 
     def draw_pins(self,painter):

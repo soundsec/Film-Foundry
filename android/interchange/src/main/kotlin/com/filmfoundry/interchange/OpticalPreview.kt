@@ -12,9 +12,9 @@ fun readCachedOpticalPreview(input: InputStream,width: Int,height: Int,stride: I
     val pw=(width-1)/stride+1;val ph=(height-1)/stride+1
     require(pw<=edge && ph<=edge)
     val pixels=pw.toLong()*ph
-    val keys=setOf(DataKernel.DEVELOPED_METADATA_KEY,DataKernel.CLEAR_BASE_KEY,DataKernel.OPTICAL_DENSITY_KEY,SpectralOptics.AMOUNTS_KEY,SpectralOptics.POST_PROCESS_KEY)
+    val keys = OpticalFields.keys
     val entries=NpzFile.readChunks(input,{ check();it in keys },NpzReadLimits(maxMembers=8,
-        maxTotalBytes=pixels*15*4+2L*1024*1024,maxStringBytes=1024*1024,
+        maxTotalBytes=pixels*OpticalFields.channels.values.sum()*4+2L*1024*1024,maxStringBytes=1024*1024,
         maxRetainedBytes=maxOf(pixels*9*4,1024L*1024))) { _,_,_,_,_->check() }
     check()
     val archive=NpzMediumArchive().opticalFromEntries(entries)
@@ -24,7 +24,7 @@ fun readCachedOpticalPreview(input: InputStream,width: Int,height: Int,stride: I
 
 fun readOpticalPreview(input: InputStream, maxLongEdge: Int = 960, checkCancel: () -> Unit = {}): OpticalPreview {
     require(maxLongEdge in 1..2048)
-    val channels = mapOf(DataKernel.OPTICAL_DENSITY_KEY to 3, SpectralOptics.AMOUNTS_KEY to 9, SpectralOptics.POST_PROCESS_KEY to 3)
+    val channels = OpticalFields.channels
     val arrays = linkedMapOf<String, FloatNd>()
     val shapes = linkedMapOf<String, IntArray>()
     val strips=HashMap<String,DoubleArray>()
@@ -36,20 +36,21 @@ fun readOpticalPreview(input: InputStream, maxLongEdge: Int = 960, checkCancel: 
         checkCancel()
         val c = channels[key]
         if (c != null) {
-            require(shape.size == 3 && shape[0] > 0 && shape[1] > 0 && shape[2] == c) { "Invalid optical preview field $key" }
+            OpticalFields.checkShape(shape, c)
             val h = shape[0]; val w = shape[1]
             val stride = ((maxOf(h,w).toLong()+maxLongEdge-1)/maxLongEdge).toInt()
             val ph = (h-1)/stride+1; val pw = (w-1)/stride+1
             val array = arrays.getOrPut(key) {
                 shapes[key] = shape.copyOf()
                 if(stride>1) strips[key]=DoubleArray(pw*c)
-                FloatNd(intArrayOf(ph,pw,c),FloatArray(ph*pw*c))
+                FloatNd(OpticalFields.shape(ph,pw,c),FloatArray(ph*pw*c))
             }
             require(shapes.getValue(key).contentEquals(shape))
             // NpyCodec already rejects non-finite values before delivering this borrowed chunk.
-            val signed=key==SpectralOptics.POST_PROCESS_KEY
+            val checkNonnegative = key == DataKernel.OPTICAL_DENSITY_KEY || key == SpectralOptics.AMOUNTS_KEY
+            if (!checkNonnegative) OpticalFields.checkChunk(key, offset, values, count)
             if(stride==1) {
-                if(!signed) for(i in 0 until count) require(values[i]>=0f) { "Invalid optical value in $key" }
+                if(checkNonnegative) for(i in 0 until count) require(values[i]>=0f) { "Invalid optical value in $key" }
                 values.copyInto(array.values,offset,0,count)
                 return@readChunks
             }
@@ -59,7 +60,7 @@ fun readOpticalPreview(input: InputStream, maxLongEdge: Int = 960, checkCancel: 
             var within=x%stride;var target=(x/stride)*c+channel
             for(i in 0 until count) {
                 val value=values[i]
-                require(signed || value>=0f) { "Invalid optical value in $key" }
+                require(!checkNonnegative || value>=0f) { "Invalid optical value in $key" }
                 val sums=strip!!
                 sums[target]+=value.toDouble();target++;channel++
                 if(channel<c) continue

@@ -21,6 +21,12 @@ from film_foundry.model.config import ScannerConfig, normalize_color_mixer
 from film_foundry.core.color_mixer import apply_color_mixer
 
 
+def display_range_mode(scanner):
+    if scanner.scan_fixed_range is None:
+        return scanner.scan_normalize_mode
+    return "rgb" if isinstance(scanner.scan_fixed_range[0], (list, tuple)) else "luma"
+
+
 @dataclass(frozen=True, slots=True)
 class ScanOutputPlan:
     """One immutable calibration shared by all output blocks of a single scan."""
@@ -51,7 +57,7 @@ class ScanOutputPlan:
             triplet(black) if normalize else None,
             triplet(white) if normalize else None,
             float(scanner.scan_normalize_strength) if normalize else 0.0,
-            str(scanner.scan_normalize_mode),
+            display_range_mode(scanner),
             PreparedScannerToneCurve.prepare(scanner.tone_curve),
             normalize_color_mixer(scanner.color_mixer),
         )
@@ -75,3 +81,30 @@ class ScanOutputPlan:
             consume_input = True
         encoded = linear_to_srgb(image, consume_input=consume_input)
         return apply_color_mixer(self.tone.apply(encoded, consume_input=True), self.mixer)
+
+
+def encode_reference_tiles(positive_linear, scanner, tile_rows, black, white, *, encode_output):
+    """Apply full-frame calibration in place using the separate reference passes."""
+    height = positive_linear.shape[0]
+    if black is not None:
+        for start in range(0, height, tile_rows):
+            stop = min(start + tile_rows, height)
+            apply_scan_normalization_range(
+                positive_linear[start:stop],
+                black,
+                white,
+                strength=scanner.scan_normalize_strength,
+                mode=display_range_mode(scanner),
+                consume_input=True,
+            )
+    else:
+        np.clip(positive_linear, 0.0, 1.0, out=positive_linear)
+
+    for start in range(0, height, tile_rows):
+        stop = min(start + tile_rows, height)
+        encode_output(
+            positive_linear[start:stop],
+            scanner,
+            consume_input=True,
+        )
+    return positive_linear

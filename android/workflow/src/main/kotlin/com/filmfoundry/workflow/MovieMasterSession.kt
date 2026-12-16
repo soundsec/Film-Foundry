@@ -116,7 +116,7 @@ class MovieMasterSession(private val facade: WorkflowFacade=DefaultWorkflowFacad
         frozen["scanner"]=scanner
         frozen["observe_mode"]=if(viewer) "viewer" else "scanner"
         val optical=com.filmfoundry.kernel.OpticalMaster(archive.opticalDensityRgb,archive.metadata,archive.clearBaseOpticalDensityRgb,
-            archive.spectralComponentAmounts,archive.spectralPostProcessDensityRgb)
+            archive.spectralComponentAmounts,archive.spectralPostProcessDensityRgb, spectralArea = archive.spectralArea)
         val result=facade.run(WorkflowRequest(Command.SCAN,MediumRef(File(root,document.frames[index-1].path).path),
             MediumRef("observation"),frozen,control=control,optical=optical)).observation!!
         return Observation(document.width,document.height,result.outputRgb.values,result.metadata)

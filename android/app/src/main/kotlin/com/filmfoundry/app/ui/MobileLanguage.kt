@@ -40,7 +40,14 @@ internal class MobileLanguage(
 }
 
 internal object MobileLanguages {
-    private data class Pack(val code: String,val name: String, val language: MobileLanguage)
+    // Zero is an explicit request to follow Android. Existing installs start at the design size.
+    const val FONT_KEY = "app_font_percent"
+    val fontSizes = listOf(90, 100, 110, 125, 150, 0)
+    fun fontPercent(context: Context): Int {
+        val stored = context.getSharedPreferences("mobile_ui", Context.MODE_PRIVATE).all[FONT_KEY] as? Int
+        return stored?.takeIf { it in fontSizes } ?: 100
+    }
+    private data class Pack(val code: String,val name: String,val ai: Boolean,val language: Lazy<MobileLanguage>)
     private val codePattern = Regex("[a-z]{2,3}(?:_[A-Z][a-z]{3})?(?:_(?:[A-Z]{2}|[0-9]{3}))?")
     private val reserved = setOf("zh", "en", "zh_CN", "en_US")
     private val chinese = MobileLanguage(true)
@@ -83,7 +90,7 @@ internal object MobileLanguages {
                 if(value.isNotBlank()) put(key,value)
             }
         }
-        return Pack(code,name,MobileLanguage(fallback=="zh_CN",translations))
+        return Pack(code,name,data.opt("ai_translated")==true,lazyOf(MobileLanguage(fallback=="zh_CN",translations)))
     }
 
     private fun read(context: Context): Map<String, Pack> = buildMap {
@@ -96,8 +103,27 @@ internal object MobileLanguages {
                 Log.w("MobileLanguages", "Ignoring invalid language pack: " + file, error)
             }
         }
-        for (name in context.assets.list("languages").orEmpty().sorted())
-            add(name) { context.assets.open("languages/" + name) }
+        // The stock dictionaries have fixed names. Only decode the active one, never capture
+        // an Activity in the process-wide cache. External and private overrides still win.
+        val assets=context.assets
+        for (name in assets.list("languages").orEmpty().sorted()) {
+            val code=name.removeSuffix(".json")
+            val label=stockNames[code]
+            if (label==null || !name.endsWith(".json")) {
+                add(name) { assets.open("languages/" + name) }
+                continue
+            }
+            put(code,Pack(code,label,true,lazy {
+                try {
+                    val pack=assets.open("languages/" + name).use { parse(bytes(it)) }
+                    require(pack.code==code)
+                    pack.language.value
+                } catch (error: Exception) {
+                    Log.w("MobileLanguages","Invalid stock pack: " + name,error)
+                    english
+                }
+            }))
+        }
         val shared = context.getExternalFilesDir(null)?.resolve("languages")
         for (file in shared?.listFiles().orEmpty().sortedBy { it.name }) {
             add(file.name) { file.inputStream() }
@@ -125,25 +151,44 @@ internal object MobileLanguages {
         return pack.code
     }
 
-    fun choices(context: Context): List<Pair<String,String>> = bundled(context).map { it.key to it.value.name }
+    private val stockNames = linkedMapOf("ja_JP" to "日本語","fr_FR" to "Français","de_DE" to "Deutsch")
+    private val standards = stockNames.keys.associateBy { it.substringBefore('_') }
 
-    fun forContext(context: Context): MobileLanguage {
-        val locale = context.resources.configuration.locales[0]
-        val packs = bundled(context)
+    internal fun resolve(locale: Locale, available: Set<String>): String {
         var code = locale.stripExtensions().toLanguageTag().replace('-', '_')
         while (true) {
-            packs[code]?.let { return it.language }
+            if (code in available) return code
             if ('_' !in code) break
             code = code.substringBeforeLast('_')
         }
-        return if (locale.language == "zh") chinese else english
+        return standards[locale.language]?.takeIf { it in available }
+            ?: if (locale.language == "zh") "zh" else "en"
+    }
+
+    fun choices(context: Context): List<Pair<String,String>> {
+        val packs = bundled(context)
+        val badge = forContext(context).text("AI 翻译","AI translation")
+        return (standards.values + packs.keys).distinct().mapNotNull { code ->
+            packs[code]?.let { code to (if(it.ai) it.name+" · "+badge else it.name) }
+        }
+    }
+
+    fun forContext(context: Context): MobileLanguage {
+        val packs = bundled(context)
+        val code = resolve(context.resources.configuration.locales[0], packs.keys)
+        return packs[code]?.language?.value ?: if (code=="zh") chinese else english
     }
 
     fun configured(context: Context): Context {
         val chosen = context.getSharedPreferences("mobile_ui", Context.MODE_PRIVATE).getString("language", "system")
-        if (chosen == null || chosen !in setOf("zh","en") && chosen !in bundled(context)) return context
-        val locale = Locale.forLanguageTag(chosen.replace('_','-'))
-        val override = Configuration().apply { setLocale(locale); setLayoutDirection(locale) }
+        val percent = fontPercent(context)
+        val override = Configuration()
+        if (percent != 0) override.fontScale = percent / 100f
+        if (chosen != null && (chosen == "zh" || chosen == "en" || chosen in bundled(context))) {
+            val locale = Locale.forLanguageTag(chosen.replace('_','-'))
+            override.setLocale(locale)
+            override.setLayoutDirection(locale)
+        } else if (percent == 0) return context
         return context.createConfigurationContext(override)
     }
 }

@@ -243,6 +243,7 @@ def _execute_request(command: str, request: WorkflowRequest) -> WorkflowResult:
         input_path,
         config,
         retain_stages=bool(request.retain_stages),
+        **({"source_body_id": request.source_body_id} if request.source_body_id is not None else {}),
         **({} if request.include_scan_preview else {"include_preview": False}),
         control=request.control,
     )

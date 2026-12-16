@@ -56,6 +56,7 @@ class CausalPipelineBar(QtWidgets.QWidget):
         }
         self.summaries=summaries or {}
         end={'expose':'film','develop':'develop','develop_latent':'develop','full':'scan','scan':'scan'}[mode]
+        self.endpoints['scan'].setMenu(self.scan_menu if photo_source else None)
         for key,endpoint in self.endpoints.items():
             active=key==end
             endpoint.setText(text('当前终点','Endpoint') if active else text('设为终点','Set endpoint'))
@@ -64,7 +65,6 @@ class CausalPipelineBar(QtWidgets.QWidget):
             endpoint.setEnabled(photo_source and not busy)
             endpoint.setToolTip(text('选择本次执行终点；正式处理与保存仍由底部主按钮启动。','Choose the task endpoint. The main action below starts formal processing and saving.'))
             endpoint.setAccessibleName(text('执行终点：','Task endpoint: ')+text(*dict((k,(zh,en)) for k,zh,en in STAGES)[key]))
-        self.endpoints['scan'].setMenu(self.scan_menu if photo_source else None)
         for index, (key, zh, en) in enumerate(STAGES, 1):
             button = self.buttons[key];state = self.states[key]
             button.state = state
@@ -78,7 +78,7 @@ class CausalPipelineBar(QtWidgets.QWidget):
         endpoint = self.endpoints[key]
         metrics = endpoint.fontMetrics()
         width = metrics.horizontalAdvance(endpoint.text() or text('设为终点','Set endpoint'))
-        endpoint.setFixedSize(width + ui_px(24), max(ui_px(24), metrics.height() + ui_px(4)))
+        endpoint.setFixedSize(width + ui_px(32 if endpoint.menu() else 16), max(ui_px(24), metrics.height() + ui_px(4)))
         button = self.buttons[key]
         button.setMinimumWidth(max(ui_px(110), endpoint.width() + ui_px(16)))
         button.layout_endpoint()

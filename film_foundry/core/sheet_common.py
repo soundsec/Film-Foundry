@@ -14,7 +14,8 @@ from film_foundry.core import material_defects as defects
 from film_foundry.core.material_family import MediumBody, ProductGroup, ViewingConditions, frame_observation
 from film_foundry.core.material_arrays import freeze_array,array_bounds
 from film_foundry.core.material_metadata import ProcessAnnotations
-from film_foundry.core.material_family import cached_body_validation
+from film_foundry.core.material_family import cached_body_validation, through_print
+from film_foundry.core.material_preparation import apply_reserve, prepare_exposure, print_layer
 
 
 def number(value, name, low=0., high=1.):
@@ -140,6 +141,7 @@ def handling(state,*,fingerprints=0.,reagent_residue=0.,position_x=.5,position_y
 
 def finish(state,family,role,model,fields,*,negative=False,body_version=None):
     body=MediumBody(family,body_version or state.schema_version,state.group_id,state.group_id+':'+role,role,model,fields,usable_negative=negative,
+        print_throughput_rgb=print_layer(state.material, next(iter(fields.values())).shape, negative=negative),
         presentation_json=json.dumps({'frame':'none','material':asdict(state.material)}))
     provenance={'family':family,'version':state.schema_version,'material':asdict(state.material),'seed':state.seed,
                 'process':json.loads(state.process_json),'process_seconds':state.elapsed_seconds,

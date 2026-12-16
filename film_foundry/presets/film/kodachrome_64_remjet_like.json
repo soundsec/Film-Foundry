@@ -5,6 +5,7 @@
     "recommended_develop_preset": "k14m_like_color_reversal",
     "carbon_backing": {"model": "carbon_backing_v2"},
     "medium_process": "slide",
+    "relief_response": {"model": "emulsion_relief_response_v1", "retention": 1.0},
     "image_polarity": "positive",
     "color_process": "color",
     "base_density_role": "support_only",

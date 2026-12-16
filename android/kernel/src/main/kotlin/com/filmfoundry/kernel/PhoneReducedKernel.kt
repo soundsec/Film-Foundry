@@ -2,7 +2,10 @@ package com.filmfoundry.kernel
 
 import com.filmfoundry.interchange.DataKernel
 import com.filmfoundry.interchange.FloatNd
+import com.filmfoundry.interchange.PhoneScanModels
 import com.filmfoundry.interchange.SpectralOptics
+import com.filmfoundry.interchange.SpectralArea
+import com.filmfoundry.interchange.PhoneRollArtwork
 import com.filmfoundry.interchange.PhoneMaterialPhenomena
 import com.filmfoundry.interchange.PhoneFormationProfile
 import kotlin.math.exp
@@ -50,7 +53,10 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val contrast = numberOf(mapOf(recipe, "film")?.get("contrast"), 1.08f).coerceIn(0.25f, 3f)
         val half = HALF_SATURATION / contrast
         val gain = 2.0.pow(ev.toDouble()).toFloat()
-        val sensitivity = spectral?.matrix ?: matrix3(mapOf(recipe, "film"), "layer_sensitivity_matrix", DEFAULT_SENSITIVITY)
+        val coatingResponse=PhoneCoatingProcess.sensitivity(mapOf(recipe,"film").orEmpty(),
+            mapOf(recipe,"exposure")?.get("film_side")=="base")
+        require(coatingResponse==null || (subtractive && spectral==null && materialSpectrum==null))
+        val sensitivity = coatingResponse ?: spectral?.matrix ?: matrix3(mapOf(recipe, "film"), "layer_sensitivity_matrix", DEFAULT_SENSITIVITY)
             .map { it.copyOf() }.toTypedArray()
         val metadata = latentMetadata(recipe, layers, subtractive).toMutableMap()
         val rear = RearExposure.from(recipe,width,fullHeight)
@@ -79,8 +85,24 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             putIfAbsent("medium_process",metadata["medium_process"])
             if(!subtractive) put("color_process","monochrome") else putIfAbsent("color_process","color")
         }
-        metadata[DataKernel.MATERIAL_SNAPSHOT_KEY]=com.filmfoundry.interchange.MaterialSnapshot.capture(
-            com.filmfoundry.interchange.CoatingStack.effectiveFilm(boundFilm))
+        val effective = if (coatingResponse == null) com.filmfoundry.interchange.CoatingStack.effectiveFilm(boundFilm)
+            else {
+                val stack=mapOf(boundFilm,"coating_stack")!!
+                val rows=(stack["layers"] as List<*>).map { it as Map<*,*> }
+                metadata["coating_ids"]=rows.filter { it["kind"]=="emulsion" }.map { it["id"] }
+                boundFilm + ("coating_stack" to (stack + ("mode" to "ordered")))
+            }
+        metadata[DataKernel.MATERIAL_SNAPSHOT_KEY]=com.filmfoundry.interchange.MaterialSnapshot.capture(effective)
+        val artwork = PhoneRollArtwork.read(film["halide_pattern"])?.let {
+            PhoneCoating.expose(it, recipe, width, fullHeight,
+                matrix3(film, "dye_absorption_matrix", DEFAULT_ABSORPTION)).also { stock ->
+                metadata["roll_window"] = stock.window
+                it.lighting?.let { rig ->
+                    metadata["phone_factory_exposure"] = mapOf("model" to "phone_factory_front_v1",
+                        "active_lamps" to rig.lamps.size, "coordinate_space" to "roll_window", "camera_gain" to false)
+                }
+            }
+        }
         val extended=recipe[PhoneMaterialPhenomena.EXPOSURE_OPTION]==PhoneMaterialPhenomena.CURRENT
         val opticsRecipe=if(extended && film["halation_return_model"]=="layer_selective") recipe+("enable_halation" to false) else recipe
         val optics=PhoneExposureOptics(opticsRecipe,width,fullHeight,gain)
@@ -90,6 +112,8 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             else if(spectral==null) max(0f,r*sensitivity[l][0]+g*sensitivity[l][1]+b*sensitivity[l][2]) else max(spectral.exposure(r,g,b,l),1e-6f)
         } else null
         val response = when {
+            coatingResponse!=null && com.filmfoundry.interchange.SpecialStockPairs.paper(film) &&
+                PhoneFormationProfile.hasStockCurve(recipe[PhoneFormationProfile.OPTION]) -> StockExposureCurve(film,layers)
             !com.filmfoundry.interchange.PhoneProcessModels.interactive(recipe[com.filmfoundry.interchange.PhoneProcessModels.OPTION]) || film["hd_gamma"] == null -> null
             PhoneFormationProfile.hasStockCurve(recipe[PhoneFormationProfile.OPTION]) -> StockExposureCurve(film,layers)
             else -> PhoneLayerResponse(film,layers,contrast)
@@ -103,7 +127,8 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         if (spectral != null) metadata[DataKernel.SPECTRAL_EXPOSURE_PROFILE_KEY] = spectral.metadata
         if (materialSpectrum != null) metadata[SpectralOptics.MATERIAL_KEY] = materialSpectrum.metadata
         val setup = ExposureSetup(width, fullHeight, layers, subtractive, half, gain, sensitivity,
-            spectral, preparedValues(metadata),response,time,monoWeights)
+            spectral, preparedValues(metadata),response,time,monoWeights,artwork,rear != null || recipe["phone_native_rear"] == true,
+            if(coatingResponse!=null) PhoneCoatingProcess.initialDyes(film) else null)
         return object: PreparedRowExposure {
             override fun exposeRows(linearRgb: RgbVolume): LatentState {
                 if(!optics.enabled && layerOptics?.enabled!=true && rear?.needsRows!=true)
@@ -141,7 +166,23 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val half: Float, val gain: Float, val sensitivity: Array<FloatArray>,
         val spectral: PhoneSpectralExposure?, val metadata: Map<String, Any?>,val response: LayerResponse?,
         val time: PhoneFilmTime?,val monoWeights: FloatArray?,
-    )
+        val artwork: PhoneCoating?, val rear: Boolean,
+        val initialDyes: FloatArray?,
+    ) {
+        /** Project the factory lamp separately. Spectral reconstruction can be nonlinear in RGB. */
+        fun factoryDose(rgb: FloatArray, layer: Int): Float {
+            val r=rgb[0]; val g=rgb[1]; val b=rgb[2]
+            val dose=when {
+                spectral!=null -> spectral.exposure(r,g,b,layer)-1e-6f
+                layers==1 && monoWeights==null -> (r+g+b)/3f
+                else -> {
+                    val row=monoWeights ?: sensitivity[layer]
+                    r*row[0]+g*row[1]+b*row[2]
+                }
+            }
+            return max(0f,dose)*(time?.storageSpeed?.get(layer) ?: 1f)
+        }
+    }
 
     private fun exposePrepared(linearRgb: RgbVolume, setup: ExposureSetup,startRow: Int=0,additions: PhoneLayerExposure.Binding?=null): LatentState {
         require(linearRgb.width == setup.width && linearRgb.height <= setup.fullHeight) { "row dimensions do not match exposure setup" }
@@ -160,29 +201,63 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val halide = FloatArray(pixels * layers) { 1f }
         val silver = FloatArray(pixels * layers)
         val developability = FloatArray(pixels * layers)
-        val coupler = if (subtractive) FloatArray(pixels * layers) { 1f } else null
-        val dye = if (subtractive) FloatArray(pixels * layers) else null
+        val initial=setup.initialDyes
+        val coupler = when {
+            !subtractive -> null
+            initial != null -> FloatArray(pixels * layers)
+            else -> FloatArray(pixels * layers) { 1f }
+        }
+        val dye = when {
+            !subtractive -> null
+            initial != null -> FloatArray(pixels * layers) { initial[2 - it % 3] }
+            else -> FloatArray(pixels * layers)
+        }
 
-        for (i in 0 until pixels) {
-            val r = max(sourceValues[i * 3] * gain, 0f)
-            val g = max(sourceValues[i * 3 + 1] * gain, 0f)
-            val b = max(sourceValues[i * 3 + 2] * gain, 0f)
-            if (layers == 1) {
-                var e = if (spectral == null) setup.monoWeights?.let { max(0f,r*it[0]+g*it[1]+b*it[2]) } ?: ((r + g + b) / 3f) else
-                    max(spectral.exposure(r, g, b, 0), 1e-6f)
-                if(additions!=null) e+=additions.addition(i%width,startRow+i/width,0)
-                e*=setup.time?.speed?.get(0) ?: 1f
-                val activation=response?.activation(e,0) ?: (e / (e + half))
-                developability[i] = setup.time?.exposed(activation,0) ?: activation
-            } else {
-                for (layer in 0 until 3) {
-                    val e = if (spectral == null) r * sensitivity[layer][0] + g * sensitivity[layer][1] + b * sensitivity[layer][2]
-                        else spectral.exposure(r, g, b, layer)
-                    var exposure = max(e, if (spectral == null) 0f else 1e-6f)
-                    if(additions!=null) exposure+=additions.addition(i%width,startRow+i/width,layer)
-                    exposure*=setup.time?.speed?.get(layer) ?: 1f
-                    val activation=response?.activation(exposure,layer) ?: (exposure / (exposure + half))
-                    developability[i * 3 + layer] = setup.time?.exposed(activation,layer) ?: activation
+        val sample = setup.artwork?.let { PhoneCoating.Sample() }
+        val flash = if (setup.artwork?.design?.lighting == null) null else sample!!.flash
+        PhonePixelWork.ranges(pixels, sample == null && additions == null && spectral == null) { first, end ->
+            for (i in first until end) {
+                var r = max(sourceValues[i * 3] * gain, 0f)
+                var g = max(sourceValues[i * 3 + 1] * gain, 0f)
+                var b = max(sourceValues[i * 3 + 2] * gain, 0f)
+                if (sample != null) {
+                    setup.artwork.sample(sample, i % width, startRow + i / width)
+                    for (l in 0 until layers) {
+                        halide[i * layers + l] = sample.coverage * sample.silver
+                        if (coupler != null) coupler[i * layers + l] = sample.coverage * (sample.coupler?.get(l)?.toFloat() ?: 1f)
+                    }
+                    if (sample.coverage == 0f) continue
+                    if (setup.artwork.design.hasPrint) {
+                        val d = if (setup.rear) sample.back else sample.front
+                        if (d[0] > 0) r *= 10f.pow(-d[0])
+                        if (d[1] > 0) g *= 10f.pow(-d[1])
+                        if (d[2] > 0) b *= 10f.pow(-d[2])
+                        if (flash != null) for (k in 0..2) {
+                            if (sample.front[k]>0f) flash[k] *= 10f.pow(-sample.front[k])
+                        }
+                    }
+                }
+                if (layers == 1) {
+                    var e = if (spectral == null) setup.monoWeights?.let { max(0f,r*it[0]+g*it[1]+b*it[2]) } ?: ((r + g + b) / 3f) else
+                        max(spectral.exposure(r, g, b, 0), 1e-6f)
+                    if(additions!=null) e+=additions.addition(i%width,startRow+i/width,0)
+                    e*=setup.time?.speed?.get(0) ?: 1f
+                    if(flash!=null) e+=setup.factoryDose(flash,0)
+                    val activation=response?.activation(e,0) ?: (e / (e + half))
+                    developability[i] = setup.time?.exposed(activation,0) ?: activation
+                } else {
+                    for (layer in 0 until 3) {
+                        val e = if (spectral == null) r * sensitivity[layer][0] + g * sensitivity[layer][1] + b * sensitivity[layer][2]
+                            else spectral.exposure(r, g, b, layer)
+                        var exposure = max(e, if (spectral == null) 0f else 1e-6f)
+                        if(additions!=null) exposure+=additions.addition(i%width,startRow+i/width,layer)
+                        exposure*=setup.time?.speed?.get(layer) ?: 1f
+                        if(flash!=null) exposure+=setup.factoryDose(flash,layer)
+                        val activation=response?.activation(exposure,layer) ?: (exposure / (exposure + half))
+                        // The archive and latent use physical front-to-back B,G,R. Response curves index R,G,B.
+                        val poolLayer=if(initial!=null) 2-layer else layer
+                        developability[i * 3 + poolLayer] = setup.time?.exposed(activation,layer) ?: activation
+                    }
                 }
             }
         }
@@ -269,11 +344,22 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val effects: PhoneFormationEffects,val dyeOpticalScale: FloatArray,
         val program: PhoneProcessProgram?,val spatial: PhoneDevelopmentSpatial?,val silverGrain: PhoneSilverGrain?,
         val time: PhoneFilmTime?,val transparency: PhoneTransparencyResponse?,val computePlan: FilmDevelopmentPlan?,
+        val coating: PhoneEmulsionGeometry?,
+        val artwork: PhoneCoating?, val support: FloatArray?,
+        val special: PhoneCoatingProcess?,
+        val dyeSupport: PhoneDyeSupport?,
     )
 
     private fun developmentSetup(latent: LatentState, requestedRecipe: Map<String, Any?>, fullHeight: Int): DevelopmentSetup {
         val recipe=com.filmfoundry.interchange.MaterialSnapshot.resolve(requestedRecipe,latent.metadata)
-        if (latent.metadata.containsKey(DataKernel.MATERIAL_SNAPSHOT_KEY)) requireReducedCoatings(recipe)
+        if (latent.metadata.containsKey(DataKernel.MATERIAL_SNAPSHOT_KEY)) {
+            val film=mapOf(recipe,"film").orEmpty()
+            if (com.filmfoundry.interchange.SpecialStockPairs.external(film)) {
+                val rows=mapOf(film,"coating_stack")!!["layers"] as List<*>
+                require(latent.metadata["coating_ids"]==rows.map { it as Map<*,*> }
+                    .filter { it["kind"]=="emulsion" }.map { it["id"] }) { "Missing physical coating order" }
+            } else requireReducedCoatings(recipe)
+        }
         val shape = pool(latent, "halide").shape
         if (shape.size != 3 || shape[2] !in listOf(1, 3)) throw KernelException("latent pools must have shape HxWx1 or HxWx3.")
         require(fullHeight >= shape[0]) { "fullHeight must contain the row block" }
@@ -298,13 +384,20 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val processModel=recipe[com.filmfoundry.interchange.PhoneProcessModels.OPTION]
         val interactive=com.filmfoundry.interchange.PhoneProcessModels.interactive(processModel)
         val material=mapOf(recipe,"film").orEmpty()
-        val program=PhoneProcessProgram.from(develop,subtractive,sourceMetadata["image_polarity"]=="positive",material,interactive,
+        val artwork = PhoneCoating.restore(PhoneRollArtwork.read(material["halide_pattern"]), sourceMetadata,
+            shape[1], fullHeight, matrix3(material, "dye_absorption_matrix", DEFAULT_ABSORPTION))
+        val partial = artwork?.design?.hasCoverage == true
+        val support = if (partial) permanentSupport(material, sourceMetadata["image_polarity"]) else null
+        val recordOptics=PhoneFormationProfile.hasRecordOptics(formationProfile)
+        val special=PhoneCoatingProcess.compile(material,develop,recordOptics)
+        require(special==null || (subtractive && materialSpectrum==null && spectral==null && artwork==null))
+        val program=if(special!=null) null else PhoneProcessProgram.from(develop,subtractive,sourceMetadata["image_polarity"]=="positive",material,interactive,
             com.filmfoundry.interchange.PhoneProcessModels.activationLedger(processModel),
             processModel==com.filmfoundry.interchange.PhoneProcessModels.CURRENT,
             doseResponse=PhoneFormationProfile.hasBathDose(formationProfile))
         val time=if(PhoneFormationProfile.hasTimeResponse(formationProfile))
             PhoneFilmTime(material,emptyMap(),develop,layers) else null
-        require(time?.hasProcessing!=true || program!=null) { "Film time processing requires an ordered material-pool program" }
+        require(time?.hasProcessing!=true || program!=null || special!=null) { "Film time processing requires an ordered material-pool program" }
         val timeMin = numberOf(mapOf(recipe, "develop")?.get("time_min"), 8f).coerceAtLeast(0f)
         val completion = if(develop.keys.any { it in listOf("temperature_c","concentration","agitation","agitation_time_s") }) PhoneProcessProgram.completion(develop)
             else (1.0 - exp((-timeMin / CHARACTERISTIC_TIME).toDouble())).toFloat().coerceIn(0f, 1f)
@@ -322,7 +415,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val minimum = if (useEmulsionRange) float3(material["density_min"], FloatArray(3) { .10f }) else FloatArray(3)
         val emulsionFloor = FloatArray(3)
         val ranges = FloatArray(3)
-        if(interactive) (material["density_max"] as? List<*>)?.let { values ->
+        if(interactive && special==null) (material["density_max"] as? List<*>)?.let { values ->
             require(values.size==3)
             for(l in 0..2) { val d=(values[l] as Number).toFloat();require(d.isFinite() && d in .1f..8f)
                 dyeOpticalScale[l]=if(stockRange) d else d/2f
@@ -333,6 +426,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
                 }
             }
         }
+        if(special!=null) for (c in 0..2) special.absorption[c].copyInto(absorption[c])
         var base = baseDensity(recipe)
         if(program!=null) {
             if(program.maskRemaining<1f) {
@@ -341,20 +435,43 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             }
             val auxiliary=float3(if(interactive) material["auxiliary_layer_density_rgb"] ?: material["auxiliary_density_rgb"] else material["auxiliary_density_rgb"],floatArrayOf(0f,0f,0f))
             val amount=if(interactive) numberOf(material["auxiliary_layer_amount"],1f).coerceIn(0f,1f) else 1f
+            if (support != null) for (c in 0..2) support[c] += auxiliary[c] * amount * program.auxiliaryRemaining
             base=FloatArray(3) { base[it]+auxiliary[it]*amount*program.auxiliaryRemaining }
         }
+        val supportStrength=numberOf(material["base_dye_interaction_strength"],.42f).coerceIn(0f,1f)
+        val dyeSupport=if(recordOptics && useEmulsionRange && subtractive && materialSpectrum==null &&
+            supportStrength>1e-7f && base.maxOrNull()!!-base.minOrNull()!!>1e-7f) {
+            val overlap=matrix3(material,"base_dye_interaction_matrix",
+                arrayOf(floatArrayOf(.90f,.08f,.02f),floatArrayOf(.06f,.88f,.06f),floatArrayOf(.02f,.1f,.88f)))
+            PhoneDyeSupport(absorption,emulsionFloor,base,overlap,supportStrength)
+        } else null
         if (useEmulsionRange) {
             val monoFloor = minimum.average().toFloat()
             for (c in 0..2) base[c] += if (layers == 1) monoFloor else emulsionFloor[c]
         }
         val meanRange = ranges.average().toFloat()
-        val silverScale = if (useEmulsionRange) meanRange * (if (program!!.hasColor) .72f else 1f) else SILVER_DENSITY
+        val silverScale = when {
+            special?.paper==true -> {
+                val high=float3(material["density_max"],FloatArray(3){1f})
+                val low=float3(material["density_min"],FloatArray(3))
+                (high.average()-low.average()).coerceAtLeast(1e-6).toFloat()
+            }
+            useEmulsionRange -> meanRange * (if (program!!.hasColor) .72f else 1f)
+            else -> SILVER_DENSITY
+        }
         val saltScale = if (useEmulsionRange) .12f * meanRange else .12f
         val retained = float3(mapOf(recipe, "film")?.get("retained_halide_density_rgb"), DEFAULT_RETAINED)
         val programPositive=program?.positiveFor(subtractive,absorption,retained,silverScale,saltScale) ?: false
         val effectsRecipe=program?.effectsRecipe(recipe) ?: recipe
+        val recordRanges=when {
+            !recordOptics || !subtractive || materialSpectrum!=null || artwork!=null -> null
+            special?.wet!=null -> floatArrayOf(1f,1f,1f)
+            useEmulsionRange && program!!.hasColor -> ranges
+            else -> null
+        }
         val effects=PhoneFormationEffects(effectsRecipe,sourceMetadata,shape[1],fullHeight,lightweight,
-            calibratedCloud=PhoneFormationProfile.hasCalibratedGrain(formationProfile))
+            calibratedCloud=PhoneFormationProfile.hasCalibratedGrain(formationProfile),
+            recordRanges=recordRanges,recordPositive=programPositive || special!=null)
         val metadata = developedMetadata(recipe, sourceMetadata, layers, subtractive, cross).toMutableMap()
         metadata["material_binding"]=com.filmfoundry.interchange.MaterialSnapshot.binding(sourceMetadata)
         if(program!=null) {
@@ -370,16 +487,25 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         }
         @Suppress("UNCHECKED_CAST")
         val process = (metadata["film_process_model"] as Map<String, Any?>).toMutableMap()
+        val response = PhoneReliefResponse.stock(material, sourceMetadata)
+        if (response != null) process["relief_response"] = response.record()
+        val coating = if (develop["form_emulsion_geometry"] == true) {
+            PhoneEmulsionGeometry(requireNotNull(response) { "Unsupported film.relief_response" },
+                layers, material, develop, timeMin, program?.steps.orEmpty()).also {
+                process[DataKernel.EMULSION_GEOMETRY_KEY] = it.record()
+            }
+        } else null
         if(formationProfile!=null) metadata[PhoneFormationProfile.OPTION]=formationProfile
         if(time!=null) process["phone_film_time"]=time.record
         if(lightweight) process["formation_budget"]=mapOf(
-            "profile" to formationProfile,"resolution" to "unchanged","chemical_program" to "unchanged",
+            "profile" to formationProfile,"resolution" to "unchanged","chemical_program" to (special?.model ?: "unchanged"),
             "omitted" to if(PhoneFormationProfile.omitsSpatial(formationProfile)) listOf("adjacency","dir_inhibition") else emptyList(),
             "simplified" to listOf("layer_dye_grain","silver_grain"),
             "incident_representation" to "parameter_driven_density_overlay_v1","scan" to "unchanged")
         if(program!=null) {
             process["ordered_process"]=program.record()
             if (useEmulsionRange) process["rgb_density_calibration"] = "stock_dmin_and_range_v1"
+            if (dyeSupport!=null) process["dye_support_interaction"]="phone_dye_support_v1"
             val implementation=(process["execution_implementation"] as Map<String,Any?>).toMutableMap()
             implementation["component_models"]=(implementation["component_models"] as Map<String,Any?>)+mapOf("develop" to program.model,"optical" to if(interactive) { if(stockRange) com.filmfoundry.interchange.PhoneOpticalDensityModels.CURRENT else com.filmfoundry.interchange.PhoneOpticalDensityModels.PREVIOUS } else "phone_compose_optical_pools_v1")
             process["execution_implementation"]=implementation
@@ -420,10 +546,33 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             if(source["halation"]!="omitted_v0") components["halation"]=source["halation"]
             implementation["component_models"]=components;process["execution_implementation"]=implementation
         }
+        if (artwork != null) {
+            process["roll_window"] = artwork.window
+            process["stock_pattern"] = (material["halide_pattern"] as Map<*, *>)["model"]
+            if (partial) process["emulsion_area"] = mapOf("model" to SpectralOptics.AREA_MODEL,
+                "support_density_rgb" to support!!.toList(), "source" to "stock_reserve")
+        }
+        if (special != null) {
+            metadata["image_polarity"]="positive"
+            metadata["color_system"]="positive_dye"
+            metadata["formed_image_components"]=listOf("dye")
+            metadata["image_formation_state"]="image_bearing"
+            process["coating_program"]=develop["coating_program"]
+            process["coating_reduction"]=special.model
+            val implementation=process["execution_implementation"] as Map<*,*>
+            val components=implementation["component_models"] as Map<*,*>
+            process["execution_implementation"]=implementation.entries.associate { it.key.toString() to it.value } +
+                ("component_models" to (components.entries.associate { it.key.toString() to it.value } +
+                    mapOf("develop" to special.model,"optical" to "phone_record_dye_density_v1")))
+        }
         metadata["film_process_model"] = process
-        if (materialSpectrum != null) metadata[SpectralOptics.MEDIUM_KEY] = mapOf(
-            "profile" to materialSpectrum.metadata, "base_component_amounts" to baseAmounts!!.toList()) +
-            if(effects.hasOverlay) mapOf("post_process_model" to "piecewise_rgb_density_overlay_v1") else emptyMap()
+        if (materialSpectrum != null) metadata[SpectralOptics.MEDIUM_KEY] = buildMap<String, Any?> {
+            put("profile", materialSpectrum.metadata)
+            put("base_component_amounts", baseAmounts!!.toList())
+            if (partial) put("emulsion_model", SpectralOptics.AREA_MODEL)
+            if (effects.hasOverlay) put(if (partial) "covered_density_model" else "post_process_model", SpectralOptics.POST_PROCESS_MODEL)
+            if (artwork?.design?.hasPrint == true) put("post_process_model", SpectralOptics.POST_PROCESS_MODEL)
+        }
         val spatial=if(!PhoneFormationProfile.omitsSpatial(formationProfile) && processModel==com.filmfoundry.interchange.PhoneProcessModels.CURRENT && program!=null)
             PhoneDevelopmentSpatial(material,develop,sourceMetadata,shape[1],fullHeight,layers,subtractive,program,effects) else null
         if(spatial!=null && spatial.requested && !spatial.enabled) {
@@ -438,7 +587,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         return DevelopmentSetup(shape[1], fullHeight, layers, hasCoupler, hasDye, sourceMetadata,
             preparedValues(metadata), completion, absorption, base, silverScale, saltScale, retained, baseAmounts, cross,effects,dyeOpticalScale,program,spatial,silver,time,
             transparency,
-            if(lightweight && spatial?.enabled!=true && formationCompute!=null) program?.computePlan(subtractive) else null)
+            if(lightweight && spatial?.enabled!=true && formationCompute!=null) program?.computePlan(subtractive) else null, coating, artwork, support, special, dyeSupport)
     }
 
     /** One read-only full-program pass; scalar normalization, never a full-size silver image. */
@@ -517,7 +666,7 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val width=setup.width;val program=setup.program;val effects=setup.effects
         val cross=setup.cross;val dyeOpticalScale=setup.dyeOpticalScale
         // Keep the existing consuming mutation order, including aliased caller pools.
-        if (consumeLatent && program==null) for (i in halideValues.indices) {
+        if (consumeLatent && program==null && setup.special==null) for (i in halideValues.indices) {
             val pixel=i/layers
                 val localCompletion=effects.completion(completion,pixel%width,startRow+pixel/width)
             val fraction = activationValues[i].coerceIn(0f, 1f) * localCompletion
@@ -544,15 +693,14 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
             }
         }
         val opticalValues = FloatArray(pixels * 3)
+        val surface = setup.coating?.let { FloatArray(pixels * 2) }
         val amountValues = if (baseAmounts == null) null else FloatArray(pixels * 9)
-        val overlayValues=if(baseAmounts != null && effects.hasOverlay) FloatArray(pixels*3) else null
-        // The phone process is pointwise. Carry only one pixel's final pools into
-        // optical composition, rather than copying four full-frame mutable pools.
-        val finalHalide = FloatArray(layers)
-        val finalSilver = FloatArray(layers)
-        val finalDye = FloatArray(layers)
-        val finalBleached = FloatArray(layers)
-        val pools=PhoneProcessProgram.Pools()
+        val sample = setup.artwork?.takeIf { it.design.hasCoverage || it.design.hasPrint }?.let { PhoneCoating.Sample() }
+        val printed = setup.artwork?.design?.hasPrint == true
+        val fractions = if (baseAmounts != null && setup.support != null) FloatArray(pixels) else null
+        val covered = if (fractions != null && effects.hasOverlay) FloatArray(pixels * 3) else null
+        val overlayValues = if (baseAmounts != null && (printed || (fractions == null && effects.hasOverlay)))
+            FloatArray(pixels * 3) else null
         // No spatial-rate approximation: only the explicitly lightweight pointwise program.
         // Preserve the consuming/aliased legacy API; row workers use detached inputs.
         val accelerated=setup.computePlan?.takeIf { !consumeLatent && spatial==null && formationCompute?.available(it)==true &&
@@ -575,106 +723,149 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
                 checkActive()
             }
         }
-        val useCloud=effects.calibratedCloud && effects.grain>0f && (subtractive || cross || silverNormalization==null)
+        val recordCloud=effects.recordCloud
+        val useCloud=!recordCloud && effects.calibratedCloud && effects.grain>0f && (subtractive || cross || silverNormalization==null)
+        val wet=setup.special?.wet
+        val dyeSupport=setup.dyeSupport
         val hasOverlay=effects.hasOverlay
-        for (pixel in 0 until pixels) {
-            if(pixel and 255==0) checkActive()
-            val x=pixel%width;val y=startRow+pixel/width
-            val firstRate=spatial?.firstRate(x,y) ?: 1f
-            val silverDeposit=effects.silverDeposit(x,y)
-            val localCompletion=effects.completion(if(program!=null) 1f else completion,x,y)
-            val cloud=if(useCloud) effects.pixelCloud(x,y) else 0f
-            var silverMean = 0f
-            var halideMean = 0f
-            for (layer in 0 until layers) {
-                val i = pixel * layers + layer
-                if(program!=null) {
-                    if(accelerated!=null) {
-                        val o=i*6;pools.halide=accelerated[o];pools.activation=accelerated[o+1];pools.silver=accelerated[o+2]
-                        pools.coupler=accelerated[o+3];pools.dye=accelerated[o+4];pools.bleached=accelerated[o+5]
-                    } else {
-                    pools.halide=halideValues[i];pools.activation=setup.time?.aged(activationValues[i],layer) ?: activationValues[i];pools.silver=silverValues[i]
-                    pools.coupler=couplerValues?.get(i) ?: 0f;pools.dye=dyeValues?.get(i) ?: 0f
-                    pools.bleached=bleached?.get(i) ?: 0f
-                    program.apply(pools,subtractive,localCompletion,layer,
-                        firstRate,spatial?.colorRate(x,y,layer) ?: 1f)
-                    }
-                    setup.time?.finish(pools,layer)
-                    finalHalide[layer]=pools.halide;finalSilver[layer]=pools.silver;finalDye[layer]=pools.dye;finalBleached[layer]=pools.bleached
-                    if(consumeLatent) {
-                        halideValues[i]=pools.halide;activationValues[i]=pools.activation;silverValues[i]=pools.silver
-                        couplerValues?.set(i,pools.coupler);dyeValues?.set(i,pools.dye);bleached?.set(i,pools.bleached)
-                    }
-                } else if (consumeLatent) {
-                    finalHalide[layer] = halideValues[i]
-                    finalSilver[layer] = silverValues[i]
-                    if (subtractive) finalDye[layer] = dyeValues!![i]
-                    else if (cross) finalDye[layer] = activationValues[i]
-                } else {
-                    val consumed = halideValues[i] * activationValues[i].coerceIn(0f, 1f) * localCompletion
-                    if (cross && subtractive) {
-                        val remaining = (halideValues[i] - consumed).coerceAtLeast(0f)
-                        finalHalide[layer] = 0f
-                        finalDye[layer] = dyeValues!![i] + min(couplerValues!![i], remaining)
-                        finalSilver[layer] = 0f
-                    } else if (cross) {
-                        finalHalide[layer] = (halideValues[i] - consumed).coerceAtLeast(0f)
-                        finalDye[layer] = consumed
-                        finalSilver[layer] = 0f
-                    } else {
-                        finalHalide[layer] = (halideValues[i] - consumed).coerceAtLeast(0f)
-                        if (subtractive) {
-                            val coupled = min(couplerValues!![i], consumed)
-                            finalDye[layer] = dyeValues!![i] + coupled
-                            finalSilver[layer] = 0f
-                        } else finalSilver[layer] = silverValues[i] + consumed
-                    }
-                }
-                // Imaging amounts vary; chemical ledger and support/base remain separate.
-                val imagingAmount=if(subtractive || cross) finalDye[layer] else finalSilver[layer]
-                val factor=when {
-                    effects.grain==0f || (silverNormalization!=null && finalDye[layer]==0f) -> 1f
-                    useCloud -> effects.densityGain(cloud,imagingAmount)
-                    else -> effects.grainFactor(x,y,layer,imagingAmount,grainSamples)
-                }
-                finalDye[layer]*=factor
-                if(silverNormalization==null) finalSilver[layer]*=factor
-                if (setup.transparency != null && !subtractive) finalSilver[layer] = setup.transparency.density(finalSilver[layer])
-                silverMean += finalSilver[layer]
-                halideMean += finalHalide[layer]
-            }
-            if (subtractive) setup.transparency?.dye(finalDye)
-            silverMean /= layers
-            halideMean /= layers
-            if(silverNormalization!=null && silverMean>0f) {
-                val varied=setup.silverGrain!!.normalized(silverMean,x,y,silverNormalization)
-                val ratio=varied/silverMean;for(l in 0 until layers) finalSilver[l]*=ratio
-                silverMean=varied
-            }
-            val bleachedDensity=if(program!=null) finalBleached.sum()/layers*setup.saltScale else 0f
-            for (c in 0 until 3) {
-                var density = base[c]
-                density += silverMean * setup.silverScale
-                density += halideMean * setup.saltScale * retained[c]
-                if(program!=null) density+=bleachedDensity*retained[c]
-                if (subtractive) {
-                    var dyeDensity = 0f
-                    for (layer in 0 until 3) dyeDensity += absorption[c][layer] * finalDye[layer]
-                    density += dyeDensity
-                } else if (cross) density += absorption[c][0] * finalDye[0]
-                val overlay=if(hasOverlay) effects.overlay(x,y,c)+silverDeposit else 0f
-                overlayValues?.set(pixel*3+c,overlay)
-                opticalValues[pixel * 3 + c] = max(density+overlay, 0f)
-            }
-            if (amountValues != null) {
+        // Only independent pixels may share the immutable process program.
+        val independent = !consumeLatent && sample == null && spatial == null && surface == null && accelerated == null
+        PhonePixelWork.ranges(pixels, independent) { first, end ->
+            val samples = if (first == 0) grainSamples else PhoneFormationEffects.GrainSamples()
+            // The phone process is pointwise. Carry only one pixel's final pools into
+            // optical composition, rather than copying four full-frame mutable pools.
+            val finalHalide = FloatArray(layers)
+            val finalSilver = FloatArray(layers)
+            val finalDye = FloatArray(layers)
+            val finalBleached = FloatArray(layers)
+            val beforeGrain = FloatArray(3)
+            val scratch = FloatArray(3)
+            val supportChange = FloatArray(3)
+            val pools=PhoneProcessProgram.Pools()
+            for (pixel in first until end) {
+                if(first == 0 && pixel and 255==0) checkActive()
+                val x=pixel%width;val y=startRow+pixel/width
+                if (sample != null) setup.artwork!!.sample(sample, x, y)
+                val fraction = sample?.coverage ?: 1f
+                if (fractions != null) fractions[pixel] = fraction
+                val firstRate=spatial?.firstRate(x,y) ?: 1f
+                val silverDeposit=effects.silverDeposit(x,y)
+                val localCompletion=effects.completion(if(program!=null || setup.special!=null) 1f else completion,x,y)
+                val cloud=if(useCloud) effects.pixelCloud(x,y) else 0f
+                var silverMean = 0f
+                var halideMean = 0f
                 for (layer in 0 until layers) {
-                    if (subtractive) amountValues[pixel*9+layer] = finalDye[layer]*dyeOpticalScale[layer]
-                    else if (cross && layer == 0) amountValues[pixel*9] = finalDye[0]
-                    amountValues[pixel*9+3] += finalSilver[layer] / layers
-                    amountValues[pixel*9+4] += finalHalide[layer] / layers
-                    amountValues[pixel*9+5] += (if(program!=null) finalBleached[layer] else bleached?.get(pixel*layers+layer) ?: 0f) / layers
+                    val i = pixel * layers + if(setup.special==null) layer else 2-layer
+                    if(program!=null || setup.special!=null) {
+                        if(accelerated!=null) {
+                            val o=i*6;pools.halide=accelerated[o];pools.activation=accelerated[o+1];pools.silver=accelerated[o+2]
+                            pools.coupler=accelerated[o+3];pools.dye=accelerated[o+4];pools.bleached=accelerated[o+5]
+                        } else {
+                        pools.halide=halideValues[i];pools.activation=setup.time?.aged(activationValues[i],layer) ?: activationValues[i];pools.silver=silverValues[i]
+                        pools.coupler=couplerValues?.get(i) ?: 0f;pools.dye=dyeValues?.get(i) ?: 0f
+                        pools.bleached=bleached?.get(i) ?: 0f
+                        if(setup.special!=null) setup.special.develop(pools,layer,localCompletion)
+                        else program!!.apply(pools,subtractive,localCompletion,layer,
+                            firstRate,spatial?.colorRate(x,y,layer) ?: 1f)
+                        }
+                        setup.time?.finish(pools,layer)
+                        finalHalide[layer]=pools.halide;finalSilver[layer]=pools.silver;finalDye[layer]=pools.dye;finalBleached[layer]=pools.bleached
+                        if(consumeLatent) {
+                            halideValues[i]=pools.halide;activationValues[i]=pools.activation;silverValues[i]=pools.silver
+                            couplerValues?.set(i,pools.coupler);dyeValues?.set(i,pools.dye);bleached?.set(i,pools.bleached)
+                        }
+                    } else if (consumeLatent) {
+                        finalHalide[layer] = halideValues[i]
+                        finalSilver[layer] = silverValues[i]
+                        if (subtractive) finalDye[layer] = dyeValues!![i]
+                        else if (cross) finalDye[layer] = activationValues[i]
+                    } else {
+                        val consumed = halideValues[i] * activationValues[i].coerceIn(0f, 1f) * localCompletion
+                        if (cross && subtractive) {
+                            val remaining = (halideValues[i] - consumed).coerceAtLeast(0f)
+                            finalHalide[layer] = 0f
+                            finalDye[layer] = dyeValues!![i] + min(couplerValues!![i], remaining)
+                            finalSilver[layer] = 0f
+                        } else if (cross) {
+                            finalHalide[layer] = (halideValues[i] - consumed).coerceAtLeast(0f)
+                            finalDye[layer] = consumed
+                            finalSilver[layer] = 0f
+                        } else {
+                            finalHalide[layer] = (halideValues[i] - consumed).coerceAtLeast(0f)
+                            if (subtractive) {
+                                val coupled = min(couplerValues!![i], consumed)
+                                finalDye[layer] = dyeValues!![i] + coupled
+                                finalSilver[layer] = 0f
+                            } else finalSilver[layer] = silverValues[i] + consumed
+                        }
+                    }
+                    if (program == null && setup.special == null && bleached != null) finalBleached[layer] = bleached[i]
+                    if (surface != null) setup.coating!!.accumulate(surface, pixel, layer,
+                        finalDye[layer], finalSilver[layer], finalHalide[layer], finalBleached[layer], fraction)
+                    // Chemistry and dry volume use actual stock. Optics require amounts per coated area.
+                    if (fraction != 1f) {
+                        val inv = if (fraction > 0f) 1f / fraction else 0f
+                        finalDye[layer] *= inv
+                        finalSilver[layer] *= inv
+                        finalHalide[layer] *= inv
+                        finalBleached[layer] *= inv
+                    }
+                    // Imaging amounts vary; chemical ledger and support/base remain separate.
+                    val imagingAmount=if(subtractive || cross) finalDye[layer] else finalSilver[layer]
+                    if (wet!=null || dyeSupport!=null) beforeGrain[layer]=finalDye[layer]
+                    if (!recordCloud && effects.grain!=0f && (silverNormalization==null || finalDye[layer]!=0f)) {
+                        val factor=if(useCloud) effects.densityGain(cloud,imagingAmount)
+                            else effects.grainFactor(x,y,layer,imagingAmount,samples)
+                        finalDye[layer]*=factor
+                        if(silverNormalization==null) finalSilver[layer]*=factor
+                    }
+                    if (setup.transparency != null && !subtractive) finalSilver[layer] = setup.transparency.density(finalSilver[layer])
+                    silverMean += finalSilver[layer]
+                    halideMean += finalHalide[layer]
                 }
-                for (k in 6..8) amountValues[pixel*9+k] = baseAmounts!![k].toFloat()
+                if (recordCloud) effects.varyRecords(x,y,finalDye)
+                if (wet!=null) wet.compose(beforeGrain,finalDye,scratch)
+                if (dyeSupport!=null) dyeSupport.correction(beforeGrain,scratch,supportChange)
+                if (subtractive) setup.transparency?.dye(finalDye)
+                silverMean /= layers
+                halideMean /= layers
+                if(silverNormalization!=null && silverMean>0f) {
+                    val varied=setup.silverGrain!!.normalized(silverMean,x,y,silverNormalization)
+                    val ratio=varied/silverMean;for(l in 0 until layers) finalSilver[l]*=ratio
+                    silverMean=varied
+                }
+                val bleachedDensity=if(program!=null || setup.special?.paper==true) finalBleached.sum()/layers*setup.saltScale else 0f
+                for (c in 0 until 3) {
+                    var density = base[c]
+                    density += silverMean * setup.silverScale
+                    density += halideMean * setup.saltScale * retained[c]
+                    if(program!=null || setup.special?.paper==true) density+=bleachedDensity*retained[c]
+                    if (subtractive) {
+                        var dyeDensity = 0f
+                        for (layer in 0 until 3) dyeDensity += absorption[c][layer] * finalDye[layer]
+                        density += dyeDensity
+                        if (dyeSupport!=null) density += supportChange[c]
+                    } else if (cross) density += absorption[c][0] * finalDye[0]
+                    val overlay=if(hasOverlay) effects.overlay(x,y,c)+silverDeposit else 0f
+                    val print = if (printed) sample!!.front[c] + sample.back[c] else 0f
+                    val index = pixel * 3 + c
+                    if (covered != null) covered[index] = overlay
+                    if (overlayValues != null) overlayValues[index] = if (fractions == null) overlay + print else print
+                    val intact = max(density + overlay, 0f)
+                    val mixed = if (fraction == 1f) intact else PhoneCoating.mix(intact, setup.support!![c], fraction)
+                    val floor = setup.special?.supportFloor
+                    opticalValues[index] = if (floor == null) mixed + print else 2f * (mixed + print) + floor[c]
+                }
+                if (amountValues != null) {
+                    for (layer in 0 until layers) {
+                        if (subtractive) amountValues[pixel*9+layer] = finalDye[layer]*dyeOpticalScale[layer]
+                        else if (cross && layer == 0) amountValues[pixel*9] = finalDye[0]
+                        amountValues[pixel*9+3] += finalSilver[layer] / layers
+                        amountValues[pixel*9+4] += finalHalide[layer] / layers
+                        amountValues[pixel*9+5] += finalBleached[layer] / layers
+                    }
+                    for (k in 6..8) amountValues[pixel*9+k] = baseAmounts!![k].toFloat()
+                }
             }
         }
         val optical = FloatNd(intArrayOf(shape[0], shape[1], 3), opticalValues)
@@ -706,10 +897,14 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
         val amounts = amountValues?.let { FloatNd(intArrayOf(shape[0], shape[1], 9), it) }
         return OpticalMaster(
             opticalDensityRgb = optical,
-            clearBaseOpticalDensityRgb = base.copyOf(),
+            clearBaseOpticalDensityRgb = setup.special?.supportFloor?.let { floor -> FloatArray(3) { c -> 2f*base[c]+floor[c] } }
+                ?: dyeSupport?.clearBase(base) ?: base.copyOf(),
             metadata = metadata,
             spectralComponentAmounts = amounts,
             spectralPostProcessDensityRgb = overlayValues?.let { FloatNd(intArrayOf(shape[0],shape[1],3),it) },
+            emulsionGeometry = surface?.let { FloatNd(intArrayOf(shape[0], shape[1], 2), it) },
+            spectralArea = fractions?.let { SpectralArea(FloatNd(intArrayOf(shape[0], shape[1]), it),
+                covered?.let { values -> FloatNd(intArrayOf(shape[0], shape[1], 3), values) }) },
         )
     }
 
@@ -779,15 +974,16 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
     private fun identityFromRecipe(recipe: Map<String, Any?>, subtractive: Boolean): MutableMap<String, Any?> {
         val polarity = polarityOf(recipe, recipe)
         val positive = polarity == "positive"
+        val paper = com.filmfoundry.interchange.SpecialStockPairs.paper(mapOf(recipe,"film").orEmpty())
         return mutableMapOf(
-            "medium_family" to "film",
-            "medium_process" to if (positive) "slide" else if (subtractive) "negative" else "bw_negative",
+            "medium_family" to if(paper) "paper" else "film",
+            "medium_process" to if(paper) "positive" else if (positive) "slide" else if (subtractive) "negative" else "bw_negative",
             "image_polarity" to polarity,
-            "view_mode" to "transmissive",
-            "base_type" to if (positive || !subtractive) "clear_base" else "orange_mask",
+            "view_mode" to if(paper) "reflective" else "transmissive",
+            "base_type" to if(paper) "opaque_reflecting_support" else if (positive || !subtractive) "clear_base" else "orange_mask",
             "color_system" to if (!subtractive) "bw_silver" else if (positive) "positive_dye" else "color_negative_dye",
             "compatible_interpreters" to listOf(
-                if (positive) "positive_transparency_scan" else "negative_scan",
+                if(paper) "reflective_scan" else if (positive) "positive_transparency_scan" else "negative_scan",
             ),
         )
     }
@@ -869,6 +1065,18 @@ class PhoneReducedKernel(private val formationCompute: FilmDevelopmentCompute?=n
     }
 
     companion object {
+        fun reliefLampEv(recipe: Map<String,Any?>): Float {
+            val scanner=recipe["scanner"] as? Map<*,*>
+            val inherited=PhoneScanModels.lightDefaults(recipe)
+            val light=PhoneReflection({ key -> scanner?.get(key) ?: recipe[key] ?: inherited[key] })
+            light.meterSurface {
+                val settings=PhoneScanModels.slabSettings(recipe)
+                PhoneSlab.clearReturn(settings,light)+
+                    PhoneReliefScan(PhoneScanModels.reliefSettings(recipe),settings,light).flat
+            }
+            return light.ev
+        }
+
         const val HALF_SATURATION = 0.18f
         const val CHARACTERISTIC_TIME = 8f
         const val SILVER_DENSITY = 0.85f

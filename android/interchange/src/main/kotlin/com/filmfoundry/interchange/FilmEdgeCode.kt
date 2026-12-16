@@ -40,22 +40,31 @@ object FilmEdgeCode {
     }
 
     fun pattern(batch: Int, frame: Int): EdgeMarkPattern {
-        val pairs = payload(batch, frame).chunked(2).map(String::toInt)
+        val row=code(payload(batch,frame),10)
+        return EdgeMarkPattern.fromCells(row.size,9,BooleanArray(row.size*9) { row[it % row.size] })
+    }
+
+    fun modules(digitCount: Int,quiet: Int)=quiet*2+11*(digitCount/2+2)+13
+
+    // Long symbols are not constrained by the 128-column stencil file format.
+    internal fun code(digits: String,quiet: Int): BooleanArray {
+        val pairs=digits.chunked(2).map(String::toInt)
         val checksum = (105 + pairs.mapIndexed { index, pair -> (index + 1) * pair }.sum()) % 103
-        val row = BooleanArray(99) // 10 quiet + 6 eleven-module symbols + 13 stop + 10 quiet
-        var x = 10
+        val row=BooleanArray(modules(digits.length,quiet))
+        var x=quiet
         for (value in listOf(105) + pairs + checksum + 106) {
             val symbol = if (value == 106) "2331112" else widths[value]
             for ((i, width) in symbol.withIndex()) repeat(width.digitToInt()) { row[x++] = i % 2 == 0 }
         }
-        return EdgeMarkPattern.fromCells(row.size,9,BooleanArray(row.size*9) { row[it % row.size] })
+        return row
     }
 }
 
 /** Factory lettering and code stay in 4–82%; the lower frame mark has its own 84–99% slot. */
 class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, val codeStyle: String,
     marker: String, leftward: Boolean, private val top: EdgeMarkPattern?, private val bottom: EdgeMarkPattern?,
-    private val flipTop: Boolean, private val flipBottom: Boolean, seed: Int=0, composition: EdgeComposition?=null) {
+    private val flipTop: Boolean, private val flipBottom: Boolean, seed: Int=0, composition: EdgeComposition?=null,
+    labels: Map<String,String> = emptyMap(),pitchMm: Double=36.0,half: Int?=null) {
     val generatedCode = if(composition==null && bottom!=null) null else when(codeStyle) {
         "code128c" -> FilmEdgeCode.pattern(batch,frame)
         "blocks" -> tracks(batch,frame,seed)
@@ -67,10 +76,13 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
         else listOf("top" to composition.top, "bottom" to composition.bottom).filter { (_,row) -> row.any { it.kind=="barcode" } }.map { it.first }
     private val free = composition?.free?.let { plate ->
         fun resolve(component: FreeEdgePlate.Component, owner: Int): SlotRaster = when (component.kind) {
+            "field" -> SlotRaster.text(labels[component.option].orEmpty(),plate.font)
             "text" -> SlotRaster.text(component.option.ifBlank { name }, plate.font)
             "stencil" -> SlotRaster.pattern(EdgeMarkPattern.decode(component.option))
-            "barcode" -> SlotRaster.pattern(when (component.option) {
-                "code128c" -> FilmEdgeCode.pattern(batch, owner)
+            "barcode" -> if(component.option=="code128c") {
+                val bits=FilmEdgeCode.code(component.digits(batch,owner),component.quiet)
+                SlotRaster(bits.size,1) { x,_->bits[x] }
+            } else SlotRaster.pattern(when (component.option) {
                 "legacy" -> FactoryLabelPattern.create("FF", batch).let { original ->
                     EdgeMarkPattern.fromCells(128, 9, BooleanArray(128 * 9) { i -> original.ink(92 + (i % 128) / 4, i / 128) })
                 }
@@ -78,7 +90,7 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
                 else -> motifs(batch, owner, seed, component.option)
             })
             "direction" -> directionStencil(component.option, leftward)
-            else -> {
+            "number" -> {
                 val number = if (component.option == "previous_A_arrow") (frame - 1).coerceAtLeast(0) else frame
                 val digits = SlotRaster.text(number.toString() + if ('A' in component.option) "A" else "", plate.font)
                 if ("arrow" !in component.option) digits else {
@@ -90,8 +102,9 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
                     }
                 }
             }
+            else -> error("Unsupported mobile plate component")
         }
-        FreeBand(plate.top, frame, flipTop, ::resolve) to FreeBand(plate.bottom, frame, flipBottom, ::resolve)
+        FreeBand(plate.top,frame,flipTop,pitchMm,half,::resolve) to FreeBand(plate.bottom,frame,flipBottom,pitchMm,half,::resolve)
     }
     private val upperBand: ComposedBand?
     private val lowerBand: ComposedBand?
@@ -195,23 +208,55 @@ class RegisteredFilmPlate(private val name: String, batch: Int, val frame: Int, 
 }
 
 private class FreeBand(components: List<FreeEdgePlate.Component>, frame: Int, private val flip: Boolean,
+                       private val pitchMm: Double,private val half: Int?,
                        resolve: (FreeEdgePlate.Component, Int) -> SlotRaster) {
     private data class Stamp(val x: Int, val y: Int, val right: Int, val bottom: Int, val ink: SlotRaster)
-    private val designs = components.flatMap { component -> component.placements(frame).map { (left, owner) ->
-        Stamp(left, component.y, left + component.width, component.y + component.height, resolve(component, owner))
+    private data class Design(val part: FreeEdgePlate.Component,val left: Int,val mask: SlotRaster)
+    private val designs=components.flatMap { part -> part.placements(frame).map { (left,owner) ->
+        Design(part,left,resolve(part,owner))
     } }
+
+    /** Repeat the unpadded motif at the requested pitch. Evaluate only one
+     * horizontal line per track, not an expanded high-resolution plate. */
+    private fun metric(part: FreeEdgePlate.Component,mask: SlotRaster,width: Int,span: Int): SlotRaster {
+        val module=(part.printOptions!!.getValue("module_mm") as Number).toDouble()
+        val step=width*module/pitchMm
+        val start=(span-part.printedWidth(pitchMm)*width/1000)/2
+        val tracks=if(part.option=="blocks") 2 else 1
+        val bits=BooleanArray(span*tracks)
+        for(x in 0 until span) {
+            val pos=x+.5-start
+            if(pos<0 || pos>=span-2*start) continue
+            val unit=kotlin.math.floor(pos/step).toInt()
+            val sx=when(part.option) {
+                "blocks" -> 8+2*(unit%56)
+                "code128c" -> unit%mask.w
+                else -> 4+unit%120
+            }
+            bits[x]=mask.ink(sx,0)
+            if(tracks==2) bits[x+span]=mask.ink(sx,6)
+        }
+        return SlotRaster(span,tracks) { x,y -> bits[y*span+x] }
+    }
     private var sized = emptyList<Stamp>()
     private var lastWidth = 0
     private var lastHeight = 0
 
     fun ink(x: Int, y: Int, width: Int, height: Int): Boolean {
         if (width != lastWidth || height != lastHeight) {
-            sized = designs.mapNotNull { (left, top, right, bottom, mask) ->
-                val a = Math.rint(left * width / 1000.0).toInt()
-                val b = Math.rint(top * height / 1000.0).toInt()
-                val c = Math.rint(right * width / 1000.0).toInt()
-                val d = Math.rint(bottom * height / 1000.0).toInt()
-                if (c <= a || d <= b) null else Stamp(a, b, c, d, mask.fit(c - a, d - b))
+            sized=designs.mapNotNull { (part,left,mask) ->
+                val paired=part.kind=="field" && half!=null
+                val origin=if(paired) (half!!*1000+left)*.5 else left.toDouble()
+                val extent=if(paired) part.width*.5 else part.width.toDouble()
+                val a=Math.rint(origin*width/1000).toInt()
+                val b=Math.rint(part.y*height/1000.0).toInt()
+                val c=if(part.printOptions==null) Math.rint((origin+extent)*width/1000).toInt()
+                    else a+Math.rint(extent*width/1000).toInt()
+                val d=Math.rint((part.y+part.height)*height/1000.0).toInt()
+                if(c<=a || d<=b) return@mapNotNull null
+                val pixels=if(part.printOptions?.containsKey("module_mm")==true) metric(part,mask,width,c-a)
+                    else mask.fit(c-a,d-b)
+                Stamp(a,b,c,d,pixels)
             }
             lastWidth = width
             lastHeight = height

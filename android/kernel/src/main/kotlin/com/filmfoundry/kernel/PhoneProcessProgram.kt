@@ -102,6 +102,12 @@ internal class PhoneProcessProgram private constructor(val key: String,val steps
     private val gamma=FloatArray(steps.size) { if (selective(it)) baths[it].gamma else 1f }
     private val gammaExponent=FloatArray(steps.size) { gamma[it]-1f }
     private val compensation=FloatArray(steps.size) { if (selective(it)) baths[it].compensation else 0f }
+    // Compile only the complete, unit-contact negative sequence. Auxiliary
+    // removal is already represented by auxiliaryRemaining in the base.
+    private val completeNegative = key=="color_negative" && doseResponse && activationLedger &&
+        interactive && !mismatch && actions.contentEquals(intArrayOf(1,3,4,8)) &&
+        fractions.all { it==1f } && gammaExponent[0]==0f && compensation[0]==0f &&
+        localDyeDamage.all { it==0f } && dyeCoupling==1f
     private val maskDyeDamage=stock("experimental_mask_bleach_dye_damage",.16f)
     val maskRemaining=steps.indices.filter { steps[it]["action"]=="bleach_mask_dye" }.fold(1f) { n,i->n*(1-fractions[i]) }
     val auxiliaryRemaining=steps.indices.filter { steps[it]["action"]=="remove_auxiliary" }.fold(1f) { n,i->n*(1-fractions[i]) }
@@ -129,6 +135,25 @@ internal class PhoneProcessProgram private constructor(val key: String,val steps
         return FilmDevelopmentPlan(this,color,values)
     }
     fun apply(p: Pools,hasDye: Boolean,localRate: Float,layer: Int=0,firstRate: Float=1f,colorRate: Float=1f,projection: Projection?=null) {
+        if (completeNegative && hasDye && projection==null &&
+            localRate==1f && firstRate==1f && colorRate==1f) {
+            val reactive=p.halide*p.activation.coerceIn(0f,1f)
+            val converted=reactive+(p.halide-reactive)*unitFog[0]
+            val coupled=min(p.coupler,converted)
+            p.coupler=max(0f,p.coupler-coupled)
+            p.dye+=coupled
+            // Complete bleach transfers all silver into the fixable pool.
+            // Complete fixation removes both salts and their latent activity.
+            p.silver=0f
+            p.halide=0f
+            p.bleached=0f
+            p.activation=0f
+            return
+        }
+        applyOrdered(p,hasDye,localRate,layer,firstRate,colorRate,projection)
+    }
+
+    internal fun applyOrdered(p: Pools,hasDye: Boolean,localRate: Float,layer: Int,firstRate: Float,colorRate: Float,projection: Projection?) {
         projection?.let { it.firstSilver=0f;it.firstColorDye=0f }
         for(i in steps.indices) {
             val action=actions[i]

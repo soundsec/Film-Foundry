@@ -19,6 +19,7 @@ internal fun editFreeEdgePlate(activity: ComponentActivity, shell: MobileShell, 
     val panel = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(shell.dp(16), 0, shell.dp(16), 0) }
     val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     val error = TextView(activity)
+    val fields=com.filmfoundry.interchange.FrameExposure.fields
     shell.note(panel, "坐标按 1000 单位片宽和片边高填写。条码可另设重复周期。", "Use 1000 units for one factory pitch and rebate height. Barcode repeat is independent.")
     panel.addView(list)
     lateinit var render: () -> Unit
@@ -35,11 +36,12 @@ internal fun editFreeEdgePlate(activity: ComponentActivity, shell: MobileShell, 
         }
     }
     render = {
+        error.text = ""
         list.removeAllViews()
         for ((side, components) in listOf("top" to draft.top, "bottom" to draft.bottom)) {
             shell.note(list, if (side == "top") "上边" else "下边", if (side == "top") "Top" else "Bottom")
             components.forEachIndexed { index, item ->
-                val label = "${item.kind} · ${item.x}, ${item.y} · ${item.width} × ${item.height}"
+                val label = (if(item.kind=="field") item.option else item.kind)+" · ${item.x}, ${item.y} · ${item.width} × ${item.height}"
                 shell.action(list, label, label) {
                     AlertDialog.Builder(activity).setTitle(label)
                         .setItems(arrayOf(c("编辑", "Edit"), c("移除", "Remove"))) { _, which ->
@@ -49,10 +51,11 @@ internal fun editFreeEdgePlate(activity: ComponentActivity, shell: MobileShell, 
             }
             if (components.size < 40) shell.action(list, "添加组件…", "Add component…") {
                 val options = listOf("text" to "", "number" to "plain", "direction" to "arrow", "barcode" to "code128c", "stencil" to "FFEM1:1x1:80")
+                val extras=arrayOf(c("光圈","Aperture"),c("快门","Shutter"),c("焦距","Focal length"),"ISO",c("底片尺寸","Film size"))
                 AlertDialog.Builder(activity).setTitle(c("添加组件", "Add component"))
-                    .setItems(arrayOf(c("文字", "Text"), c("片号", "Number"), c("方向", "Direction"), c("条码", "Barcode"), c("点阵", "Stencil"))) { _, which ->
-                        val (kind, option) = options[which]
-                        val row = listOf(kind, 40, 720, 300, 220, option)
+                    .setItems(arrayOf(c("文字", "Text"), c("片号", "Number"), c("方向", "Direction"), c("条码", "Barcode"), c("点阵", "Stencil"))+extras) { _, which ->
+                        val (kind, option) = options.getOrNull(which) ?: ("field" to fields[which-options.size])
+                        val row = listOf(kind, 40, if(side=="top") 40 else 740, 300, 220, option)
                         componentEditor(side, null, if (kind == "barcode") row + 1000 else row)
                     }.show()
             }
@@ -60,9 +63,10 @@ internal fun editFreeEdgePlate(activity: ComponentActivity, shell: MobileShell, 
     }
     render()
     shell.action(panel, "选择字形", "Choose typeface") {
-        val fonts = listOf("grid", "rounded", "sans")
-        AlertDialog.Builder(activity).setItems(arrayOf(c("方格体", "Square grid"), c("圆笔黑体", "Rounded sans"), c("细线印刷体", "Light sans"))) { _, which ->
+        val fonts = listOf("grid", "rounded", "sans","print_sans")
+        AlertDialog.Builder(activity).setItems(arrayOf(c("方格体", "Square grid"), c("圆笔黑体", "Rounded sans"), c("细线印刷体", "Light sans"),c("印刷黑体","Print sans"))) { _, which ->
             draft = FreeEdgePlate.read(draft.record() + ("font" to fonts[which]))
+            render()
         }.show()
     }
     shell.action(panel, "复制 FFPL2", "Copy FFPL2") {
@@ -84,8 +88,15 @@ internal fun editFreeEdgePlate(activity: ComponentActivity, shell: MobileShell, 
     }
     panel.addView(error)
     shell.decorate(panel)
-    AlertDialog.Builder(activity).setTitle(c("自由边字排版", "Free edge plate"))
+    val dialog = AlertDialog.Builder(activity).setTitle(c("自由边字排版", "Free edge plate"))
         .setView(ScrollView(activity).apply { addView(panel) }).setNegativeButton(c("取消", "Cancel"), null)
         .setNeutralButton(c("清除排版", "Clear plate")) { _, _ -> save(null) }
-        .setPositiveButton(c("应用", "Apply")) { _, _ -> save(draft.record()) }.show()
+        .setPositiveButton(c("应用", "Apply"), null).create()
+    dialog.setOnShowListener {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            save(draft.record())
+            dialog.dismiss()
+        }
+    }
+    dialog.show()
 }

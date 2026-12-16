@@ -6,11 +6,22 @@ import numpy as np
 
 from film_foundry.contracts.coating_stack import RECORDS
 from ..computation_control import checkpoint
+from ..execution_topology import reference_execution_enabled
 from ..spectral_exposure import compile_spectral_exposure, map_layer_exposure, map_spectral_coefficients
 
 
 def emulsions(film):
     return [row for row in film.coating_stack["layers"] if row["kind"] == "emulsion"]
+
+
+def load_factory_dyes(state, supplies, pools=None):
+    if not supplies:
+        return
+    if pools is None:
+        pools = {key: np.broadcast_to(np.asarray(amounts, np.float32), state.halide.shape).copy()
+                 for key, (_, amounts) in supplies.items()}
+    state.bath_dyes = pools
+    state.bath_dye_absorption = {key: rgb for key, (rgb, _) in supplies.items()}
 
 
 def record_indices(rows, count):
@@ -80,28 +91,74 @@ def received_light(light, film, row, count, record):
     return map_layer_exposure(light, film, layer=record)[..., 0]
 
 
-def optical_path(film, side, *, live_filters=False, coupler_pattern=None):
+def patterned_masks(film):
+    """Only colored couplers change light transport before development."""
+    from ..roll_coating import has_field
+    if not film.coating_stack:
+        return {}
+    masks = {row["id"]: RECORDS.index(row["record"]) for row in emulsions(film) if "masking_coupler" in row}
+    if not masks or has_field(film.halide_pattern, "coupler"):
+        return masks
+    changed = {key for row in film.halide_pattern.get("shapes", ())
+               for key, values in row.get("layer_stock", {}).items() if values["coupler"] != 1.}
+    return {key: index for key, index in masks.items() if key in changed}
+
+
+def mask_ratios(u, v, pattern, layers):
+    from ..roll_coating import has_field, has_layer_stock, layer_stock_regions, sample_field
+    if not has_layer_stock(pattern):
+        return sample_field(u, v, pattern, "coupler")
+    ratios = {}
+    for key, mask, stock in layer_stock_regions(u, v, pattern, layers):
+        if stock["coupler"] != 1.:
+            if key not in ratios:
+                ratios[key] = np.ones(mask.shape, np.float32)
+            ratios[key][mask] = stock["coupler"]
+    if has_field(pattern, "coupler"):
+        records = sample_field(u, v, pattern, "coupler")
+        for key, index in layers.items():
+            if key in ratios:
+                ratios[key] *= records[..., index]
+            else:
+                ratios[key] = records[..., index]
+    return ratios
+
+
+def optical_path(film, side, *, live_filters=False, coupler_pattern=None, include_return=False):
     """Mid-depth transmission to each receptor, full coating OD to the next."""
     gain = np.ones(3, np.float32)
     fallback = np.ones(3, np.float32)
     filters = ()
     layers = film.coating_stack["layers"]
-    for row in (reversed(layers) if side == "base" else layers):
+    path = reversed(layers) if side == "base" else layers
+    if include_return:
+        path = (*layers, *reversed(layers[:-1]))
+    for row in path:
         if live_filters and "non_imaging" in row:
             # Its current inventories supply the entire wet filter density.
             continue
         density = row["density_rgb"]
+        if not live_filters:
+            for dye in row.get("preloaded_dyes", {}).values():
+                amount = row["amount"] * dye["equivalents_per_unit"]
+                density = density + amount * np.asarray(dye["density_rgb"], np.float32)
         spec = row.get("masking_coupler")
         if spec and not live_filters:
             amount = row["amount"] * row["coupler_fraction"] * spec["fraction"]
             if coupler_pattern is not None:
-                record = RECORDS.index(row["record"])
-                amount = amount * coupler_pattern[..., record, None]
+                ratio = (coupler_pattern.get(row["id"]) if isinstance(coupler_pattern, dict)
+                         else coupler_pattern[..., RECORDS.index(row["record"])])
+                if ratio is not None:
+                    amount = amount * ratio[..., None]
             density = density + amount * np.asarray(spec["density_rgb"], np.float32)
         if row["kind"] == "support":
-            from .integration import _base_and_mask_density
+            from ..base_optics import base_and_mask_density as _base_and_mask_density
             density, _ = _base_and_mask_density(film)
         transmission = np.power(10., -np.asarray(density, np.float32))
+        if include_return and row["kind"] == "support":
+            # Cross a tinted support face on the way in and out of the reflector.
+            gain = gain * transmission**2 * np.asarray(row["reflectance_rgb"], np.float32)
+            continue
         if row["kind"] == "filter" and "spectrum" in row and film.spectral_exposure_profile is not None:
             filters += (tuple(map(tuple, row["spectrum"])),)
             fallback *= transmission
@@ -130,6 +187,8 @@ def physical_material(material, rows):
         vectors["coupler_capacity"] = tuple(v*r["coupler_fraction"] for v, r in zip(vectors["coupler_capacity"], rows))
     fractions = tuple(row.get("iodide_mole_fraction") for row in rows)
     vectors["iodide_mole_fraction"] = fractions if None not in fractions else None
+    if any("dissolution_factor" in row for row in rows):
+        vectors["dissolution_factors"] = tuple(row.get("dissolution_factor", 1.) for row in rows)
     matrix = material.dye_absorption_matrix
     return replace(material, layer_count=len(rows), coating_ids=tuple(row["id"] for row in rows),
                    masking_couplers=mixture(rows), **vectors,
@@ -137,7 +196,7 @@ def physical_material(material, rows):
 
 
 def _physical_doses(image, film, material, side, addition, duration, rows, indices, coupler_pattern=None):
-    from .integration import _material_degradation_state
+    from .stock_material import _material_degradation_state
     from .reciprocity import layer_efficiency
     from .time_history import storage_response
     pool_index = {row["id"]: i for i, row in enumerate(rows)}
@@ -154,27 +213,51 @@ def _physical_doses(image, film, material, side, addition, duration, rows, indic
             extra = np.asarray(addition, np.float32)
         if extra.shape != (*image.shape[:2], material.layer_count) or not np.isfinite(extra).all() or np.min(extra) < 0:
             raise ValueError("Invalid stock-record exposure addition")
-    for row, gain in optical_path(film, side, coupler_pattern=coupler_pattern):
+    from film_foundry.contracts.coating_stack import support_reflectance
+    backed = support_reflectance(film.coating_stack) is not None
+    if backed and side == "base":
+        dose.fill(0.)
+        return dose, None if stored is None else stored[1][indices]
+    seen = set()
+    for row, gain in optical_path(film, side, coupler_pattern=coupler_pattern, include_return=backed):
         checkpoint()
         i = pool_index[row["id"]]
         record = indices[i]
+        # A single RGB primary only receives its own filtered plane. Keep
+        # both passes through a reflective support and the original clamp.
+        primary = None
+        if (not reference_execution_enabled() and film.spectral_exposure_profile is None
+                and "sensitivity_rgb" in row and image.dtype == gain.dtype == np.float32):
+            sensitivity = np.asarray(row["sensitivity_rgb"], np.float32)
+            active = np.flatnonzero(sensitivity)
+            if active.size == 1 and sensitivity[active[0]] == 1.:
+                primary = int(active[0])
         for start in range(0, image.shape[0], 128):
             checkpoint()
             local_gain = gain[start:start+128] if gain.ndim == 3 else gain
-            exposure = received_light(image[start:start+128] * local_gain, film, row, material.layer_count, record)
-            if addition is not None:
+            if primary is None:
+                exposure = received_light(image[start:start+128] * local_gain, film, row, material.layer_count, record)
+            else:
+                exposure = image[start:start+128, :, primary] * local_gain[..., primary]
+                np.maximum(exposure, 0., out=exposure)
+            if addition is not None and i not in seen:
                 exposure += extra[start:start+128, :, record]
-            dose[start:start+128, :, i] = exposure * (2.**row["speed_ev"] * speed * balance[record])
-        if efficiency is not None:
-            dose[..., i] *= efficiency[record]
-        if stored is not None:
-            dose[..., i] *= stored[0][record]
+            part = exposure * (2.**row["speed_ev"] * speed * balance[record])
+            if efficiency is not None:
+                part *= efficiency[record]
+            if stored is not None:
+                part *= stored[0][record]
+            if i in seen:
+                dose[start:start+128, :, i] += part
+            else:
+                dose[start:start+128, :, i] = part
+        seen.add(i)
     return dose, None if stored is None else stored[1][indices]
 
 
 def _stock_doses(image, film, material, side, addition, duration, rows, indices):
     """Reuse the calibrated stock records for coatings receiving the same light."""
-    from .integration import stock_record_exposure
+    from .latent_exposure import stock_record_exposure
     dose = np.empty((*image.shape[:2], len(rows)), np.float32)
     pool_index = {row["id"]: i for i, row in enumerate(rows)}
     previous = None
@@ -185,7 +268,7 @@ def _stock_doses(image, film, material, side, addition, duration, rows, indices)
         if key != previous:
             source = image if np.all(gain == 1.) else image * gain
             receptor = (replace(film, spectral_exposure_profile=None, layer_sensitivity_matrix=(sensitivity,)*3,
-                                coating_stack=None)
+                                coating_stack=None, halide_pattern=None)
                         if sensitivity else film)
             records, fog = stock_record_exposure(source, receptor, material.layer_count, addition, duration)
             previous = key
@@ -263,6 +346,16 @@ def bath_parameters(film, material, program, compatibility, rates):
     specs = layer_definitions(film.coating_stack)
     if specs:
         physical = replace(physical, non_imaging_layers=specs)
+    if (any("deposition_pore" in spec for spec in specs)
+            or any(step.silver_contact and step.silver_contact.solution.silver_exchange_per_s for step in steps)):
+        count = 0
+        barriers = []
+        for row in film.coating_stack["layers"]:
+            if row["kind"] == "emulsion":
+                count += 1
+            elif row["kind"] == "support" and 0 < count < len(rows) and count not in barriers:
+                barriers.append(count)
+        physical = replace(physical, pore_barriers=tuple(barriers))
     rules = (compatibility.reaction_profile or {}).get("reagents", {})
     if any("dye_yield_by_record" in rule for rule in rules.values()):
         names = tuple(row["record"] for row in rows) if material.layer_count != 1 else ("mono",) * len(rows)

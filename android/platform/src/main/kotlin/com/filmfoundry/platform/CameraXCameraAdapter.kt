@@ -49,6 +49,7 @@ class CameraXCameraAdapter(
     private val nativeLens: NativeCameraCatalog.Lens? = null,
     @Volatile private var nativeSettings: NativeCaptureSettings = NativeCaptureSettings(),
     private val viewerOnly: Boolean = false,
+    private val orientSaved: Boolean = nativeLens!=null,
 ) : CameraAdapter, StoredStillCamera {
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var imageCapture = ImageCapture.Builder()
@@ -61,14 +62,24 @@ class CameraXCameraAdapter(
         .build()
     private val latestAnalysis = AtomicReference<CameraXImageProxy?>()
     private val viewerSample=AtomicReference<((Result<List<Double>>)->Unit)?>(null)
-    private val viewerFrames=AtomicReference<((ViewerPreviewFrame)->Unit)?>(null)
-    private var streamingRgb: FloatArray?=null
+    private val viewerFrames=AtomicReference<((CameraXImageProxy)->Unit)?>(null)
     private val streamingPlanes=ViewerPlaneScratch()
     private val viewerReady=AtomicReference<()->Boolean>({ true })
     private val viewerFailure=AtomicReference<((Throwable)->Unit)?>(null)
     fun streamViewerFrames(deliver: (ViewerPreviewFrame)->Unit,failed: (Throwable)->Unit,ready: ()->Boolean={true}) {
+        var rgb: FloatArray?=null
+        bindFrames({ packet ->
+            val size=packet.width*packet.height*3
+            val scratch=rgb?.takeIf { it.size==size } ?: FloatArray(size).also { rgb=it }
+            deliver(CameraXCaptureBridge.preview(packet,scratch))
+        },failed,ready)
+    }
+    fun streamViewerRows(deliver: (ViewerStreamFrame)->Unit,failed: (Throwable)->Unit,ready: ()->Boolean={true}) =
+        bindFrames({ packet -> deliver(CameraXCaptureBridge.streamPreview(packet)) },failed,ready)
+
+    private fun bindFrames(deliver: (CameraXImageProxy)->Unit,failed: (Throwable)->Unit,ready: ()->Boolean) {
         check(viewerOnly && viewerAnalysisEnabled)
-        viewerFrames.set(deliver);viewerFailure.set(failed);viewerReady.set(ready)
+        viewerFailure.set(failed);viewerReady.set(ready);viewerFrames.set(deliver)
     }
     fun sampleViewerLight(done: (Result<List<Double>>)->Unit) {
         check(viewerOnly && viewerAnalysisEnabled) { "One-shot viewer light requires an analysis-only session" }
@@ -98,7 +109,33 @@ class CameraXCameraAdapter(
     }
     data class NativeZoom(val ratio: Float,val minimum: Float,val maximum: Float)
     fun lensLabel(zh: Boolean): String=nativeLens?.label(zh) ?: if(zh) "默认相机" else "Default camera"
+    fun finderLensLabel(): String?=nativeLens?.finderLabel()
+    fun finderFrontFacing(): Boolean?=nativeLens?.front
+    val controlLimits by lazy {
+        if(viewerOnly || motionFrames || nativeLens==null) NativeControlLimits()
+        else NativeControlLimits.from(nativeLens.characteristics)
+    }
+    @Volatile var meteredIso: Int?=null
+        private set
+    @Volatile var meteredShutterNs: Long?=null
+        private set
+    @Volatile var currentFocus: Float?=null
+        private set
     fun nativeRequests(): NativeCaptureSettings=nativeSettings
+    /** Transient focus-only preview. The regular settings transaction commits the final
+     * position and supersedes any unfinished preview request on this same control. */
+    @SuppressLint("UnsafeOptInUsageError")
+    fun previewFocus(distance: Float,finished: ()->Unit) {
+        val camera=liveCamera ?: return finished()
+        val max=controlLimits.focusMax ?: return finished()
+        if(!distance.isFinite() || distance !in 0f..max) return finished()
+        val future=try {
+            androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl)
+                .setCaptureRequestOptions(requestOptions(nativeSettings.copy(focusDiopters=distance)))
+        } catch(_: IllegalStateException) { finished();return }
+        // Preview completion only frees the slot. The final transaction owns error reporting.
+        future.addListener({ finished() },mainExecutor())
+    }
     @SuppressLint("UnsafeOptInUsageError")
     fun applyNativeSettings(settings: NativeCaptureSettings,checkFormat: Boolean=true,done: (Throwable?)->Unit) {
         val camera=liveCamera ?: return done(CaptureNotReady("Camera is not ready"))
@@ -120,29 +157,7 @@ class CameraXCameraAdapter(
             nativeControlSerial.incrementAndGet();finish(CaptureNotReady("Native camera controls timed out"))
         } }
         nativeTimeout=timeout;nativeHandler.postDelayed(timeout,15_000)
-        val options=androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
-            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK,settings.lockAe)
-            .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK,settings.lockAwb)
-        val temperature=settings.colorTemperatureK
-        if(temperature==null) options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE,settings.whiteBalance)
-        else {
-            val gains=colorTemperatureGains(temperature)
-            options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_OFF)
-                .setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE,CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
-                .setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS,android.hardware.camera2.params.RggbChannelVector(gains[0],gains[1],gains[2],gains[3]))
-                .setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_TRANSFORM,android.hardware.camera2.params.ColorSpaceTransform(intArrayOf(
-                    1,1,0,1,0,1, 0,1,1,1,0,1, 0,1,0,1,1,1)))
-        }
-        settings.iso?.let {
-            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF)
-            options.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY,it)
-            options.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME,settings.exposureNs!!)
-        }
-        settings.focusDiopters?.let {
-            options.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_OFF)
-            options.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE,it)
-        }
-        val future=try { androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(options.build()) }
+        val future=try { androidx.camera.camera2.interop.Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(requestOptions(settings)) }
             catch(error: Exception) { finish(error);return }
         future.addListener({
             if(liveCamera !== camera || nativeControlSerial.get()!=serial) return@addListener
@@ -158,6 +173,37 @@ class CameraXCameraAdapter(
             } },mainExecutor())
         },mainExecutor())
     }
+    @SuppressLint("UnsafeOptInUsageError")
+    private fun requestOptions(settings: NativeCaptureSettings): androidx.camera.camera2.interop.CaptureRequestOptions {
+        // Replacing the entire option set also removes all overrides when returning to auto.
+        val options=androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+        if(settings.lockAe) options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK,true)
+        if(settings.lockAwb) options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK,true)
+        val temperature=settings.colorTemperatureK
+        if(temperature!=null) {
+            require(android.os.Build.VERSION.SDK_INT>=36)
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE,CaptureRequest.COLOR_CORRECTION_MODE_CCT)
+                .setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE,temperature)
+        } else if(settings.whiteBalance!=CaptureRequest.CONTROL_AWB_MODE_AUTO) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE,settings.whiteBalance)
+        }
+        settings.iso?.let {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF)
+            options.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY,it)
+            options.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME,settings.exposureNs!!)
+        }
+        settings.focusDiopters?.let {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_OFF)
+            options.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE,it)
+        }
+        if(android.os.Build.VERSION.SDK_INT>=36 && controlLimits.nativeShutterPriority && settings.priorityNs!=null) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_ON)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_PRIORITY_MODE,CaptureRequest.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME,settings.priorityNs)
+        }
+        return options.build()
+    }
     fun nativeZoom(): NativeZoom?=liveCamera?.cameraInfo?.zoomState?.value?.let { NativeZoom(it.zoomRatio,it.minZoomRatio,it.maxZoomRatio) }
     /** Nonblocking native controls. Preview coordinates must come from PreviewView's factory. */
     fun zoomTo(ratio: Float,done: (Throwable?)->Unit) {
@@ -167,24 +213,33 @@ class CameraXCameraAdapter(
         val future=camera.cameraControl.setZoomRatio(ratio.coerceIn(state.minimum,state.maximum))
         future.addListener({ if(liveCamera === camera) done(runCatching { future.get();Unit }.exceptionOrNull()) },mainExecutor())
     }
-    fun meterAt(point: androidx.camera.core.MeteringPoint,done: (Boolean,Throwable?)->Unit) {
+    fun meterAt(focus: androidx.camera.core.MeteringPoint?,exposure: androidx.camera.core.MeteringPoint?,
+                done: (Boolean,Throwable?)->Unit) {
         val camera=liveCamera ?: return done(false,CaptureNotReady("Camera is not ready"))
-        var flags=0
-        if(nativeSettings.focusDiopters==null) flags=flags or androidx.camera.core.FocusMeteringAction.FLAG_AF
-        if(nativeSettings.iso==null && !nativeSettings.lockAe) flags=flags or androidx.camera.core.FocusMeteringAction.FLAG_AE
-        if(nativeSettings.whiteBalance==1 && !nativeSettings.lockAwb) flags=flags or androidx.camera.core.FocusMeteringAction.FLAG_AWB
-        if(flags==0) return done(false,CaptureRejected("Focus and metering are locked or manual"))
-        val action=androidx.camera.core.FocusMeteringAction.Builder(point,flags)
-            .setAutoCancelDuration(4,TimeUnit.SECONDS).build()
+        val af=focus?.takeIf { controlLimits.afRegion && nativeSettings.focusDiopters==null }
+        val ae=exposure?.takeIf { controlLimits.aeRegion && nativeSettings.iso==null && !nativeSettings.lockAe }
+        val builder=when {
+            af!=null -> androidx.camera.core.FocusMeteringAction.Builder(af,androidx.camera.core.FocusMeteringAction.FLAG_AF).apply {
+                if(ae!=null) addPoint(ae,androidx.camera.core.FocusMeteringAction.FLAG_AE)
+                setAutoCancelDuration(4,TimeUnit.SECONDS)
+            }
+            ae!=null -> androidx.camera.core.FocusMeteringAction.Builder(ae,androidx.camera.core.FocusMeteringAction.FLAG_AE).disableAutoCancel()
+            else -> {
+                val clear=camera.cameraControl.cancelFocusAndMetering()
+                clear.addListener({ if(liveCamera===camera) done(false,runCatching { clear.get() }.exceptionOrNull()) },mainExecutor())
+                return
+            }
+        }
+        val action=builder.build()
         if(!camera.cameraInfo.isFocusMeteringSupported(action)) return done(false,CaptureRejected("Point metering unavailable"))
         val future=camera.cameraControl.startFocusAndMetering(action)
         future.addListener({ if(liveCamera === camera) {
-            val result=runCatching { future.get().isFocusSuccessful };done(result.getOrDefault(false),result.exceptionOrNull())
+            val result=runCatching { future.get().isFocusSuccessful && af!=null };done(result.getOrDefault(false),result.exceptionOrNull())
         } },mainExecutor())
     }
     fun stillGeometry(): IntArray?=imageCapture.resolutionInfo?.let { intArrayOf(it.resolution.width,it.resolution.height,it.rotationDegrees) }
     override fun plannedOrientationDegrees(): Int?=stillGeometry()?.get(2)
-    override fun plannedDimensions(): Pair<Int,Int>?=if(nativeSettings.format=="raw") null else stillGeometry()?.let { if(nativeLens!=null && it[2] in listOf(90,270)) it[1] to it[0] else it[0] to it[1] }
+    override fun plannedDimensions(): Pair<Int,Int>?=if(nativeSettings.format=="raw") null else stillGeometry()?.let { if(orientSaved && it[2] in listOf(90,270)) it[1] to it[0] else it[0] to it[1] }
     @Synchronized fun setNativeExposureIndex(index: Int): NativeExposure {
         if(Looper.myLooper() == Looper.getMainLooper()) throw CaptureRejected("Exposure adjustment must run on a worker thread")
         ensureBound();val state=nativeExposure()
@@ -234,7 +289,8 @@ class CameraXCameraAdapter(
                         .apply { resolution()?.let(::setResolutionSelector) }
                     configureNative(captureBuilder)
                     val candidate = captureBuilder.build().also { it.flashMode=when(nativeSettings.flash) { "on"->ImageCapture.FLASH_MODE_ON;"auto"->ImageCapture.FLASH_MODE_AUTO;else->ImageCapture.FLASH_MODE_OFF } }
-                    if(frameWidth>0 && frameHeight>0 && outputFormat!=ImageCapture.OUTPUT_FORMAT_RAW) candidate.setCropAspectRatio(android.util.Rational(frameWidth,frameHeight))
+                    // Exact native streams already have this grid. A second crop in target rotation can trim portrait captures.
+                    if(nativeLens==null && frameWidth>0 && frameHeight>0 && outputFormat!=ImageCapture.OUTPUT_FORMAT_RAW) candidate.setCropAspectRatio(android.util.Rational(frameWidth,frameHeight))
                     if (viewerAnalysisEnabled) imageAnalysis.setAnalyzer(cameraExecutor) { image ->
                         try {
                             if(!viewerOnly || bound && (viewerSample.get()!=null || viewerFrames.get()!=null)) {
@@ -243,10 +299,8 @@ class CameraXCameraAdapter(
                                     if(viewerOnly && viewerFrames.get()!=null) streamingPlanes else null)
                                 val streaming=viewerFrames.get()
                                 if(viewerOnly && streaming!=null) {
-                                    val size=packet.width*packet.height*3
-                                    val scratch=streamingRgb?.takeIf { it.size==size } ?: FloatArray(size).also { streamingRgb=it }
-                                    // The stream consumes synchronously; no frame pixels escape to UI or storage.
-                                    streaming(CameraXCaptureBridge.preview(packet,scratch))
+                                    // Plane storage can be reused when the synchronous reader returns.
+                                    streaming(packet)
                                 }
                                 else if(viewerOnly) viewerSample.getAndSet(null)?.let { done ->
                                     val result=runCatching { ViewerIlluminantSampler.mean(CameraXCaptureBridge.preview(packet)) }
@@ -327,51 +381,90 @@ class CameraXCameraAdapter(
     @Synchronized
     override fun sourceFileName()=if(nativeSettings.format=="raw") "source.dng" else "source.jpg"
 
+    private data class MeterSample(val iso: Int,val ns: Long,val time: Long)
+    @Volatile private var lastAuto: MeterSample?=null
+
+    @SuppressLint("UnsafeOptInUsageError")
     @Synchronized
     override fun saveStill(target: File): StoredStillInfo {
         if(viewerOnly) throw CaptureRejected("Viewer light sessions cannot expose a roll")
         if(Looper.myLooper() == Looper.getMainLooper()) throw CaptureRejected("Still capture must run on a worker thread")
         ensureBound();ensureOutputFormat(nativeSettings.format=="ultra_hdr",nativeSettings.format=="raw")
-        val nativeEv=nativeExposure();val nativeZoomRatio=nativeZoom()?.ratio ?: 1f
         require(!target.exists()) { "capture source must not be overwritten" }
+        val plan=nativeSettings
+        if(plan.priorityNs==null || controlLimits.nativeShutterPriority) return saveBoundStill(target,plan)
+        val sample=lastAuto?.takeIf { android.os.SystemClock.elapsedRealtime()-it.time<2000 }
+            ?: throw CaptureNotReady("Wait for the exposure meter")
+        val shot=plan.forMeteredShot(sample.iso,sample.ns,requireNotNull(controlLimits.iso))
+        val active=liveCamera ?: throw CaptureNotReady("Camera is not ready")
+        val control=androidx.camera.camera2.interop.Camera2CameraControl.from(active.cameraControl)
+        // This is a worker. Change only the per-shot requests and always restore the
+        // metering preview, even on timeout, cancellation or an image-save error.
+        lastAuto=null
+        try {
+            control.setCaptureRequestOptions(requestOptions(shot)).get(15,TimeUnit.SECONDS)
+            if(active!==liveCamera) throw CaptureNotReady("Camera changed during exposure")
+            return saveBoundStill(target,shot)
+        } finally {
+            if(active===liveCamera) {
+                lastAuto=null
+                control.setCaptureRequestOptions(requestOptions(plan)).get(15,TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    private fun saveBoundStill(target: File,shot: NativeCaptureSettings): StoredStillInfo {
+        val nativeEv=nativeExposure();val nativeZoomRatio=nativeZoom()?.ratio ?: 1f
         lastStillResult.set(null)
         val done=CountDownLatch(1);val abandoned=AtomicBoolean(false);val error=AtomicReference<Throwable?>()
-        imageCapture.takePicture(ImageCapture.OutputFileOptions.Builder(target).build(),cameraExecutor,
+        imageCapture.takePicture(ImageCapture.OutputFileOptions.Builder(target).build(),mainExecutor(),
             object: ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) { if(abandoned.get()) target.delete();done.countDown() }
                 override fun onError(exception: ImageCaptureException) { error.set(exception);if(abandoned.get()) target.delete();done.countDown() }
             })
         try {
-            val timeout=maxOf(30L,(nativeSettings.exposureNs ?: 0L)/1_000_000_000L+15L)
+            val timeout=maxOf(30L,(shot.shutterNs ?: 0L)/1_000_000_000L+15L)
             if(!done.await(timeout,TimeUnit.SECONDS)) throw CaptureNotReady("Still capture timed out")
             error.get()?.let { throw CaptureNotReady(it.message ?: "Still capture failed") }
             java.io.FileOutputStream(target,true).use { it.fd.sync() }
-            if(nativeSettings.format=="raw") {
-                val size=DngRawDecoder.storedDimensions(target,applyOrientation=true)
-                val result=lastStillResult.get().orEmpty()
-                return StoredStillInfo(size.first,size.second,CaptureRecord(CaptureKind.SENSOR_RAW_DNG,false,
-                    sourceEncoding="stored_sensor_dng_v2",bitDepth=null,
-                    exposureTimeNs=(result["exposure_time_ns"] as? Number)?.toLong(),iso=(result["iso"] as? Number)?.toInt()),
-                    mapOf("native_exposure_compensation" to nativeEv.metadata(),"native_zoom_ratio" to nativeZoomRatio,
-                        "native_capture_requests" to nativeSettings.metadata(),"native_camera" to (nativeLens?.metadata() ?: emptyMap<String,Any?>()),
-                        "native_capture_result" to result,"stored_pixel_orientation" to "dng_exif_v1"))
-            }
-            val size=JpegSize.read(target)
-            val exif=android.media.ExifInterface(target.path)
-            val orientation=exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1).let { if(it in 1..8) it else 1 }
-            val pixels=CapturePixelOrientation(size.first,size.second,if(nativeLens!=null) orientation else 1)
-            val seconds=exif.getAttributeDouble("ExposureTime",0.0)
-            val iso=exif.getAttributeInt("ISOSpeedRatings",0).takeIf { it > 0 }
+            val raw=nativeSettings.format=="raw"
             val hdr=nativeSettings.format=="ultra_hdr"
-            return StoredStillInfo(pixels.width,pixels.height,CaptureRecord(if(hdr) CaptureKind.ULTRA_HDR_GAINMAP else CaptureKind.DISPLAY_REFERRED_SRGB,true,
-                sourceEncoding=if(hdr) "stored_ultra_hdr_jpeg_r_v1" else "iec61966_2_1_srgb",bitDepth=8,hdrGainmap=if(hdr) "present_not_applied" else "absent",
-                exposureTimeNs=if(seconds > 0) (seconds*1e9).toLong() else null,iso=iso),
-                extra=mapOf("native_exposure_compensation" to nativeEv.metadata(),"native_zoom_ratio" to nativeZoomRatio,
-                    "native_capture_requests" to nativeSettings.metadata(),"native_camera" to (nativeLens?.metadata() ?: emptyMap<String,Any?>()),
-                    "stored_pixel_orientation" to if(nativeLens!=null) "exif_v1" else "encoded_v0",
-                    "native_capture_result" to lastStillResult.get().orEmpty(),
-                    "exif_focal_length_mm" to exif.getAttributeDouble("FocalLength",0.0).takeIf { it>0 },
-                    "exif_equivalent_focal_length_mm" to exif.getAttributeInt("FocalLengthIn35mmFilm",0).takeIf { it>0 }))
+            val result=lastStillResult.get().orEmpty()
+            // DNG EXIF support varies by vendor. The measured still result is a fallback.
+            val exif=try { android.media.ExifInterface(target.path) }
+                catch(e: java.io.IOException) { if(!raw) throw e else null }
+                catch(e: IllegalArgumentException) { if(!raw) throw e else null }
+            fun measurement(tag: String)=exif?.getAttributeDouble(tag,0.0)?.takeIf { it.isFinite() && it>0 }
+            val orientation=if(orientSaved) exif?.getAttributeInt("Orientation",1)?.takeIf { it in 1..8 } ?: 1 else 1
+            val size=if(raw) DngRawDecoder.storedDimensions(target,applyOrientation=true) else {
+                val (w,h)=JpegSize.read(target)
+                CapturePixelOrientation(w,h,orientation).let { it.width to it.height }
+            }
+            val extra=mapOf("native_exposure_compensation" to nativeEv.metadata(),"native_zoom_ratio" to nativeZoomRatio,
+                "native_capture_requests" to nativeSettings.metadata(),"native_camera" to (nativeLens?.metadata() ?: emptyMap<String,Any?>()),
+                "stored_pixel_orientation" to when { raw->"dng_exif_v1";orientSaved->"exif_v1";else->"encoded_v0" },
+                "native_capture_result" to result,
+                "shutter_priority" to nativeSettings.priorityNs?.let {
+                    mapOf("strategy" to if(shot.priorityNs==null) "metered_iso" else "native","requested_iso" to shot.iso)
+                },
+                "applied_exif_orientation" to if(raw) null else orientation,
+                "exif_aperture" to measurement("FNumber"),
+                "exif_focal_length_mm" to measurement("FocalLength"),
+                "exif_equivalent_focal_length_mm" to measurement("FocalLengthIn35mmFilm")?.toInt())
+            val record=CaptureRecord(when {
+                raw -> CaptureKind.SENSOR_RAW_DNG
+                hdr -> CaptureKind.ULTRA_HDR_GAINMAP
+                else -> CaptureKind.DISPLAY_REFERRED_SRGB
+            },!raw,sourceEncoding=when {
+                raw -> "stored_sensor_dng_v2"
+                hdr -> "stored_ultra_hdr_jpeg_r_v1"
+                else -> "iec61966_2_1_srgb"
+            },bitDepth=if(raw) null else 8,hdrGainmap=if(hdr) "present_not_applied" else "absent",
+                exposureTimeNs=measurement("ExposureTime")?.let { Math.round(it*1e9) }?.takeIf { it>0 }
+                    ?: (result["exposure_time_ns"] as? Number)?.toLong()?.takeIf { it>0 },
+                iso=(measurement("PhotographicSensitivity") ?: measurement("ISOSpeedRatings"))?.toInt()?.takeIf { it>0 }
+                    ?: (result["iso"] as? Number)?.toInt()?.takeIf { it>0 })
+            return StoredStillInfo(size.first,size.second,record,extra)
         } finally { abandoned.set(true) }
     }
 
@@ -507,6 +600,15 @@ class CameraXCameraAdapter(
         val iso=result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY)
         val exposureNs=result.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME)
         val aperture=result.get(android.hardware.camera2.CaptureResult.LENS_APERTURE)
+        if(nativeSettings.priorityNs!=null && !controlLimits.nativeShutterPriority &&
+            iso!=null && iso>0 && exposureNs!=null && exposureNs>0 &&
+            result.get(android.hardware.camera2.CaptureResult.CONTROL_AE_MODE)==CaptureRequest.CONTROL_AE_MODE_ON &&
+            result.get(android.hardware.camera2.CaptureResult.CONTROL_CAPTURE_INTENT)==CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW) {
+            lastAuto=MeterSample(iso,exposureNs,android.os.SystemClock.elapsedRealtime())
+        }
+        meteredIso=iso
+        meteredShutterNs=exposureNs
+        currentFocus=result.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE)
         val ev=if(state!="inactive" && iso!=null && iso>0 && exposureNs!=null && exposureNs>0 && aperture!=null && aperture>0f) {
             val seconds=exposureNs/1e9
             val value=kotlin.math.log2(aperture.toDouble()*aperture/seconds)-kotlin.math.log2(iso/100.0)
@@ -530,37 +632,24 @@ class CameraXCameraAdapter(
                 lastStillResult.set(mapOf("sensor_timestamp_ns" to result.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP),
                     "iso" to result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY),
                     "exposure_time_ns" to result.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME),
+                    "aperture" to result.get(android.hardware.camera2.CaptureResult.LENS_APERTURE),
                     "focal_length_mm" to result.get(android.hardware.camera2.CaptureResult.LENS_FOCAL_LENGTH),
                     "focus_diopters" to result.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE),
+                    "ae_mode" to result.get(android.hardware.camera2.CaptureResult.CONTROL_AE_MODE),
+                    "af_mode" to result.get(android.hardware.camera2.CaptureResult.CONTROL_AF_MODE),
+                    "awb_mode" to result.get(android.hardware.camera2.CaptureResult.CONTROL_AWB_MODE),
+                    "awb_lock" to result.get(android.hardware.camera2.CaptureResult.CONTROL_AWB_LOCK),
+                    "color_temperature_k" to if(android.os.Build.VERSION.SDK_INT>=36) result.get(android.hardware.camera2.CaptureResult.COLOR_CORRECTION_COLOR_TEMPERATURE) else null,
                     "active_physical_id" to physical))
             }
         })
     }
     private fun validateNativeSettings(lens: NativeCameraCatalog.Lens,settings: NativeCaptureSettings=nativeSettings) {
-        val chars=lens.characteristics
         val format=CameraOutputCatalog.streamFormat(settings.format,motionFrames)
         if(frameWidth>0 && frameHeight>0) require(lens.sizes(format).any { (it.first==frameWidth && it.second==frameHeight) || (it.first==frameHeight && it.second==frameWidth) }) { "Selected lens and format cannot provide this roll's capture size" }
         require(settings.format!="ultra_hdr" || lens.ultraHdr) { "Ultra HDR is unavailable for this camera selection" }
         require(settings.format!="raw" || lens.rawCapture) { "RAW file capture is unavailable for this selection" }
-        require(!settings.torch && settings.flash=="off" || chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true) { "This camera has no flash unit" }
-        require(!settings.lockAe || chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE)==true)
-        require(!settings.lockAwb || chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)==true)
-        val awbModes=chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: intArrayOf()
-        if(settings.colorTemperatureK==null) require(awbModes.contains(settings.whiteBalance)) { "White balance mode unavailable" }
-        else {
-            require(awbModes.contains(CaptureRequest.CONTROL_AWB_MODE_OFF)) { "This camera cannot turn auto white balance off" }
-            val keys=chars.availableCaptureRequestKeys.orEmpty()
-            require(keys.contains(CaptureRequest.COLOR_CORRECTION_GAINS) && keys.contains(CaptureRequest.COLOR_CORRECTION_MODE)) { "This camera cannot apply a color temperature" }
-        }
-        settings.iso?.let { iso ->
-            require((chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()).contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) { "Manual sensor control unavailable" }
-            require(chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.contains(iso)==true)
-            require(chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.contains(settings.exposureNs!!)==true)
-        }
-        settings.focusDiopters?.let {
-            require(chars.availableCaptureRequestKeys.orEmpty().contains(CaptureRequest.LENS_FOCUS_DISTANCE)) { "Manual focus requests unavailable" }
-            require(it <= (chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f))
-        }
+        require(controlLimits.forLens(settings)==settings) { "Unsupported manual control for the selected camera" }
         if(motionFrames) require(settings==NativeCaptureSettings()) { "Native still controls are not applied to motion capture" }
     }
     @SuppressLint("UnsafeOptInUsageError")

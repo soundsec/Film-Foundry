@@ -1,5 +1,7 @@
 package com.filmfoundry.workflow
 
+import com.filmfoundry.interchange.PhoneScanModels
+
 /** Known cross-frontend capability differences. Reporting preserves every recipe field. */
 object PhoneRecipeCapabilities {
     enum class Stage { CAPTURE, DEVELOP, SCAN }
@@ -36,7 +38,21 @@ object PhoneRecipeCapabilities {
         }
         if(stage!=Stage.SCAN) {
             add("film.material_response",Status.REDUCED)
-            if (film["coating_stack"] != null) add("film.coating_stack", Status.PRESERVED)
+            val external=com.filmfoundry.interchange.SpecialStockPairs.external(film)
+            if (film["coating_stack"] != null) add("film.coating_stack", when {
+                external -> if (runCatching { com.filmfoundry.kernel.PhoneCoatingProcess.sensitivity(film,section("exposure")["film_side"]=="base") }.isSuccess &&
+                    recipe["enable_subtractive"] != false) Status.REDUCED else Status.UNSUPPORTED
+                com.filmfoundry.interchange.CoatingStack.requiresDesktop(film["coating_stack"]) -> Status.UNSUPPORTED
+                else -> Status.PRESERVED
+            })
+            if (film["halide_pattern"] != null) add("film.halide_pattern",
+                if (section("film_border")["imprint_pair_gate"] != "pair" &&
+                    runCatching { com.filmfoundry.interchange.PhoneRollArtwork.read(film["halide_pattern"]) }.isSuccess)
+                    Status.REDUCED else Status.UNSUPPORTED)
+            if (film["relief_response"] != null) add("film.relief_response",
+                if (com.filmfoundry.kernel.PhoneReliefResponse.parse(film["relief_response"]) != null) Status.REDUCED
+                else if (stage == Stage.DEVELOP && develop["form_emulsion_geometry"] == true) Status.UNSUPPORTED
+                else Status.PRESERVED)
             // Desktop parameter transport is not a promise to run its newer models.
             val rearExposure = stage==Stage.CAPTURE && section("exposure")["film_side"]=="base"
             if (rearExposure) add("exposure.film_side", Status.REDUCED)
@@ -47,7 +63,10 @@ object PhoneRecipeCapabilities {
                 add("exposure.duration_seconds",if(timeModel) Status.REDUCED else Status.PRESERVED)
             if(stage==Stage.CAPTURE && section("exposure")["lens_filter"]!=null)
                 add("exposure.lens_filter",Status.PRESERVED)
-            if((recipe["film_border"] as? Map<*,*>)?.get("enabled")==true) add("film_border",Status.REDUCED)
+            val border = section("film_border")
+            if (com.filmfoundry.interchange.EdgeComposition.requiresDesktop(border))
+                add("film_border", if (border["enabled"] == true) Status.UNSUPPORTED else Status.PRESERVED)
+            else if (border["enabled"] == true) add("film_border", Status.REDUCED)
             if(film["spectral_exposure_profile"]!=null) add("film.spectral_exposure_profile",Status.REDUCED)
             if(nonzero(film["dir_material_response_matrix"])) add("film.dir_material_response_matrix",if(omitsSpatial) Status.OMITTED else Status.REDUCED)
             for(key in listOf("light_piping_strength","silver_grain_strength","emulsion_highlight_spread_strength"))
@@ -55,10 +74,20 @@ object PhoneRecipeCapabilities {
             if(recipe["enable_halation"]!=false && nonzero(film["halation_strength"])) add("film.halation_strength",
                 if(film["halation_return_model"] in listOf(null,"compatibility_rgb","layer_selective")) Status.REDUCED else Status.UNSUPPORTED)
             if(stage==Stage.DEVELOP) {
+                if(film["reaction_profile"]!=null) add("film.reaction_profile",Status.PRESERVED)
                 if(nonzero(develop["silver_plating"])) add("develop.silver_plating",Status.REDUCED)
                 if(film["chemical_fog_susceptibility"]!=null) add("film.chemical_fog_susceptibility",
                     if(com.filmfoundry.interchange.PhoneFormationProfile.hasBathDose(profile)) Status.REDUCED else Status.PRESERVED)
-                val supported=runCatching { com.filmfoundry.interchange.ProcessSteps.validate(develop) }.isSuccess
+                if (develop["form_emulsion_geometry"] == true) add("develop.form_emulsion_geometry",Status.REDUCED)
+                val paired = external || develop["coating_program"]!=null
+                val supported=runCatching {
+                    if (paired) com.filmfoundry.kernel.PhoneCoatingProcess.compile(film,develop) != null
+                    else {
+                        com.filmfoundry.interchange.ProcessSteps.validateShared(develop)
+                        !com.filmfoundry.interchange.ProcessSteps.requiresDesktop(develop)
+                    }
+                }.getOrDefault(false)
+                if (paired) add("develop.coating_program",if(supported) Status.REDUCED else Status.UNSUPPORTED)
                 add("develop.process_steps",if(supported) Status.REDUCED else Status.UNSUPPORTED)
                 if ((develop["process_steps"] as? List<*>)?.any { (it as? Map<*, *>)?.get("solution") != null } == true)
                     add("develop.process_steps.solution", Status.PRESERVED)
@@ -70,7 +99,36 @@ object PhoneRecipeCapabilities {
                 if(nonzero(develop["development_adjacency_strength"])) add("develop.development_adjacency_strength",if(omitsSpatial) Status.OMITTED else Status.REDUCED)
             }
         } else {
-            add("scanner.transmission",Status.REDUCED)
+            val reflected = PhoneScanModels.reflected(recipe)
+            add(if(reflected) "scanner.reflection" else "scanner.transmission", Status.REDUCED)
+            if (scanner["capture_geometry"] !in listOf(null,"auto","transmission","reflection"))
+                add("scanner.capture_geometry", Status.UNSUPPORTED)
+            if (reflected) {
+                val mode=scanner["reflection_lighting"] ?: "directional"
+                if(mode=="free") {
+                    val valid=runCatching {
+                        com.filmfoundry.interchange.PhoneFactoryLighting.readLamps(scanner["reflection_lights"]).isNotEmpty()
+                    }.getOrDefault(false)
+                    add("scanner.reflection_lights",if(valid) Status.REDUCED else Status.UNSUPPORTED)
+                } else if(mode !in listOf("directional","diffuse")) add("scanner.reflection_lighting",Status.UNSUPPORTED)
+                if(PhoneScanModels.relief(recipe)) {
+                    val ok=runCatching { PhoneScanModels.reliefSettings(recipe) }.isSuccess
+                    add("scanner.emulsion_relief",if(ok) Status.REDUCED else Status.UNSUPPORTED)
+                }
+            }
+            if (PhoneScanModels.slab(recipe)) {
+                val valid=runCatching { PhoneScanModels.slabSettings(recipe) }.isSuccess
+                add("scanner.film_optics",if(valid) Status.REDUCED else Status.UNSUPPORTED)
+            } else if (scanner["film_optics"] !in listOf(null,"effective"))
+                add("scanner.film_optics", Status.UNSUPPORTED)
+            if (scanner["material_role"] != null) add("scanner.material_role", Status.UNSUPPORTED)
+            if (PhoneScanModels.linear(recipe)) {
+                for (key in listOf("scan_fixed_range","sensor_gain_ev","dark_signal","readout_bits","base_reference_rgb"))
+                    if (scanner[key]!=null) add("scanner.$key",Status.IMPLEMENTED)
+                if (nonzero(scanner["stray_light_fraction"])) add("scanner.stray_light_fraction",Status.REDUCED)
+            }
+            if (scanner["base_sample_rect"] != null && scanner["base_reference_rgb"] == null && scanner["remove_base_mask"]!=false)
+                add("scanner.base_sample_rect",Status.UNSUPPORTED)
             for(key in listOf("scanner_response_matrix","device_response_rgb","color_curve_rgb","tone_curve","color_mixer"))
                 if(scanner[key]!=null || recipe[key]!=null) add("scanner.$key",Status.IMPLEMENTED)
             for(key in listOf("negative_channel_matrix")) if(matrixActive(scanner[key])) add("scanner.$key",Status.PRESERVED)

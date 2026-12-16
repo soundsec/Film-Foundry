@@ -57,9 +57,15 @@ def restore(window,draft):
     # Drafts also own unformed/batch material settings. Keep their historical
     # generator instead of silently selecting the new material default.
     values.setdefault('material_controls.structure_model','relative_v1')
+    if "material_controls.artwork" in targets:
+        values.setdefault("material_controls.artwork", None)
     for name,value in values.items():
         if name not in targets:raise ValueError('Unknown material draft control: '+name)
         control=targets[name]
+        if name == "material_controls.artwork":
+            from film_foundry.contracts.roll_coating import sheet_artwork
+            sheet_artwork(value)
+            continue
         if isinstance(control,QtWidgets.QComboBox):
             if control.findData(value)<0:raise ValueError('Unsupported material draft option: '+name)
         elif isinstance(control,QtWidgets.QCheckBox):

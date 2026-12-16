@@ -55,18 +55,28 @@ class FlowToolbar(QtWidgets.QLayout):
 
     def _arrange(self, rect, apply):
         x, y, row_height = rect.x(), rect.y(), 0
+        row = []
+
+        def place_row():
+            if apply:
+                for item, left, size in row:
+                    top = y + (row_height - size.height()) // 2
+                    item.setGeometry(QtCore.QRect(QtCore.QPoint(left, top), size))
+
         for item in self.items:
             if item.isEmpty():
                 continue
             size = item.sizeHint().expandedTo(item.minimumSize())
-            if row_height and x + size.width() > rect.x() + rect.width():
+            if row and x + size.width() > rect.x() + rect.width():
+                place_row()
+                row.clear()
                 x = rect.x()
                 y += row_height + self.spacing()
                 row_height = 0
-            if apply:
-                item.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), size))
+            row.append((item, x, size))
             x += size.width() + self.spacing()
             row_height = max(row_height, size.height())
+        place_row()
         return y + row_height - rect.y()
 
 
@@ -102,18 +112,29 @@ class CanvasToolbar(FlowToolbar):
                 action.setCheckable(True)
                 action.setChecked(i==combo.currentIndex())
         self.menu.aboutToShow.connect(populate)
+        self.parentWidget().installEventFilter(self)
 
-    def setGeometry(self, rect):
-        if hasattr(self,"secondary"):
-            controls = [item.widget() for item in self.items if item.widget() is not self.menu_button]
-            required = sum(w.sizeHint().width()+self.spacing() for w in controls)
-            compact = rect.width() < required
-            hide_steps = compact and rect.width() < sum(w.sizeHint().width()+self.spacing() for w in controls
-                if w not in self.secondary) + self.menu_button.sizeHint().width()
-            state = compact,hide_steps
-            if state != self.compact_state:
-                self.compact_state = state
-                for widget in self.secondary:widget.setVisible(not compact)
-                for widget in self.zoom_steps:widget.setVisible(not hide_steps)
-                self.menu_button.setVisible(compact)
-        super().setGeometry(rect)
+    def eventFilter(self, watched, event):
+        # Choose the visible controls before arranging a row. A geometry
+        # pass must never invalidate itself by showing or hiding children.
+        if event.type() in (QtCore.QEvent.Type.Resize, QtCore.QEvent.Type.Show, QtCore.QEvent.Type.LayoutRequest):
+            self._adapt(watched.contentsRect().width())
+        return False
+
+    def _adapt(self, width):
+        controls = [item.widget() for item in self.items if item.widget() is not self.menu_button]
+
+        def required(widgets):
+            return sum(max(w.sizeHint().width(), w.minimumWidth()) for w in widgets) + self.spacing() * (len(widgets) - 1)
+
+        compact = width < required(controls)
+        basic = [w for w in controls if w not in self.secondary]
+        hide_steps = compact and width < required([*basic, self.menu_button])
+        if (compact, hide_steps) == self.compact_state:
+            return
+        self.compact_state = compact, hide_steps
+        for widget in self.secondary:
+            widget.setVisible(not compact)
+        for widget in self.zoom_steps:
+            widget.setVisible(not hide_steps)
+        self.menu_button.setVisible(compact)

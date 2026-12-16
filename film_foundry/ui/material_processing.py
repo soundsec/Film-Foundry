@@ -1,6 +1,6 @@
 """Visible experimental quality and resolution controls for all seven families."""
 from pathlib import Path
-from film_foundry.ui.qt import QtCore, QtWidgets
+from film_foundry.ui.qt import QtCore, QtWidgets, literal_caption
 from film_foundry.ui.curve_editor import text
 from film_foundry.app.material_processing import processing_info
 
@@ -107,7 +107,7 @@ def install_processing_bar(owner, layout):
     # translated labels or accessibility fonts make the individual buttons wide.
     heading = layout.itemAt(0).layout()
     sources = QtWidgets.QToolButton()
-    sources.setText(text('来源与文件', 'Source & files'))
+    sources.setText(literal_caption(text('来源与文件', 'Source & files')))
     sources.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
     menu = QtWidgets.QMenu(sources)
     size_action=QtWidgets.QWidgetAction(sources)

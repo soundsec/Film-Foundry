@@ -17,12 +17,44 @@ object PresetShareCodec {
         "halation_sensitivity", "grain_multiplier", "grain_size_multiplier", "look_strength", "emulsion_mtf_strength",
         "digital_artifact_suppression", "halation_edge_compensation")
 
+    /** For an inert text draft only. Never use this envelope check to apply or execute a recipe. */
+    fun checkForForwarding(code: String) {
+        val document = RecipeShareCodec.decodeDocument(code)
+        val version = (document["version"] as? Number)?.toDouble()
+        when (document["kind"]) {
+            DataKernel.CONFIG_SHARE_KIND -> {
+                require(document.keys == setOf("kind", "version", "config") &&
+                    version == DataKernel.CONFIG_SHARE_VERSION.toDouble() && document["config"] is Map<*, *>) {
+                    "Invalid FFC2 recipe envelope"
+                }
+            }
+            KIND -> {
+                val items = document["items"] as? List<*>
+                require(document.keys == setOf("kind", "version", "items") && version == 1.0 &&
+                    items != null && items.size in 1..64 && items.all {
+                        it is Map<*, *> && it.keys == setOf("kind", "name", "payload") &&
+                            it["kind"] is String && it["name"] is String && it["payload"] is Map<*, *>
+                    }) { "Invalid FFC2 collection envelope" }
+            }
+            else -> throw ConfigShareException("Unsupported FFC2 document")
+        }
+    }
+
     /** Null denotes the original single-recipe envelope. */
-    fun readCollection(code: String): List<Entry>? {
+    fun readCollection(code: String): List<Entry>? = entries(code, splitPartial = false)
+
+    /** A legacy single-code subset must not reset other stages in the receiving editor. */
+    fun readSelection(code: String): List<Entry>? = entries(code, splitPartial = true)
+
+    private fun entries(code: String, splitPartial: Boolean): List<Entry>? {
         val document = RecipeShareCodec.decodeDocument(code)
         if (document["kind"] == DataKernel.CONFIG_SHARE_KIND) {
-            RecipeShareCodec.configFromDocument(document)
-            return null
+            val config = RecipeShareCodec.configFromDocument(document)
+            if (!splitPartial || config.keys.containsAll(listOf("film", "develop", "scanner"))) return null
+            return recipeEntries(config).also {
+                require(it.isNotEmpty()) { "No selectable presets" }
+                it.forEach(::validate)
+            }
         }
         require(document.keys == setOf("kind", "version", "items") && document["kind"] == KIND && (document["version"] as? Number)?.toDouble() == 1.0) {
             "Unsupported FFC2 preset collection"
@@ -36,32 +68,24 @@ object PresetShareCodec {
         }
     }
 
-    fun encode(items: List<Entry>): String = encodeEntries(items, false)
-
-    private fun encodeEntries(items: List<Entry>, compactExponent: Boolean): String {
+    fun encode(items: List<Entry>): String {
         require(items.size in 1..64) { "Select 1–64 presets" }
         items.forEach(::validate)
-        return RecipeShareCodec.encodeDocument(mapOf("kind" to KIND, "version" to 1, "items" to items.map(Entry::record)), compactExponent)
+        return RecipeShareCodec.encodeDocument(mapOf("kind" to KIND, "version" to 1, "items" to items.map(Entry::record)))
     }
 
-    data class SocialShare(val stage: String, val short: String, val full: String) {
-        val fits get() = short.length <= 400
+    data class SocialShare(val short: String?, val full: String) {
+        val fits get() = short != null && short.length <= RecipeShareCodec.SOCIAL_LIMIT
     }
 
-    fun socialShares(code: String): List<SocialShare> {
-        val short = RecipeShareCodec.offlineCode(code)
-        if (short.length <= 400) return listOf(SocialShare("all", short, code))
-        val entries = readCollection(code) ?: recipeEntries(RecipeShareCodec.decode(code))
-        val groups = linkedMapOf("film" to setOf("film", "capture"),
-            "develop" to setOf("develop", "solution"), "scanner" to setOf("scanner"))
-        return groups.mapNotNull { (stage, kinds) ->
-            val selected = entries.filter { it.kind in kinds }
-            if (selected.isEmpty()) null else {
-                val full = encodeEntries(selected, true)
-                SocialShare(stage, RecipeShareCodec.offlineCode(full), full)
-            }
-        }.also { require(it.isNotEmpty()) { "No shareable stage" } }
+    /** A single selection is never split or reserialized to make it fit. */
+    fun socialShare(code: String): SocialShare {
+        val short = RecipeShareCodec.shareText(code)
+        val full = if (code.startsWith(DataKernel.CONFIG_SHARE_PREFIX)) code else RecipeShareCodec.fullCode(code)
+        return SocialShare(short, full)
     }
+
+    fun socialShares(code: String): List<SocialShare> = listOf(socialShare(code))
 
     private fun recipeEntries(config: Map<String, Any?>): List<Entry> {
         val look = config["look"]?.let(::objectFields).orEmpty()
@@ -92,13 +116,45 @@ object PresetShareCodec {
 
     fun apply(base: Map<String, Any?>, items: List<Entry>): Map<String, Any?> {
         require(items.map { it.kind }.distinct().size == items.size && items.none { it.kind == "solution" })
-        return items.fold(base) { draft, item -> validate(item); merge(draft, item.payload) }
+        return items.fold(base) { draft, item ->
+            validate(item)
+            val fields = item.payload
+            val incoming = fields["film"] as? Map<*, *>
+            // A complete unversioned material carries its own exposure convention.
+            // Sparse adjustments continue to inherit the receiving film's setting.
+            val process = fields["develop"] as? Map<*, *>
+            val prior = when {
+                incoming != null && draft["film"] is Map<*, *> -> {
+                    val stock = if (incoming["medium_process"] != null && incoming["name"] != null &&
+                        (incoming["coating_stack"] != null || (draft["film"] as Map<*, *>)["coating_stack"] != null))
+                        mutableMapOf() else objectFields(draft["film"]).toMutableMap()
+                    if ("color_process" in incoming && "monochrome_exposure_model" !in incoming)
+                        stock.remove("monochrome_exposure_model")
+                    if ("medium_process" in incoming && "relief_response" !in incoming)
+                        stock.remove("relief_response")
+                    if ("medium_process" in incoming && "halide_pattern" !in incoming)
+                        stock.remove("halide_pattern")
+                    draft + ("film" to stock)
+                }
+                process != null && draft["develop"] is Map<*, *> -> {
+                    val current = objectFields(draft["develop"])
+                    draft + ("develop" to when {
+                        process["coating_program"] != null -> emptyMap()
+                        current["coating_program"] != null && ("program_key" in process || process["process_steps"] != null) -> emptyMap()
+                        else -> current
+                    })
+                }
+                else -> draft
+            }
+            merge(prior, fields)
+        }
     }
 
     private fun merge(base: Map<String, Any?>, patch: Map<String, Any?>): Map<String, Any?> {
         return base + patch.mapValues { (key, value) ->
             val existing = base[key]
-            if (key !in setOf("coating_stack", "factory_composition") && existing is Map<*, *> && value is Map<*, *>)
+            if (key !in setOf("coating_stack", "coating_program", "relief_response", "halide_pattern", "factory_composition", "edge_design", "edge_optics", "imprint_optics", "frame_data")
+                && existing is Map<*, *> && value is Map<*, *>)
                 merge(objectFields(existing), objectFields(value)) else value
         }
     }
@@ -119,7 +175,7 @@ object PresetShareCodec {
         if ("develop" in payload) {
             val develop = objectFields(payload["develop"])
             require(develop["light_leak_mask_path"].let { it == null || it == "" }) { "FFC2 cannot carry external leak masks" }
-            ProcessSteps.validate(develop)
+            ProcessSteps.validateShared(develop)
         }
         if ("film_border" in payload) EdgeComposition.parse(objectFields(payload["film_border"])["factory_composition"])
     }

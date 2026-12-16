@@ -14,9 +14,27 @@ class BundledPreview(SelectionPreviewSession):
         return workflow.PRESET_DIR / bank / (key + '.json')
 
 
+class FactoryCache(ThumbnailCache):
+    """A failed thumbnail write must abort the build before replacing the library."""
+    def __init__(self, path):
+        super().__init__(path)
+        self.requested = set()
+
+    def lookup(self, key):
+        self.requested.add(key)
+        return super().lookup(key)
+
+    def verify(self):
+        with self.connect() as db:
+            stored = {row[0] for row in db.execute('SELECT key FROM thumbnails WHERE length(image)>0')}
+        if not self.requested or stored != self.requested:
+            raise RuntimeError(f'Incomplete factory previews ({len(stored)} of {len(self.requested)})')
+        return len(stored)
+
+
 def build():
     with atomic_output_path(FACTORY_THUMBNAILS) as temporary:
-        cache = ThumbnailCache(temporary)
+        cache = FactoryCache(temporary)
         control = WorkflowControl()
         session = BundledPreview(cache=cache)
         try:
@@ -36,7 +54,7 @@ def build():
                     session.render({'key':key}, False, control)
                     if bank=='film':
                         session.render({'key':key, 'neutral_scan':False}, False, control)
-            count = cache.statistics()['entries']
+            count = cache.verify()
             with cache.connect() as db:
                 db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
                 db.execute('PRAGMA journal_mode=DELETE')

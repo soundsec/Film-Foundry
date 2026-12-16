@@ -6,6 +6,37 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class DngRawDecoderTest {
+    @Test fun sheetReopensOrientedSensorOriginalAndPreservesCaptureAcrossPrints(@org.junit.jupiter.api.io.TempDir root: java.io.File) {
+        val file=root.resolve("sheet.dng").apply { writeBytes(fixture(orientation=6,gradient=true)) }
+        val saved=StoredStillInfo(8,6,CaptureRecord(CaptureKind.SENSOR_RAW_DNG,false,sourceEncoding="stored_sensor_dng_v2",
+            exposureTimeNs=8000000L,iso=160),mapOf("stored_pixel_orientation" to "dng_exif_v1",
+            "native_capture_result" to mapOf("aperture" to 1.8,"focal_length_mm" to 4.5)))
+        SheetCapture(file,saved).use { sheet ->
+            val preview=sheet.preview()
+            assertTrue(preview.values.all { it>=0f && it.isFinite() })
+            assertEquals(8,preview.width)
+            assertEquals(6,preview.height)
+            assertEquals(6,sheet.capture["applied_exif_orientation"])
+            assertTrue(sheet.capture["bit_depth"] is Number)
+            assertEquals(1.8,sheet.capture["exif_aperture"])
+            val bytes=java.io.ByteArrayOutputStream()
+            val first=sheet.print(8,"wet",9,false).write(root,bytes) { _,_-> }
+            val products=com.filmfoundry.interchange.MaterialProductArchive.read(bytes.toByteArray().inputStream())
+            assertEquals(first,com.filmfoundry.workflow.SheetHistory.from(products))
+            val next=com.filmfoundry.workflow.SheetExposure.sheet(products,"id","wet","wet_negative").expose("paper",0.0,8)
+            assertEquals(first.capture,com.filmfoundry.workflow.SheetHistory.from(next.products).capture)
+            assertEquals("sensor_raw_dng",first.capture["kind"])
+            assertTrue(file.exists())
+            System.getenv("FILM_FOUNDRY_REVIEW_OUTPUT")?.let { folder ->
+                java.io.File(folder,"raw-sheet.ffmaterial.npz").writeBytes(bytes.toByteArray())
+                java.io.File(folder,"raw-print.ffmaterial.npz").outputStream().use {
+                    com.filmfoundry.interchange.MaterialProductArchive.write(next.products,it)
+                }
+            }
+        }
+        assertFalse(file.exists())
+    }
+
     @Test fun orientedRawRowsMatchPixelPermutationWhileLegacyReceiptsKeepSensorCoordinates() {
         val root=java.nio.file.Files.createTempDirectory("raw-orientation-").toFile()
         try {

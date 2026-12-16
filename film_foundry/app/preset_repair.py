@@ -143,7 +143,7 @@ class PresetRepairs:
             if not isinstance(template, dict) or not isinstance(section, dict):
                 continue
             prefix = f'{path}.{raw_key}'
-            required = required_fields(key, template, complete) if complete else ()
+            required = required_fields(key, template, complete, section) if complete else ()
             self.numbers(section, prefix, template, BOUNDS.get(key, {}), required=required,
                          positive=POSITIVE.get(key, ()), types=field_types(types[key]))
             if key == 'film':

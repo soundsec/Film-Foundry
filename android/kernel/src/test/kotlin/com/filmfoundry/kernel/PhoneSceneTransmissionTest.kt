@@ -15,7 +15,8 @@ class PhoneSceneTransmissionTest {
     @Test fun cachedTransformsAndBulkArgbKeepReferencePixelsAcrossMovementResizeAndCancelledPreparation() {
         val density=FloatArray(7*5*3) { (it%29)*.07f };val before=density.copyOf()
         val film=PhoneSceneTransmission(OpticalMaster(FloatNd(intArrayOf(5,7,3),density),emptyMap()))
-        val poses=listOf(floatArrayOf(1f,0f,0f),floatArrayOf(2.75f,.3f,-.2f),floatArrayOf(5f,-1.1f,.6f),floatArrayOf(1f,0f,0f))
+        val poses=listOf(floatArrayOf(1f,0f,0f),floatArrayOf(2.75f,.3f,-.2f),floatArrayOf(5f,-1.1f,.6f),
+            floatArrayOf(1f,2f,0f),floatArrayOf(1f,0f,-2f),floatArrayOf(1f,0f,0f))
         for((w,h) in listOf(61 to 37,37 to 61,61 to 37)) {
             val source=FloatArray(w*h*3) { (it%101)*.013f };val original=source.copyOf();val input=rows(w,h,source)
             for(pose in poses) {

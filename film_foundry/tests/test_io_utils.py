@@ -514,6 +514,25 @@ def test_tiny_negative_export_honors_minimum_border_when_percent_is_enabled():
     assert scanner_raw_export_border_width((1, 1, 3), 0.0, 32) == 0
 
 
+@pytest.mark.parametrize(("suffix", "kind", "width"), [
+    ("light_table_raw", "LightTableRawPositive", 8),
+    ("reflection.scanner_raw", "ReflectionRaw", 0),
+])
+def test_raw_reopen_preserves_picture_area(tmp_path, suffix, kind, width):
+    path = tmp_path / f"frame.{suffix}.tiff"
+    scene = np.linspace(.1, .9, 96 * 128 * 3, dtype=np.float32).reshape(96, 128, 3)
+    raw = np.pad(scene, ((width, width), (width, width), (0, 0)), constant_values=1)
+    save_linear_rgb_tiff(raw, path)
+    if width:
+        path.with_suffix(".tiff.json").write_text(json.dumps({
+            "kind": kind, "border": {"present": True, "width_px": width},
+        }), encoding="utf-8")
+    config = DarkroomConfig()
+    config.scanner.include_clear_base_border = False
+    scanned, _, _ = gui.scan_from_file(path, config)
+    np.testing.assert_allclose(scanned.scanner_raw, scene, atol=1 / 65535)
+
+
 def test_alpha_array_is_composited_over_white():
     rgba = np.zeros((1, 2, 4), dtype=np.uint8)
     rgba[0, 0] = (0, 0, 0, 0)

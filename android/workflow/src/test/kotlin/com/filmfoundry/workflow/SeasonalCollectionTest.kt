@@ -19,23 +19,36 @@ class SeasonalCollectionTest {
         val catalog=BuiltinRecipeCatalog.read(section("phone_catalog"))
         val pairs=PhoneCreativePairings.read(section("phone_pairings"))
         assertEquals(8,catalog.materials.size);assertEquals(8,catalog.scanners.size);assertEquals(8,pairs.size)
+        val byPolarity=pairs.groupBy { it.id.endsWith("reversal") }
+        assertEquals(2,byPolarity.size)
+        for(group in byPolarity.values) {
+            assertEquals(4,group.size)
+            assertEquals(1,group.map { it.recipe["scanner"] }.distinct().size)
+            assertEquals(1,group.map { it.recipe["develop"] }.distinct().size)
+        }
         val source=RgbVolume(48,32,linearRgb=FloatArray(48*32*3) { i ->
             val p=i/3;val c=i%3
             if(p/48<16) p%48/47f else listOf(.7f,.3f,.06f)[c]
         })
         val original=source.linearRgb.copyOf();val kernel=PhoneReducedKernel()
         val output=mutableListOf<FloatArray>()
+        val masters=mutableListOf<FloatArray>()
         for(pair in pairs) {
             val recipe=pair.recipe+mapOf(PhoneProcessModels.OPTION to PhoneProcessModels.CURRENT,
                 PhoneFormationProfile.OPTION to PhoneFormationProfile.LIGHTWEIGHT,
                 PhoneMaterialPhenomena.EXPOSURE_OPTION to PhoneMaterialPhenomena.CURRENT,
                 PhoneMaterialPhenomena.DEVELOPMENT_OPTION to PhoneMaterialPhenomena.CURRENT)
             assertEquals(catalog.materials.single { it.id==pair.materialId }.recipe["film"],recipe["film"])
+            val film=recipe["film"] as Map<*,*>
+            assertEquals(3,(film["granularity_sigma"] as List<*>).size)
+            assertEquals("emulsion_relief_response_v1",(film["relief_response"] as Map<*,*>)["model"])
             val scan=recipe["scanner"] as Map<*,*>
             assertEquals(!pair.id.endsWith("reversal"),scan["invert_transmission"])
             assertTrue(pair.summaryEn.endsWith("neutral scan"))
             val latent=kernel.expose(source,recipe);val medium=kernel.develop(latent,recipe)
             val density=medium.opticalDensityRgb.values.copyOf()
+            assertTrue(density.all { it.isFinite() })
+            masters+=density
             assertEquals(if(pair.id.endsWith("reversal")) "positive" else "negative",medium.metadata["image_polarity"])
             val rendered=kernel.observe(medium,recipe).outputRgb.values
             assertTrue(rendered.all { it.isFinite() && it in 0f..1f })
@@ -49,6 +62,9 @@ class SeasonalCollectionTest {
         }
         for(a in previews.indices) for(b in a+1 until previews.size) assertFalse(previews[a].contentEquals(previews[b]),"Stock samples must remain distinct under neutral observation")
         assertArrayEquals(original,source.linearRgb,0f)
-        for(a in output.indices) for(b in a+1 until output.size) assertFalse(output[a].contentEquals(output[b]))
+        for(a in output.indices) for(b in a+1 until output.size) {
+            assertFalse(masters[a].contentEquals(masters[b]))
+            assertFalse(output[a].contentEquals(output[b]))
+        }
     }
 }

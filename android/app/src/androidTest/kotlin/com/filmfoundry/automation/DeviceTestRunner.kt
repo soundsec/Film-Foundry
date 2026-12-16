@@ -13,6 +13,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import com.filmfoundry.app.session.DevicePerformance
+import com.filmfoundry.app.session.ViewerFrameRows
+import com.filmfoundry.app.session.ViewerRowScratch
 import com.filmfoundry.app.testing.AutomationFixtureActivity
 import com.filmfoundry.app.ui.GalleryQuery
 import com.filmfoundry.app.ui.MobileLanguages
@@ -51,7 +53,7 @@ class DeviceTestRunner : Instrumentation() {
         val runId = args.getString("run_id") ?: "run-${System.currentTimeMillis()}"
         require(runId.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         val profile = args.getString("profile") ?: "quick"
-        require(profile in listOf("quick", "full", "gpu_probe", "hardware_self_test", "capture_ingest", "viewer_ui", "capture_ui", "scan_ui", "language_pack", "material_gallery"))
+        require(profile in listOf("quick", "full", "gpu_probe", "hardware_self_test", "capture_ingest", "viewer_ui", "capture_ui", "finder_layout", "scan_ui", "language_pack", "material_gallery", "sheet_queue", "sheet_preview"))
         report = File(targetContext.filesDir, "automation/results/$runId.json")
         val workspace = File(targetContext.cacheDir, "automation/$runId").canonicalFile
         var isolated: FixtureContext? = null
@@ -66,6 +68,16 @@ class DeviceTestRunner : Instrumentation() {
             check(workspace.mkdirs())
             isolated = FixtureContext(targetContext, workspace)
             checkpoint()
+            if (profile == "sheet_preview") {
+                verify("sheet_preview") { sheetPreview(isolated) }
+                state="passed"
+                return
+            }
+            if (profile == "sheet_queue") {
+                verify("sheet_queue") { SheetQueueSmoke.run(isolated,workspace,::onMain) }
+                state="passed"
+                return
+            }
             if (profile == "material_gallery") {
                 val storage = AndroidStorageAdapter(isolated)
                 val gallery = PrivateScanStore(storage)
@@ -128,15 +140,18 @@ class DeviceTestRunner : Instrumentation() {
                 return
             }
             phase="fixture_launch"; checkpoint()
-            val automation=getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            // Only Android 10+ uses the background launch permission below. Earlier systems
+            // may already have an automation service, and the fixture uses local View callbacks.
+            val automation=if(Build.VERSION.SDK_INT>=29)
+                getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) else null
             val monitor=addMonitor(AutomationFixtureActivity::class.java.name,null,false)
             try {
-                if(Build.VERSION.SDK_INT>=29) automation.adoptShellPermissionIdentity("android.permission.START_ACTIVITIES_FROM_BACKGROUND")
+                if(Build.VERSION.SDK_INT>=29) automation?.adoptShellPermissionIdentity("android.permission.START_ACTIVITIES_FROM_BACKGROUND")
                 targetContext.startActivity(Intent(targetContext,AutomationFixtureActivity::class.java)
-                    .putExtra("landscape",profile=="capture_ui").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    .putExtra("landscape",profile=="capture_ui" || profile=="finder_layout").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 fixture=waitForMonitorWithTimeout(monitor,15000) as? AutomationFixtureActivity
                     ?: error("Test page did not start within 15 seconds")
-            } finally { removeMonitor(monitor); if(Build.VERSION.SDK_INT>=29) automation.dropShellPermissionIdentity() }
+            } finally { removeMonitor(monitor); if(Build.VERSION.SDK_INT>=29) automation?.dropShellPermissionIdentity() }
             val laidOut=CountDownLatch(1)
             onMain {
                 val root=fixture!!.shell.root
@@ -152,10 +167,10 @@ class DeviceTestRunner : Instrumentation() {
                 state="passed"
                 return
             }
-            if(profile=="capture_ui") {
+            if(profile=="capture_ui" || profile=="finder_layout") {
                 val deadline=SystemClock.elapsedRealtime()+5000
                 while(fixture!!.resources.configuration.orientation!=android.content.res.Configuration.ORIENTATION_LANDSCAPE && SystemClock.elapsedRealtime()<deadline) Thread.sleep(50)
-                captureUiChecks()
+                captureUiChecks(finderOnly=profile=="finder_layout")
                 state="passed"
                 return
             }
@@ -207,6 +222,8 @@ class DeviceTestRunner : Instrumentation() {
             "build" to targetContext.packageManager.getPackageInfo(targetContext.packageName,0).versionName,
             "wall_ms" to SystemClock.elapsedRealtime()-began, "checks" to cases.toList(), "performance" to traces.toList(),
             "scope" to if(args.getString("profile")=="hardware_self_test") "Production self-test dialog and service lease, synthetic data and isolated preferences; no user media or visual acceptance."
+                else if(args.getString("profile")=="sheet_preview") "Isolated sheet switches, built-in scenes and a synthetic picker source."
+                else if(args.getString("profile")=="sheet_queue") "Two synthetic JPEGs, isolated private storage and the sheet processing service."
                 else "Synthetic component callbacks and real row pipeline; no camera, user library, MediaStore, service lifecycle or visual acceptance. Timings are nested; a single pass is not a benchmark.")
         val pending = File(report.parentFile, "${report.name}.pending")
         pending.writeText(RecipeJson.text(content), Charsets.UTF_8)
@@ -224,7 +241,7 @@ class DeviceTestRunner : Instrumentation() {
         } finally { bitmap.recycle() }
     }
 
-    private fun captureUiChecks() {
+    private fun captureUiChecks(finderOnly: Boolean) {
         val activity=fixture!!
         val worker=Executors.newSingleThreadExecutor()
         var dialog: android.app.AlertDialog?=null
@@ -243,13 +260,14 @@ class DeviceTestRunner : Instrumentation() {
                     controls.bind(adapter)
                 }
                 fun button(label: String)=descendants(shell.root).filterIsInstance<Button>().single { it.isShown && it.text==label }
+                fun finderMenu()=shell.root.findViewById<Button>(com.filmfoundry.mobile.R.id.finder_format)
                 try {
                     onMain {
                         // The fixture also hosts gallery checks. Give the finder its normal viewport.
                         listOf(activity.rating, activity.tile, activity.selection).forEach { it.visibility=View.GONE }
                         shell.enterLoadedCamera()
                         controls=com.filmfoundry.app.ui.CameraTouchControls(androidx.camera.view.PreviewView(activity),shell,
-                            {allowed},{},{},{},{false},{listOf("jpeg","raw")},::bind)
+                            {allowed},{},{},{},{false},{listOf("jpeg","ultra_hdr","raw")},::bind)
                         bind("jpeg")
                     }
                     waitForIdleSync()
@@ -263,26 +281,127 @@ class DeviceTestRunner : Instrumentation() {
                         check(coach.isShown)
                         saveView(shell.root,"guide")
                         coach.dismiss()
-                        allowed=false;button("JPEG").performClick()
-                        check(!shell.quickControls.isOpen)
-                        allowed=true;button("JPEG").performClick()
+                        allowed=false;finderMenu().performClick()
+                        button("DNG").performClick()
+                        check(adapter?.nativeRequests()?.format=="jpeg" && !shell.quickControls.isOpen)
+                        allowed=true
                     }
                     waitForIdleSync()
                     onMain {
-                        val choice=button("○  RAW / DNG")
+                        val choice=button("DNG")
+                        check(button("HDR").isEnabled)
+                        check(choice.layout.getLineWidth(0)<=choice.width-choice.compoundPaddingLeft-choice.compoundPaddingRight)
+                        check(button(shell.copy("三分","Thirds")).isShown)
+                        check(button(shell.copy("黄金","Golden")).isShown)
                         val visible=android.graphics.Rect()
                         check(choice.getGlobalVisibleRect(visible) && visible.height()==choice.height) {
-                            "RAW choice must be fully visible in the finder"
+                            "DNG choice must be fully visible in the finder"
                         }
                         val bitmap=android.graphics.Bitmap.createBitmap(shell.root.width,shell.root.height,android.graphics.Bitmap.Config.ARGB_8888)
                         shell.root.draw(android.graphics.Canvas(bitmap))
                         File(report.parentFile,"${report.nameWithoutExtension}-format.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
                         bitmap.recycle();choice.performClick()
                         check(adapter?.nativeRequests()?.format=="raw")
-                        button("RAW").performClick();button("○  JPEG").performClick()
-                        check(adapter?.nativeRequests()?.format=="jpeg" && button("JPEG").isEnabled)
+                        button("JPEG").performClick()
+                        check(adapter?.nativeRequests()?.format=="jpeg" && finderMenu().isEnabled)
                     }
                 } finally { onMain { controls.bind(null);adapter?.unbind() } }
+            }
+            if(finderOnly) {
+                verify("finder_progress_fits_at_roll_boundaries") {
+                    onMain {
+                        val ui=activity.shell
+                        val panel=com.filmfoundry.app.ui.CaptureReadout(ui)
+                        val cell=panel.findViewWithTag<android.widget.LinearLayout>("finder_readout_frame")
+                        val digits=cell.getChildAt(1) as android.widget.TextView
+                        val w=View.MeasureSpec.makeMeasureSpec(ui.dp(72),View.MeasureSpec.EXACTLY)
+                        val half=StillFrameFormat.capacity("half",36)
+                        val counts=listOf("--/--","00/24","09/24","10/24","23/24","24/24","12/12","36/36","08/8","16/16","$half/$half")
+                        // Exercise short landscape windows as well as the device's actual height.
+                        for(pro in listOf(false,true)) for(height in listOf(ui.dp(284),ui.root.height-ui.dp(16))) {
+                            panel.mode(pro,true)
+                            val h=View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY)
+                            for(value in counts) {
+                                panel.value("frame",value,value)
+                                panel.measure(w,h)
+                                panel.layout(0,0,panel.measuredWidth,height)
+                                val line=checkNotNull(digits.layout)
+                                val inner=digits.width-digits.compoundPaddingLeft-digits.compoundPaddingRight
+                                check(line.lineCount==1 && line.getLineEnd(0)==value.length &&
+                                    line.getEllipsisCount(0)==0 && line.getLineWidth(0)<=inner+.5f &&
+                                    line.height<=digits.height-digits.compoundPaddingTop-digits.compoundPaddingBottom &&
+                                    digits.scrollX==0) { "Clipped $value at ${digits.width}x${digits.height}, ${line.getLineWidth(0)}x${line.height}" }
+                            }
+                        }
+                        saveView(cell,"progress")
+                    }
+                }
+                verify("finder_command_dial_and_focus_ring") {
+                    val ui=activity.shell
+                    lateinit var panel: com.filmfoundry.app.ui.CaptureReadout
+                    onMain {
+                        ui.closeCaptureMenu()
+                        panel=com.filmfoundry.app.ui.CaptureReadout(ui)
+                        panel.mode(true,true)
+                        panel.value("frame","10/24","")
+                        panel.value("ev","+0.3","")
+                        panel.value("focus","MF","")
+                        ui.captureHud.addView(panel,android.widget.LinearLayout.LayoutParams(-1,-1))
+                    }
+                    waitForIdleSync()
+                    onMain {
+                        val source=panel.findViewWithTag<View>("finder_readout_ev")
+                        ui.quickControls.dial("ev",source,"EV","",-12,12,1,
+                            { String.format(java.util.Locale.ROOT,"%+.1f EV",it/3.0) },{})
+                    }
+                    waitForIdleSync()
+                    onMain {
+                        try {
+                            val wheel=descendants(ui.root).single { it.javaClass.simpleName=="ArcDialView" }
+                            check(wheel.width>0 && wheel.height>0)
+                            saveView(wheel,"wheel")
+                            val bar=com.filmfoundry.app.ui.FocusRingBar(activity)
+                            bar.max=200;bar.progress=75
+                            bar.layout(0,0,ui.dp(50),ui.dp(180))
+                            saveView(bar,"ring")
+                        } finally {
+                            ui.closeQuickControls()
+                            ui.captureHud.removeView(panel)
+                        }
+                    }
+                }
+                verify("sheet_shutter_and_horizontal_stock_strip") {
+                    onMain {
+                        val ui=activity.shell
+                        val finder=com.filmfoundry.app.ui.SheetFinder(activity,SingleStillCamera(activity,activity),
+                            { false },{},{},{},com.filmfoundry.app.ui.SheetCameraSetup("0","jpeg",1280 to 720,true))
+                        val trigger=Button(activity)
+                        finder.mountShutter(trigger)
+                        fun layout(view: View,h: Int) {
+                            val w=View.MeasureSpec.makeMeasureSpec(ui.dp(320),View.MeasureSpec.EXACTLY)
+                            view.measure(w,View.MeasureSpec.makeMeasureSpec(ui.dp(h),View.MeasureSpec.EXACTLY))
+                            view.layout(0,0,view.measuredWidth,view.measuredHeight)
+                        }
+                        layout(finder,300)
+                        val rect=android.graphics.Rect()
+                        trigger.getDrawingRect(rect)
+                        finder.offsetDescendantRectToMyCoords(trigger,rect)
+                        check(rect.height()==ui.dp(72) && rect.bottom<finder.height && rect.top>ui.dp(48))
+                        val picker=android.widget.LinearLayout(activity)
+                        val toggle=Button(activity)
+                        val stock=com.filmfoundry.workflow.ExperimentalMaterialShot.choice("peel-silver")
+                        com.filmfoundry.app.ui.SheetChooser(activity).bind(toggle,picker,stock) {}
+                        toggle.performClick()
+                        layout(picker,128)
+                        val strip=picker.getChildAt(0) as android.widget.HorizontalScrollView
+                        val row=strip.getChildAt(0) as android.widget.LinearLayout
+                        check(row.width>strip.width && row.height<=picker.height)
+                        val tile=row.getChildAt(0) as ViewGroup
+                        check(tile.getChildAt(0).bottom<=tile.getChildAt(1).top)
+                        saveView(finder,"sheet")
+                    }
+                }
+                return
             }
             verify("landscape_imprint_preview_and_controls_fit_side_by_side") {
                 onMain {
@@ -351,6 +470,7 @@ class DeviceTestRunner : Instrumentation() {
     }
 
     private fun viewerUiChecks() {
+        syntheticViewingChecks()
         fun onUi(name: String,work: ()->Unit)=verify(name) { onMain(work) }
         onUi("viewer_preview_hd_and_cold_page_never_clear_pixels") {
             val view=com.filmfoundry.app.ui.TouchPhotoView(fixture!!)
@@ -390,6 +510,71 @@ class DeviceTestRunner : Instrumentation() {
             check((shell.root.background as android.graphics.drawable.ColorDrawable).color==android.graphics.Color.BLACK)
             shell.select(com.filmfoundry.app.ui.MobileShell.Page.OBSERVE)
             check((shell.root.background as android.graphics.drawable.ColorDrawable).color==original)
+        }
+    }
+
+    /** Feed production frame and pose adapters without opening a camera or registering a sensor. */
+    private fun syntheticViewingChecks() {
+        fun rotation(degrees: Double): FloatArray {
+            val radians=Math.toRadians(degrees)
+            val c=kotlin.math.cos(radians).toFloat()
+            val s=kotlin.math.sin(radians).toFloat()
+            return floatArrayOf(c,0f,s,0f,1f,0f,-s,0f,c)
+        }
+        verify("synthetic_yuv_transmission_tilt_reset_and_disconnect") {
+            val density=FloatArray(9*5*3) { if(it/3%9<4) .12f else .9f }
+            val original=density.copyOf()
+            val film=OpticalPreview(DevelopedOpticalArchive(FloatNd(intArrayOf(5,9,3),density),
+                mapOf("medium_process" to "slide")),9,5,1)
+            val session=LiveSceneSession(film,WorkflowControl())
+            val scratch=ViewerRowScratch()
+            fun frame(luma: Int=105): IntArray {
+                val planes=Yuv420888(40,32,ByteArray(44*32) { luma.toByte() },
+                    ByteArray(20*16) { -128 },ByteArray(20*16) { -128 },44,20,20)
+                val proxy=CameraXImageProxy(CameraXUseCase.IMAGE_ANALYSIS,CameraXBufferFormat.YUV_420_888,
+                    planes.width,planes.height,90,yuv=planes)
+                val rows=ViewerFrameRows(CameraXCaptureBridge.streamPreview(proxy),scratch=scratch)
+                check(rows.width==32 && rows.height==40)
+                return IntArray(rows.width*rows.height).also { session.renderArgb(rows.rows(),it) }
+            }
+            val bare=frame()
+            check(!bare.contentEquals(frame(152))) { "Second camera frame did not reach the display" }
+            val surface=LiveSceneRelief(film,emptyMap()) {}
+            val orientation=PlateOrientation()
+            session.relief=surface
+            fun tilt(degrees: Double): IntArray {
+                surface.pose=checkNotNull(orientation.sensor(rotation(degrees)))
+                return frame()
+            }
+            check(bare.contentEquals(tilt(20.0)) && bare.contentEquals(tilt(21.0)))
+            val tilted=tilt(32.5)
+            check(!bare.contentEquals(tilted) && bare.first()==tilted.first()) { "Reflection must stay on the film" }
+            check(bare.contentEquals(tilt(20.0))) { "Returning to neutral left a highlight" }
+            orientation.reset()
+            check(bare.contentEquals(tilt(32.5)))
+            surface.pose=orientation.sensor(FloatArray(9))
+            check(surface.pose==null && bare.contentEquals(frame()))
+            surface.pose=orientation.manual(12.5)
+            check(!bare.contentEquals(frame()))
+            session.relief=null
+            check(bare.contentEquals(frame()) && original.contentEquals(density))
+        }
+        verify("synthetic_silver_plate_relative_tilt_and_manual_fallback") {
+            val source=StillPixels(9,6,FloatArray(9*6*3) { (it%31)/32f })
+            val plate=checkNotNull(ExperimentalMaterialShot.develop(source,"silver",7).silverPlate)
+            val body=plate.bodies.single()
+            val before=body.fields().mapValues { it.value.values.copyOf() }
+            val viewer=SilverViewing(plate)
+            val orientation=PlateOrientation()
+            fun render(pose: PlatePose)=IntArray(54).also { viewer.renderArgb(pose,it) }
+            fun at(degrees: Double)=checkNotNull(orientation.sensor(rotation(degrees)))
+            val home=render(at(20.0))
+            val tilt=at(32.5)
+            check(!home.contentEquals(render(tilt)))
+            check(tilt.near(orientation.manual(12.5))) { "Tilt disagrees with manual angle" }
+            orientation.reset()
+            check(home.contentEquals(render(at(32.5))))
+            check(body.fields().all { (key,field) -> before.getValue(key).contentEquals(field.values) })
         }
     }
 
@@ -504,6 +689,43 @@ class DeviceTestRunner : Instrumentation() {
                     "error" to android.opengl.GLES31.glGetError())
             } finally { EGL.eglMakeCurrent(display,EGL.EGL_NO_SURFACE,EGL.EGL_NO_SURFACE,EGL.EGL_NO_CONTEXT) }
             check(gpuProbes.all { it["within_tolerance"]==true }) { "GPU numeric probe exceeds the existing operation tolerance" }
+        }
+    }
+
+    private fun sheetPreview(context: FixtureContext) {
+        val prefs=context.getSharedPreferences("camera_pages",0)
+        val scenes=com.filmfoundry.app.ui.SheetPreviewSources
+        val paper=ExperimentalMaterialShot.choice("paper")
+        val positive=ExperimentalMaterialShot.choice("paper-direct_positive")
+        val cyan=ExperimentalMaterialShot.choice("cyanotype")
+        try {
+            prefs.edit().putString("current",paper.id).putBoolean("invert:"+paper.id,false).apply()
+            val selection=com.filmfoundry.app.ui.SheetSelection(context)
+            check(!selection.inverted(cyan))
+            selection.inverted(cyan,true)
+            selection.select(positive)
+            check(!selection.inverted(positive))
+            check(com.filmfoundry.app.ui.SheetSelection(context).inverted(paper))
+            selection.inverted(paper,false)
+            check(!com.filmfoundry.app.ui.SheetSelection(context).inverted(cyan))
+            val chart=scenes.bitmap(context,scenes.chart)
+            val file=File(context.cacheDir,"preview.png")
+            file.outputStream().use { check(chart.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)) }
+            chart.recycle()
+            val id=scenes.add(context,android.net.Uri.fromFile(file))
+            scenes.select(context,id)
+            check(scenes.current(context)==id)
+            check(scenes.list(context).size==4)
+            for(scene in scenes.list(context)) {
+                val image=scenes.bitmap(context,scene)
+                check(image.width>0 && image.height>0)
+                image.recycle()
+            }
+            scenes.remove(context,id)
+            check(scenes.current(context)==scenes.chart && file.exists())
+        } finally {
+            prefs.edit().clear().commit()
+            context.getSharedPreferences("sheet_samples",0).edit().clear().commit()
         }
     }
 
@@ -725,6 +947,7 @@ class DeviceTestRunner : Instrumentation() {
         override fun getApplicationContext(): Context = this
         override fun getFilesDir() = File(root,"files").apply { mkdirs() }
         override fun getCacheDir() = File(root,"scratch").apply { mkdirs() }
+        override fun getNoBackupFilesDir() = File(root,"private").apply { mkdirs() }
         override fun getSharedPreferences(name: String,mode: Int) = super.getSharedPreferences("automation_runner_$name",mode)
         fun clearPreferences() { getSharedPreferences("performance_test",0).edit().clear().commit() }
     }

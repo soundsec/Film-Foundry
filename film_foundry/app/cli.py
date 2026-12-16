@@ -330,6 +330,7 @@ def _scan_from_file(
     config: DarkroomConfig,
     *,
     control: WorkflowControl | None = None,
+    source_body_id: str | None = None,
 ):
     result = _run_request(
         WorkflowRequest(
@@ -337,6 +338,7 @@ def _scan_from_file(
             input_path=path,
             output_path=path,
             config=config,
+            source_body_id=source_body_id,
             control=control,
         )
     )
@@ -419,6 +421,13 @@ def _add_common_config_args(
 
 
 def _add_develop_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--pre-exposure-lights", type=Path, help="Point, strip and projected lamp JSON for 135 stock.")
+    parser.add_argument("--pre-exposure-ev", type=float, help="Factory lamp group exposure adjustment.")
+    parser.add_argument("--pre-exposure-temperature-k", type=float, help="Default colour temperature of the factory lamps.")
+    parser.add_argument("--pre-exposure-centre-mm", type=float, help="Factory lamp group centre along the strip.")
+    parser.add_argument("--form-emulsion-geometry", action=argparse.BooleanOptionalAction, default=None,
+                        help="Archive dry thickness and GGX roughness from the developed layer pools.")
+    parser.add_argument("--emulsion-dry-s", type=float, help="Drying time in seconds for emulsion geometry.")
     parser.add_argument("--incident-seed",type=int,help="Shared roll/batch defect identity; keeps leak, gate dirt and bath defects stable while frame grain varies.")
     parser.add_argument("--film-preset", help="Film material preset name or JSON path.")
     parser.add_argument("--material-degradation", type=float, help="Film ageing / poor-storage severity in [0, 1].")
@@ -489,6 +498,32 @@ def _add_develop_config_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_scan_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--capture-geometry", choices=("auto", "transmission", "reflection"))
+    from film_foundry.core.scan_slab import MODELS
+    parser.add_argument("--film-optics", choices=("effective", *MODELS),
+                        help="Slab uses internal single-pass density. Fast slab tabulates diffuse reflection integrals.")
+    parser.add_argument("--slab-refractive-index", type=float, help="Film/air index ratio (1 to 3).")
+    parser.add_argument("--slab-backing-reflectance", type=float, help="Lambertian card reflectance (0 to 1).")
+    parser.add_argument("--transmission-cone-deg", type=float, help="Transmission cone half-angle (0 to 90 degrees).")
+    parser.add_argument("--slab-quadrature-order", type=int, help="Angular integration order (4 to 64).")
+    parser.add_argument("--emulsion-relief", action=argparse.BooleanOptionalAction, default=None,
+                        help="Include emulsion-side microfacet reflection in a backed dielectric slab scan.")
+    parser.add_argument("--relief-height-um", type=float, help="Signed height in micrometres at three dye equivalents.")
+    parser.add_argument("--relief-roughness", type=float, help="GGX slope parameter alpha (0.025 to 1).")
+    parser.add_argument("--relief-azimuth-deg", type=float, help="Orientation of the light/view plane in degrees.")
+    parser.add_argument("--transmission-light-ev", type=float)
+    parser.add_argument("--transmission-light-temperature-k", type=float)
+    parser.add_argument("--reflection-light-ev", type=float)
+    parser.add_argument("--reflection-light-temperature-k", type=float)
+    parser.add_argument("--reflection-lighting", choices=("directional", "diffuse", "free"))
+    parser.add_argument("--reflection-lights", type=Path, help="Point, strip and projected lamp JSON for reflection.")
+    parser.add_argument("--sensor-gain-ev", type=float, help="Sensor gain before clipping and digitisation.")
+    parser.add_argument("--reflection-light-angle", type=float, help="Light direction in degrees from the surface normal.")
+    parser.add_argument("--reflection-view-angle", type=float, help="Sensor direction in degrees from the surface normal.")
+    parser.add_argument("--stray-light-fraction", type=float, help="Fraction of locally redistributed light (0 to 1).")
+    parser.add_argument("--stray-light-radius-px", type=int, help="Scatter radius in scan pixels (1 to 512).")
+    parser.add_argument("--dark-signal", type=float, help="Sensor dark offset as a fraction of full scale (0 to 1).")
+    parser.add_argument("--readout-bits", type=int, help="Sensor bit depth (1 to 24, 0 for continuous readout).")
     parser.add_argument("--scanner-preset", help="Scanner/render preset name or JSON path.")
     parser.add_argument(
         "--interpretation",
@@ -528,7 +563,11 @@ def _add_scan_config_args(parser: argparse.ArgumentParser) -> None:
         help="JSON file of three piecewise RGB 1D curves applied to scanner_raw after the response matrix.",
     )
     parser.add_argument("--no-subtractive", action="store_true", help="Disable subtractive scan/render.")
-    parser.add_argument("--no-scan-normalize", action="store_true", help="Disable scan black/white normalization.")
+    levels = parser.add_mutually_exclusive_group()
+    levels.add_argument("--no-scan-normalize", action="store_true", help="Disable scan black/white normalization.")
+    levels.add_argument("--scan-fixed-range", nargs=2, type=float, metavar=("BLACK", "WHITE"),
+                        help="Use the same linear luminance endpoints (0 to 1) for every frame.")
+    levels.add_argument("--scan-auto-range", action="store_true", help="Measure endpoints separately per frame.")
     parser.add_argument("--scan-normalize-strength", type=float, help="Scan normalization blend strength.")
 
 
@@ -700,6 +739,21 @@ def _apply_common_config(args: argparse.Namespace) -> DarkroomConfig:
         config.chemistry.frame_size = args.frame_size
     if getattr(args, "develop_time", None) is not None:
         config.chemistry.time_min = args.develop_time
+    if getattr(args, "form_emulsion_geometry", None) is not None:
+        config.chemistry.form_emulsion_geometry = args.form_emulsion_geometry
+    if getattr(args, "emulsion_dry_s", None) is not None:
+        config.chemistry.emulsion_dry_s = args.emulsion_dry_s
+    factory_path = getattr(args, "pre_exposure_lights", None)
+    overrides = {key: getattr(args, "pre_exposure_" + key) for key in ("ev", "temperature_k", "centre_mm")
+                 if getattr(args, "pre_exposure_" + key, None) is not None}
+    if factory_path is not None or overrides:
+        from film_foundry.contracts.light_layout import set_factory_lights
+        config.film.halide_pattern = set_factory_lights(config.film.halide_pattern,
+            strict_json_load(factory_path) if factory_path is not None else None, **overrides)
+    if getattr(args, "reflection_lights", None) is not None:
+        from film_foundry.contracts.light_layout import lights
+        config.scanner.reflection_lights = lights(strict_json_load(args.reflection_lights))
+        config.scanner.reflection_lighting = "free"
     if getattr(args, "concentration", None) is not None:
         config.chemistry.concentration = args.concentration
     if getattr(args, "agitation", None) is not None:
@@ -758,6 +812,18 @@ def _apply_common_config(args: argparse.Namespace) -> DarkroomConfig:
         config.enable_subtractive = False
     if getattr(args, "no_scan_normalize", False):
         config.scanner.scan_normalize = False
+    if getattr(args, "scan_fixed_range", None) is not None or getattr(args, "scan_auto_range", False):
+        config.scanner.scan_normalize = True
+        config.scanner.scan_fixed_range = tuple(args.scan_fixed_range) if args.scan_fixed_range else None
+    for key in ("capture_geometry", "reflection_light_angle", "reflection_view_angle",
+                "film_optics", "slab_refractive_index", "slab_backing_reflectance",
+                "transmission_cone_deg", "slab_quadrature_order",
+                "emulsion_relief", "relief_height_um", "relief_roughness", "relief_azimuth_deg",
+                "transmission_light_ev", "transmission_light_temperature_k",
+                "reflection_light_ev", "reflection_light_temperature_k", "reflection_lighting", "sensor_gain_ev",
+                "stray_light_fraction", "stray_light_radius_px", "dark_signal", "readout_bits"):
+        if getattr(args, key, None) is not None:
+            setattr(config.scanner, key, getattr(args, key))
     if getattr(args, "scan_normalize_strength", None) is not None:
         config.scanner.scan_normalize_strength = args.scan_normalize_strength
     if getattr(args, "debug_output", False):
@@ -771,7 +837,17 @@ def _apply_common_config(args: argparse.Namespace) -> DarkroomConfig:
     return config
 
 
-def build_parser() -> argparse.ArgumentParser:
+# Existing external callers can still request the legacy master commands
+# explicitly. The desktop CLI and its help list only still workflows.
+_MASTER_COMMANDS = {
+    "movie-expose": "Import video into a timestamped latent material master.",
+    "movie-develop": "Develop a latent material master into a separate optical master.",
+    "movie-observe": "Observe one optical-master frame.",
+    "movie-export": "Export a complete material master ZIP for interchange.",
+}
+
+
+def build_parser(*, master_command: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=Path(sys.executable).name if getattr(sys, "frozen", False) else "film-foundry",
         description=f"{APP_DISPLAY_NAME} command-line workflow.",
@@ -797,12 +873,9 @@ def build_parser() -> argparse.ArgumentParser:
         separation.add_argument("--" + channel + "-offset", type=int, nargs=2, default=(0, 0), metavar=("X", "Y"))
     separation.add_argument("--channel-ev", type=float, nargs=3, default=(0., 0., 0.), metavar=("R", "G", "B"))
 
-    for name,help_text in (
-        ('movie-expose','Import video into a timestamped latent material master.'),
-        ('movie-develop','Develop a latent material master into a separate optical master.'),
-        ('movie-observe','Observe one optical-master frame; never modifies material.'),
-        ('movie-export','Export a complete material master ZIP for interchange.')):
-        command = subparsers.add_parser(name,help=help_text)
+    if master_command in _MASTER_COMMANDS:
+        name = master_command
+        command = subparsers.add_parser(name, help=_MASTER_COMMANDS[name])
         command.add_argument('input',type=Path)
         command.add_argument('output',type=Path)
         if name == 'movie-observe':
@@ -917,8 +990,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_develop_config_args(develop_latent)
     _add_frame_identity_args(develop_latent)
 
-    scan = subparsers.add_parser("scan", help="Observe developed .npz, negative scanner raw, or positive light-table raw.")
-    scan.add_argument("negative", type=Path, help=".npz/.scanner_raw.tiff file or folder.")
+    scan = subparsers.add_parser("scan", help="Observe a developed medium, finished material product or scanner raw.")
+    scan.add_argument("negative", type=Path, help="Film, .ffmaterial.npz or scanner raw file, or a film folder.")
+    scan.add_argument("--body-id", help="Select one finished body in a multi-body .ffmaterial.npz.")
     scan.add_argument("output", type=Path, help="Output image file or folder.")
     scan.add_argument("--scanner-raw-border", type=float, help="Scanner raw clear-base border percent.")
     scan.add_argument("--scanner-raw-border-min-px", type=int, help="Minimum scanner raw border width.")
@@ -930,15 +1004,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Encode or decode a portable recipe-parameter share code.",
     )
     share_sub = share.add_subparsers(dest="share_action", required=True)
-    shorten = share_sub.add_parser("shorten", help="Convert an FFC2 recipe or collection to offline FFS1 text.")
+    shorten = share_sub.add_parser("shorten", help="Convert an FFC2 recipe or collection to ASCII FFS2 text.")
     shorten.add_argument("code_or_file", help="Share code or UTF-8 share file.")
     shorten.add_argument("--stage", choices=("film", "develop", "scanner"), help="Select one independently importable stage.")
-    shorten.add_argument("--save-ffc2", type=Path, help="Save the selected stage as an FFC2 file.")
     expand = share_sub.add_parser("expand", help="Restore a complete FFC2 code for an older client.")
     expand.add_argument("code_or_file", help="Share code or UTF-8 share file.")
     encode = share_sub.add_parser(
         "encode",
-        help="Print an FFC2 share code carrying the current recipe parameter values.",
+        help="Print a recipe share code up to 400 characters, or save a complete FFC2 file.",
     )
     encode.add_argument(
         "json_file",
@@ -946,6 +1019,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Custom config JSON to encode. If you already share this file, skip the code.",
     )
+    for command in (shorten, expand, encode):
+        command.add_argument("--save-ffc2", type=Path, help="Save the complete selection as an FFC2 file.")
     _add_common_config_args(encode, include_share=False)
     _add_develop_config_args(encode)
     _add_scan_config_args(encode)
@@ -953,46 +1028,38 @@ def build_parser() -> argparse.ArgumentParser:
         "decode",
         help="Print the recipe JSON carried by a share code.",
     )
-    decode.add_argument("code", help="Recipe share code starting with FFC2: or FFS1:.")
+    decode.add_argument("code", help="Recipe share code starting with FFC2:, FFS2: or FFS1:.")
     return parser
 
 
 def _run_share_config(args: argparse.Namespace) -> int:
+    from film_foundry.contracts.config_share import full_share_code, share_text, SOCIAL_LIMIT
+    from film_foundry.core.atomic_io import atomic_write_bytes
+
+    def emit(full: str, code: str | None) -> int:
+        if args.save_ffc2:
+            atomic_write_bytes(args.save_ffc2, full.encode("utf-8"))
+        elif not code or len(code) > SOCIAL_LIMIT:
+            raise ValueError("Over 400 characters. Use --save-ffc2 PATH to share the complete file.")
+        else:
+            print(code)
+        return 0
+
     if args.share_action in ("shorten", "expand"):
-        from film_foundry.contracts.config_share import full_share_code
         value = args.code_or_file.strip()
-        if not value.startswith(("FFC2:", "FFS1:")):
+        if not value.startswith(("FFC2:", "FFS1:", "FFS2:")):
             with Path(value).open(encoding="utf-8-sig") as stream:
                 value = stream.read(524289)
-        if args.share_action == "expand":
-            print(full_share_code(value))
-            return 0
+        if args.share_action == "expand" or (args.save_ffc2 and not args.stage):
+            full = full_share_code(value)
+            return emit(full, full)
         from film_foundry.app.preset_exchange import social_shares
         parts = social_shares(value, stages_only=bool(args.stage))
-        if args.stage:
-            parts = [p for p in parts if p.stage == args.stage]
-            if not parts:
-                raise ValueError(f"No {args.stage} parameters in this recipe.")
-        if len(parts) > 1:
-            if args.save_ffc2:
-                raise ValueError("Choose --stage film, develop or scanner to save one stage.")
-            print("Choose one stage using --stage:")
-            for part in parts:
-                print(f"  {part.stage}  {len(part.short)} characters" + ("" if part.fits else " (use --save-ffc2 PATH)"))
-        elif args.save_ffc2:
-            from film_foundry.core.atomic_io import atomic_write_bytes
-            atomic_write_bytes(args.save_ffc2, full_share_code(parts[0].full).encode("utf-8"))
-        elif parts[0].fits:
-            # Redirected Windows streams can use a legacy code page. Share
-            # files and the receiving CLI both expect UTF-8.
-            stream = getattr(sys.stdout, "buffer", None)
-            if stream is not None and not sys.stdout.isatty():
-                stream.write((parts[0].short + "\n").encode("utf-8"))
-            else:
-                print(parts[0].short)
-        else:
-            raise ValueError(f"{parts[0].stage} exceeds 400 characters. Use --save-ffc2 PATH for this stage.")
-        return 0
+        stage = args.stage or "all"
+        selected = next((part for part in parts if part.stage == stage), None)
+        if selected is None:
+            raise ValueError(f"No {stage} parameters in this recipe.")
+        return emit(selected.full, selected.short)
     if args.share_action == "encode":
         json_file = getattr(args, "json_file", None)
         if json_file is not None:
@@ -1004,8 +1071,8 @@ def _run_share_config(args: argparse.Namespace) -> int:
             args.preset = str(json_file)
         args.command = "full"
         config = _apply_common_config(args)
-        print(_workflow.encode_recipe_share(config))
-        return 0
+        full = _workflow.encode_recipe_share(config)
+        return emit(full, full if args.save_ffc2 or len(full) <= SOCIAL_LIMIT else share_text(full))
     if args.share_action == "decode":
         payload = decode_config_share(args.code)
         json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
@@ -1332,6 +1399,7 @@ def _run_scan(args: argparse.Namespace, config: DarkroomConfig) -> int:
                 negative_path,
                 config,
                 control=control.before_export(),
+                source_body_id=args.body_id,
             )
             control.report('scan', 'saving')
             sidecar = (
@@ -1387,9 +1455,9 @@ def _raise_batch_failures(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
     if argv is None:
         argv = sys.argv[1:]
+    parser = build_parser(master_command=argv[0] if argv else None)
     if argv and argv[0] not in {
         "full",
         "develop",
@@ -1406,7 +1474,7 @@ def main(argv: list[str] | None = None) -> int:
         "scan",
         "share-config",
         "api",
-        "movie-expose", "movie-develop", "movie-observe", "movie-export",
+        *_MASTER_COMMANDS,
         "-h",
         "--help",
         "--version",

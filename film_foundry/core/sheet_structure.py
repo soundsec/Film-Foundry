@@ -111,6 +111,12 @@ def paper_reflectance(paper,absorption,scatter):
 
 
 def gloss_factors(view):
+    if np.ndim(view.light_direction) == 3:
+        light = np.asarray(view.light_direction, np.float32)
+        eye = np.asarray(view.view_direction, np.float32)
+        half = light + eye
+        return (np.maximum(half[..., 2]/np.maximum(np.linalg.norm(half, axis=-1), 1e-6), 0.),
+                np.maximum(light[..., 2], 0.), max(0., float(eye[2])))
     vectors=[]
     for value in (view.light_direction,view.view_direction):
         vector=np.asarray(value,np.float32)
